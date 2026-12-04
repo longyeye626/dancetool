@@ -1,0 +1,399 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dancetool.local/schema/material.schema.json",
+  "title": "DanceTool 素材包 v1（Material Package v1）",
+  "description": "DanceTool 素材包 package.json 的唯一真相源。设计文档见同目录 实施方案.md §3 与 AGENTS.md §3。红线：① schema_version 当前恒为 1，任何格式变更都要递增；② 除 required 清单外，新增字段一律可选，旧素材缺字段不得崩溃；③ 渲染结果必须是 schema_version 的纯函数；④ 未识别的 schema_version 由解析器抛错，不走本 schema。",
+  "type": "object",
+  "required": ["schema_version", "id", "song", "source", "beats", "choreo"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "格式版本号。解析器按此分派（v1 → parseV1），未识别版本抛 UnsupportedSchemaVersionError，不得静默降级。"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+__(mv|music_show|live|fancam|official_dance|other)__edit[0-9]{2,}$",
+      "description": "素材 id，格式 song_slug__version_type__editNN。"
+    },
+    "song": { "$ref": "#/$defs/song" },
+    "source": { "$ref": "#/$defs/source" },
+    "beats": { "$ref": "#/$defs/beats" },
+    "choreo": { "$ref": "#/$defs/choreo" },
+    "annotations": { "$ref": "#/$defs/annotations" },
+    "derived": { "$ref": "#/$defs/derived" }
+  },
+  "$defs": {
+    "date": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "description": "日期，YYYY-MM-DD。"
+    },
+    "relative_path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\.\\.)[A-Za-z0-9._/-]+$",
+      "description": "包内相对路径（无前导斜杠、无 ..、无盘符）。manifest 只含相对 key。"
+    },
+    "joint_name": {
+      "enum": [
+        "hips", "spine", "chest", "neck", "head",
+        "l_shoulder", "l_elbow", "l_wrist",
+        "r_shoulder", "r_elbow", "r_wrist",
+        "l_hip", "l_knee", "l_ankle", "l_toe",
+        "r_hip", "r_knee", "r_ankle", "r_toe"
+      ],
+      "description": "19 个语义关节名（R5，顺序固定）。l_ / r_ 为解剖学左 / 右。"
+    },
+    "song": {
+      "type": "object",
+      "required": ["version_type"],
+      "additionalProperties": false,
+      "description": "歌曲信息。只有 version_type 必填 —— 8 拍结构随版本变，队形数据跟着版本走。",
+      "properties": {
+        "title": { "type": "string" },
+        "title_ko": { "type": ["string", "null"] },
+        "artist": { "type": "string" },
+        "group": { "type": "string" },
+        "version_type": {
+          "enum": ["mv", "music_show", "live", "fancam", "official_dance", "other"],
+          "description": "编排版本类型。"
+        },
+        "official_url": { "type": "string", "format": "uri" },
+        "choreographer": { "type": ["string", "null"] },
+        "release_date": { "$ref": "#/$defs/date" },
+        "tags": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["url", "kind", "license"],
+      "additionalProperties": false,
+      "description": "权属记录。source 块是权属记录，今天不记两年后补不上（AGENTS.md §3.5 / §5.4）。",
+      "properties": {
+        "kind": {
+          "enum": ["editorial", "ugc"],
+          "description": "素材来源类型。"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "来源 URL。"
+        },
+        "license": {
+          "enum": ["owned", "cc_by_4_0", "permission_granted", "unknown"],
+          "description": "授权状态。拿不到可留存凭证时只能记 unknown，且该素材不得发布。"
+        },
+        "license_note": { "type": ["string", "null"], "description": "授权备注。" },
+        "license_evidence": {
+          "type": ["string", "null"],
+          "description": "授权凭证位置（聊天记录 / 邮件 / 授权书），指向 workspace/jobs/<job_id>/license/ 下的实际文件。"
+        },
+        "contributor": { "type": ["string", "null"], "description": "投稿者。" },
+        "reviewer": { "type": ["string", "null"], "description": "审核人（v1 = 作者本人）。" },
+        "reviewed_at": {
+          "type": ["string", "null"],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "审核日期。"
+        },
+        "captured_at": {
+          "type": ["string", "null"],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "获取日期。"
+        }
+      }
+    },
+    "beats": {
+      "type": "object",
+      "required": ["bpm", "offset", "beats", "downbeats", "eight_counts"],
+      "additionalProperties": false,
+      "description": "节拍网格：全系统的公共时间基准。8 拍用绝对时间戳 + 拍序号，不重编号（R11）。时间语义见 实施方案.md §3.2。",
+      "properties": {
+        "bpm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "曲速；1 拍 = 60 / bpm 秒。"
+        },
+        "offset": {
+          "type": "number",
+          "minimum": 0,
+          "description": "音频第 0 拍落在视频绝对时间轴上的时刻（秒，加性常量）。absolute(i) = offset + local(i)。"
+        },
+        "beats": {
+          "type": "array",
+          "items": { "type": "number", "minimum": 0 },
+          "description": "每一拍的绝对时间（秒，已含 offset），升序。下标即拍序号（0-based）。"
+        },
+        "downbeats": {
+          "type": "array",
+          "items": { "type": "number", "minimum": 0 },
+          "description": "强拍的绝对时间（秒）；4/4 拍下每 4 拍一个，必然也是 beats[] 中的一项。"
+        },
+        "eight_counts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/eight_count" },
+          "description": "8 拍分组。编号只增不减、不重排（R11）；缺失的段不编造。"
+        }
+      }
+    },
+    "eight_count": {
+      "type": "object",
+      "required": ["index", "start", "end", "beat_start", "beat_end"],
+      "additionalProperties": false,
+      "description": "一个 8 拍组。beat_start / beat_end 是拍序号（= beats[] 的下标），闭区间。",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "教学用的 8 拍编号（1 起）。只增不减、不重排。"
+        },
+        "start": { "type": "number", "minimum": 0, "description": "该组起始绝对时间（秒）。" },
+        "end": { "type": "number", "minimum": 0, "description": "该组结束绝对时间（秒），应 > start。" },
+        "beat_start": { "type": "integer", "minimum": 0, "description": "组首拍序号。" },
+        "beat_end": { "type": "integer", "minimum": 0, "description": "组末拍序号（闭区间）。" },
+        "label": { "type": "string", "description": "显示用标签（通常等于 index 的字符串）。" }
+      }
+    },
+    "choreo": {
+      "type": "object",
+      "required": ["fps", "tracks"],
+      "additionalProperties": false,
+      "description": "编舞数据。走位 = root 轨迹：full 成员取其 body 轨 hips 的水平投影 (hips.x, hips.z)，root 成员取 root 轨的 (x, z)。",
+      "properties": {
+        "fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240,
+          "description": "全包统一帧率。duration = frame_count / fps（容差 ≤ 1 帧）。"
+        },
+        "duration": { "type": "number", "minimum": 0, "description": "时长（秒）。" },
+        "frame_count": { "type": "integer", "minimum": 0, "description": "总帧数。" },
+        "tracks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/track" },
+          "description": "成员轨道。"
+        },
+        "members": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/member" },
+          "description": "成员身份信息。位置不在这里 —— 走位在 tracks 的 root 轨迹里。"
+        },
+        "formation_events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/formation_event" },
+          "description": "队形变化点（时间标记）。队形状态由 root 轨迹给出，不在这里另存一份。"
+        }
+      }
+    },
+    "track": {
+      "type": "object",
+      "required": ["member_id", "kind", "data"],
+      "additionalProperties": false,
+      "description": "一个成员的运动轨道。kind 决定数据表示：full = 21 关节全身（世界坐标，含走位与垂直起伏）；root = 只存走位与朝向。",
+      "properties": {
+        "member_id": { "type": "string", "minLength": 1 },
+        "member_name": { "type": "string" },
+        "role": { "type": "string" },
+        "kind": { "enum": ["full", "root"] },
+        "skeleton": { "$ref": "#/$defs/skeleton" },
+        "root_format": {
+          "const": "bin_root_f32_v1",
+          "description": "root 轨二进制格式。缺省 = bin_root_f32_v1。"
+        },
+        "root_layout": {
+          "const": "xz_facing",
+          "description": "root 轨布局（stride = 3：x, z, facing）。缺省 = xz_facing。"
+        },
+        "data": { "$ref": "#/$defs/relative_path" },
+        "start_index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "该轨道在全局帧序列中的起始帧（frame offset），缺省 0。不是成员序号。"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "kind": { "const": "full" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["skeleton"],
+            "not": {
+              "anyOf": [
+                { "required": ["root_format"] },
+                { "required": ["root_layout"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "root" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "not": { "required": ["skeleton"] }
+          }
+        }
+      ]
+    },
+    "skeleton": {
+      "type": "object",
+      "required": ["format", "layout", "joint_names", "joint_roles", "joint_parents"],
+      "additionalProperties": false,
+      "description": "关节元信息。必须放在包里，不能硬编码在渲染器里（移动端小屏降级依赖语义）。",
+      "properties": {
+        "format": {
+          "const": "bin_f32_v1",
+          "description": "二进制格式。渲染器按 format 分支，老素材照样能读。"
+        },
+        "layout": {
+          "const": "xyz_conf_facing",
+          "description": "帧内布局：19×(x,y,z) + 19×conf + 1×facing，stride = 19*3 + 19 + 1 = 77 floats / 帧。"
+        },
+        "joint_names": {
+          "type": "array",
+          "minItems": 19,
+          "maxItems": 19,
+          "prefixItems": [
+            { "const": "hips" },
+            { "const": "spine" },
+            { "const": "chest" },
+            { "const": "neck" },
+            { "const": "head" },
+            { "const": "l_shoulder" },
+            { "const": "l_elbow" },
+            { "const": "l_wrist" },
+            { "const": "r_shoulder" },
+            { "const": "r_elbow" },
+            { "const": "r_wrist" },
+            { "const": "l_hip" },
+            { "const": "l_knee" },
+            { "const": "l_ankle" },
+            { "const": "l_toe" },
+            { "const": "r_hip" },
+            { "const": "r_knee" },
+            { "const": "r_ankle" },
+            { "const": "r_toe" }
+          ],
+          "items": false,
+          "description": "19 个语义关节，顺序固定（R5）。顺序即二进制里的下标顺序，不得变动。"
+        },
+        "joint_roles": {
+          "type": "object",
+          "required": [
+            "hips", "spine", "chest", "neck", "head",
+            "l_shoulder", "l_elbow", "l_wrist",
+            "r_shoulder", "r_elbow", "r_wrist",
+            "l_hip", "l_knee", "l_ankle", "l_toe",
+            "r_hip", "r_knee", "r_ankle", "r_toe"
+          ],
+          "additionalProperties": { "enum": ["head", "torso", "arm", "hand", "leg", "foot"] },
+          "propertyNames": { "$ref": "#/$defs/joint_name" },
+          "description": "每个关节的角色。19 个关节必须全部给出，不能省略。"
+        },
+        "joint_parents": {
+          "type": "object",
+          "required": [
+            "hips", "spine", "chest", "neck", "head",
+            "l_shoulder", "l_elbow", "l_wrist",
+            "r_shoulder", "r_elbow", "r_wrist",
+            "l_hip", "l_knee", "l_ankle", "l_toe",
+            "r_hip", "r_knee", "r_ankle", "r_toe"
+          ],
+          "properties": {
+            "hips": {
+              "type": "null",
+              "description": "hips 是骨架层级根，parent 必须是 null。"
+            }
+          },
+          "additionalProperties": {
+            "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/joint_name" }]
+          },
+          "propertyNames": { "$ref": "#/$defs/joint_name" },
+          "description": "每个关节的父关节。hips 的 parent 为 null。"
+        }
+      }
+    },
+    "member": {
+      "type": "object",
+      "required": ["member_id"],
+      "additionalProperties": false,
+      "description": "成员身份信息。位置不在这里 —— 走位在 tracks 的 root 轨迹里。",
+      "properties": {
+        "member_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "role": { "type": "string" }
+      }
+    },
+    "formation_event": {
+      "type": "object",
+      "required": ["t", "type"],
+      "additionalProperties": false,
+      "description": "队形变化点（时间标记 + 备注）。队形状态由 root 轨迹给出，不在这里另存一份。",
+      "properties": {
+        "t": { "type": "number", "minimum": 0, "description": "发生时刻（秒，绝对时间）。" },
+        "type": { "enum": ["formation_change"] },
+        "note": { "type": "string" }
+      }
+    },
+    "annotations": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "教学语义标注。整体可选；缺失不得导致解析失败。",
+      "properties": {
+        "sections": { "type": "array", "items": { "$ref": "#/$defs/section" } },
+        "point_part": { "$ref": "#/$defs/point_part" },
+        "cues": { "type": "array", "items": { "$ref": "#/$defs/cue" } }
+      }
+    },
+    "section": {
+      "type": "object",
+      "required": ["label", "start", "end"],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "enum": [
+            "intro", "verse", "pre_chorus", "chorus", "post_chorus", "bridge", "dance_break", "outro"
+          ]
+        },
+        "name": { "type": "string" },
+        "start": { "type": "number", "minimum": 0 },
+        "end": { "type": "number", "minimum": 0 }
+      }
+    },
+    "point_part": {
+      "type": "object",
+      "required": ["start", "end"],
+      "additionalProperties": false,
+      "description": "招牌动作区间（全曲只有一段）。",
+      "properties": {
+        "start": { "type": "number", "minimum": 0 },
+        "end": { "type": "number", "minimum": 0 }
+      }
+    },
+    "cue": {
+      "type": "object",
+      "required": ["t", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "t": { "type": "number", "minimum": 0 },
+        "type": { "enum": ["count_in", "cue"] },
+        "note": { "type": "string" }
+      }
+    },
+    "derived": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "派生产物（分享用）。整体可选；manifest 只含相对 key，不含本地路径。",
+      "properties": {
+        "landscape_video": { "$ref": "#/$defs/relative_path" },
+        "portrait_video": { "$ref": "#/$defs/relative_path" },
+        "formation_image": { "$ref": "#/$defs/relative_path" },
+        "cover": { "$ref": "#/$defs/relative_path" }
+      }
+    }
+  }
+}
