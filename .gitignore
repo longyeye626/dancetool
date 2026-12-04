@@ -1,0 +1,45 @@
+# 运行时数据（工具的作业、素材、中间产物）
+workspace/
+staging/
+
+# Node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# 媒体与大文件（素材产物不入库）
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+*.bin
+!packages/material/fixtures/**
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 本地密钥与配置
+.env
+.env.*
+!.env.example
+
