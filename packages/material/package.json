@@ -1,0 +1,33 @@
+{
+  "name": "@material/material",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "共享层：@material/core（数据契约）+ @material/player（共享渲染器）+ @material/tool（仅工具端编辑器）",
+  "exports": {
+    "./core": {
+      "types": "./src/core/index.ts",
+      "default": "./src/core/index.ts"
+    },
+    "./player": {
+      "types": "./src/player/index.ts",
+      "default": "./src/player/index.ts"
+    },
+    "./tool": {
+      "types": "./src/tool/index.ts",
+      "default": "./src/tool/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

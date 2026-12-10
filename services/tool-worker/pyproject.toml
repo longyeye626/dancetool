@@ -1,0 +1,18 @@
+[project]
+name = "tool-worker"
+version = "0.1.0"
+description = "工具端 worker 进程（--queue inference / --queue export 两条独立队列）"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "pipeline",
+]
+
+[tool.uv.sources]
+pipeline = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tool_worker"]

@@ -43,3 +43,13 @@ Thumbs.db
 .env.*
 !.env.example
 
+# Playwright（导出与视觉回归；浏览器缓存与报告不入库）
+ms-playwright/
+playwright-report/
+test-results/
+.playwright/
+
+# Python 本地缓存与打包产物
+.pdm-python/
+__pypackages__/
+

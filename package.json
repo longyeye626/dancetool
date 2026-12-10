@@ -1,0 +1,16 @@
+{
+  "name": "dancetool",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "check": "node scripts/check.mjs",
+    "dev:tool": "pnpm -F tool-web dev"
+  }
+}

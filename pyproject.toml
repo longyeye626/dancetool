@@ -1,0 +1,44 @@
+[project]
+name = "dancetool-workspace"
+version = "0.1.0"
+description = "DanceTool 工程基座（uv workspace 根）。仅做编排，不含业务代码。"
+requires-python = ">=3.11,<3.12"
+dependencies = []
+
+# 成员一律用通配符 —— 以后加 services/* 里的包不用改这里（实施计划 §3.5）。
+[tool.uv.workspace]
+members = ["services/*"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "httpx>=0.29",
+    "ruff>=0.17",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# ruff 0.17 会格式化 Markdown 里的 ```python 代码块 —— 这意味着「实施方案.md」/「AGENTS.md」
+# 等红线文档会被格式器**静默改写**（审计 J3）。这里整体排除 Markdown；
+# 另在 scripts/check.mjs 里把 ruff 的目标路径限定为 `services scripts` 并加 `--force-exclude`（双重保险）。
+# ⚠️ 手工执行时同理：`ruff format .` 已被本配置挡住；**显式点名**某个 .md 时需自行加 `--force-exclude`。
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
+# RUF001~003 会把中文注释里的全角标点报成「歧义字符」——
+# 但 AGENTS.md §8 明确要求「注释用中文，与文档语言一致」，故关闭这三项。
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["services"]
+# 让 `uv run pytest -q` 不依赖安装顺序也能 import 到各服务包（src 布局）。
+pythonpath = [
+    "services/pipeline/src",
+    "services/tool-api/src",
+    "services/tool-worker/src",
+]
