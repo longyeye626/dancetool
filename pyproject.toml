@@ -42,3 +42,6 @@ pythonpath = [
     "services/tool-api/src",
     "services/tool-worker/src",
 ]
+
+[project.optional-dependencies]
+probe = []

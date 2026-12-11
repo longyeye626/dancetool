@@ -81,6 +81,7 @@ dev = [
 ]
 
 [package.metadata]
+provides-extras = ["probe"]
 
 [package.metadata.requires-dev]
 dev = [
