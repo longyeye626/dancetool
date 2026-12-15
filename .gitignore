@@ -28,7 +28,15 @@ venv/
 *.wav
 *.mp3
 *.bin
-!packages/material/fixtures/**
+# ⚠️ 这里**只反选 fixture 的二进制载荷**，**不要反选整个目录**（审计 L1）：
+#    整目录反选（`!packages/material/fixtures/**`）会把上面 7 条全局忽略规则**一并覆盖掉**
+#    → 原始视频 / 音频在 `fixtures/` 下**不再被忽略** → 一次 `git add -A` 就把红线禁入物入库
+#    （AGENTS.md §5.2「素材包不得包含音频、原始视频」/ §5.6 / §6「禁止把源片复制进素材目录」）。
+!packages/material/fixtures/**/*.bin
+
+# fixture 目录里的临时产物不入库（审计 L2：避免 T02 / T07 重演残渣入库）
+packages/material/fixtures/**/__tmp/
+packages/material/fixtures/**/tmp/
 
 # 编辑器 / 系统
 .DS_Store

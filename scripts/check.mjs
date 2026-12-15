@@ -6,12 +6,13 @@
 //   ② 锁文件未漂移（uv lock --check + pnpm install --frozen-lockfile + git diff HEAD）
 //   ③ 生成类型 / 模型（schema → TS 类型 + Pydantic 模型）
 //   ④ 生成物与仓库一致（git ls-files + git diff HEAD）
-//   ⑤ TS 类型检查（tsc --noEmit）
-//   ⑥ TS 禁 any 扫描（AGENTS.md §8「禁止 any」——tsc 管不了显式 any）
-//   ⑦ TS 单测（vitest run）
-//   ⑧ Python 格式（ruff format --check services scripts）
-//   ⑨ Python 静态检查（ruff check services scripts）
-//   ⑩ Python 单测（pytest -q）
+//   ⑤ TS 类型检查（tsc --noEmit；TS 包）
+//   ⑥ TS 类型检查（scripts/ 下的 TypeScript —— 审计 L6：它不属于任何包，此前无人检查）
+//   ⑦ TS 禁 any 扫描（AGENTS.md §8「禁止 any」——tsc 管不了显式 any）
+//   ⑧ TS 单测（vitest run）
+//   ⑨ Python 格式（ruff format --check services scripts）
+//   ⑩ Python 静态检查（ruff check services scripts）
+//   ⑪ Python 单测（pytest -q）
 //
 // 红线：任何一步失败 → 非零退出。
 // 「跳过」必须打印**原因**——不得静默通过，也不得把门禁删掉（审计 H3 / H16）。
@@ -66,6 +67,59 @@ const SCAN_SKIP_DIRS = new Set([
   'staging',
   'coverage',
 ]);
+
+/** `scripts/` 目录 —— **不属于任何 workspace 包**，故 `pnpm -r typecheck` 覆盖不到它（审计 L6）。 */
+const SCRIPTS_DIR = 'scripts';
+
+/**
+ * `scripts/` 下 TypeScript 的类型检查选项（审计 L6）。
+ *
+ * ⚠️ **与 `tsconfig.base.json` 同源**（逐项对齐；两处差异已注明）——
+ *    `scripts/` 不属于任何 workspace 包，**没有任何 tsconfig 覆盖它**；
+ *    而 `node scripts/generate-types.ts` 走的是 **Node 的类型剥离** ——
+ *    它**只把类型标注删掉、不做类型检查** → 生成脚本里的**类型错误**（不是语法错误）
+ *    **不会被任何门禁抓到**（语法错误会当场炸，类型错误不会）。
+ *
+ * 与基座的差异（仅两处）：
+ * 1. `--lib ES2022` —— 脚本跑在 Node 里，**不需要 DOM**（基座含 DOM 是为了浏览器包）；
+ * 2. `--types node` —— Node 内置模块（`node:fs` 等）的类型来自 `@types/node`。
+ *
+ * ⚠️ `--ignoreConfig`：TS 7 起，「命令行指定文件」与「就近存在 tsconfig.json」不再兼容
+ *    （否则报 TS5112）—— 本命令在 `@material/material` 目录下执行，那里**有** tsconfig.json。
+ * ⚠️ 复用 `@material/material` 的工具链（`pnpm --filter ... exec`）：根包没有自己的 typescript，
+ *    `@types/node` 也装在那个包里 → **不新增依赖、不动锁文件**。
+ *
+ * @type {string[]}
+ */
+const SCRIPTS_TSC_FLAGS = [
+  '--ignoreConfig',
+  '--noEmit',
+  '--strict',
+  '--noUncheckedIndexedAccess',
+  '--noImplicitOverride',
+  '--noImplicitReturns',
+  '--noFallthroughCasesInSwitch',
+  '--noUnusedLocals',
+  '--noUnusedParameters',
+  '--exactOptionalPropertyTypes',
+  '--isolatedModules',
+  '--verbatimModuleSyntax',
+  '--moduleDetection',
+  'force',
+  '--target',
+  'ES2022',
+  '--lib',
+  'ES2022',
+  '--module',
+  'ESNext',
+  '--moduleResolution',
+  'bundler',
+  '--resolveJsonModule',
+  '--skipLibCheck',
+  '--forceConsistentCasingInFileNames',
+  '--types',
+  'node',
+];
 
 const GENERATE_TYPES = join(ROOT, 'scripts', 'generate-types.ts');
 const GENERATE_MODELS = join(ROOT, 'scripts', 'generate-models.py');
@@ -518,7 +572,46 @@ function stripCommentsAndStrings(source) {
 }
 
 /**
- * ⑥ TS 禁 any 扫描（AGENTS.md §8）。
+ * ⑥ `scripts/` 下的 TS 类型检查（审计 L6）。
+ *
+ * ⚠️ 审计 L6：`scripts/` **不属于任何 workspace 包** → 第 ⑤ 步的 `pnpm -r typecheck`
+ *    覆盖不到它；`pnpm -r` 只在 workspace 包里跑，而根目录**没有任何 tsconfig 覆盖 `scripts/`**。
+ *    → 而 `node scripts/generate-types.ts` 走的是 **Node 的类型剥离**：
+ *    **只把类型标注删掉，不做类型检查** → 生成脚本里的**类型错误**（不是语法错误）
+ *    **不会被任何门禁抓到**。
+ *
+ * → 本步补上这一层：**不新增 tsconfig 文件**，用与 `tsconfig.base.json` 同源的严格选项
+ *    以命令行方式传给 `tsc`（选项见 `SCRIPTS_TSC_FLAGS`）。
+ *
+ * @returns {StepResult}
+ */
+function stepScriptsTypecheck() {
+  const files = collectTsFiles(SCRIPTS_DIR);
+  if (files.length === 0) {
+    return {
+      status: 'skip',
+      detail:
+        'scripts/ 下还没有 TypeScript 文件（scripts/generate-types.ts 尚未实现 —— 实施计划 T04）—— ' +
+        '本步暂不生效；T04 落地后自动转为常开。',
+    };
+  }
+
+  const quoted = files.map((f) => `"${join(ROOT, f)}"`).join(' ');
+  const result = run(
+    `pnpm --filter @material/material exec tsc ${SCRIPTS_TSC_FLAGS.join(' ')} ${quoted}`,
+    { quiet: true },
+  );
+  if (!result.ok) {
+    return {
+      status: 'fail',
+      detail: 'scripts/ 的 TS 类型检查未通过（见上方输出）。\n' + result.output,
+    };
+  }
+  return { status: 'pass', detail: `scripts/ 下的 TypeScript 类型检查通过（${files.length} 个文件）。` };
+}
+
+/**
+ * ⑦ TS 禁 any 扫描（AGENTS.md §8）。
  *
  * @returns {StepResult}
  */
@@ -554,7 +647,7 @@ function stepNoExplicitAny() {
 }
 
 /**
- * ⑦ TS 单测。
+ * ⑧ TS 单测。
  *
  * ⚠️ 审计 J5：「测试文件数为 0」记为 **skip**（并打印原因），不记为「通过」——
  *    否则「测试被删光」不会让门禁变红。
@@ -580,7 +673,7 @@ function stepVitest() {
 }
 
 /**
- * ⑧ Python 格式检查。
+ * ⑨ Python 格式检查。
  *
  * ⚠️ 审计 J3：目标**限定在 Python 目录**（`services` + `scripts`）。
  *    `ruff format .` 会格式化 Markdown 里的 python 代码块 —— 那意味着
@@ -597,7 +690,7 @@ function stepRuffFormat() {
 }
 
 /**
- * ⑨ Python 静态检查。
+ * ⑩ Python 静态检查。
  *
  * @returns {StepResult}
  */
@@ -608,7 +701,7 @@ function stepRuffLint() {
 }
 
 /**
- * ⑩ Python 单测。
+ * ⑪ Python 单测。
  *
  * @returns {StepResult}
  */
@@ -624,7 +717,8 @@ const STEPS = [
   { id: 'lock', title: '锁文件未漂移', run: stepLockfiles },
   { id: 'generate', title: '生成类型 / 模型', run: stepGenerate },
   { id: 'git-diff', title: '生成物与仓库一致', run: stepGitDiff },
-  { id: 'typecheck', title: 'TS 类型检查', run: stepTypecheck },
+  { id: 'typecheck', title: 'TS 类型检查（TS 包）', run: stepTypecheck },
+  { id: 'scripts-typecheck', title: 'TS 类型检查（scripts/）', run: stepScriptsTypecheck },
   { id: 'no-any', title: 'TS 禁 any 扫描', run: stepNoExplicitAny },
   { id: 'vitest', title: 'TS 单测', run: stepVitest },
   { id: 'ruff-format', title: 'Python 格式', run: stepRuffFormat },
