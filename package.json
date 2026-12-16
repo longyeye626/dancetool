@@ -12,5 +12,9 @@
     "test": "pnpm -r test",
     "check": "node scripts/check.mjs",
     "dev:tool": "pnpm -F tool-web dev"
+  },
+  "devDependencies": {
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1"
   }
 }

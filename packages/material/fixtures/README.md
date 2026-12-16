@@ -1,0 +1,362 @@
+# fixture 规格（v1）
+
+> **本文件是 T02 的产出**（实施计划 附录 B：`定 fixture 规格 + 五道 CI 门禁`，**先于 schema 定稿**）。
+> 上游依据：`实施方案.md` §9.2.1（fixture 规格）/ §9.2.2（五道 CI 门禁）、
+> `AGENTS.md` §3（数据契约）/ §6（目录约定）/ §9（陷阱清单）。
+> 执行细则见 `后台工具实施计划.md` §4.6 与 附录 B 的 **T07**（生成器与 4 个 fixture 的落地）。
+>
+> ⚠️ **fixture 是「格式契约的可执行文档」**：它比 schema 更早定稿 ——
+> 写第一行 schema 之前必须先有它，否则每次改格式都会被自己的门禁卡住
+> （`实施方案.md` §9.2.1 的原话）。
+
+---
+
+## 1. 为什么要 fixture
+
+1. **门禁需要被守的对象**：五道 CI 门禁（§9.2.2）里有三道（视觉回归 / parity / 线上渲染器校验）
+   以 fixture 为输入 —— 没有 fixture，这三道门禁无法验证「渲染结果没变」。
+2. **契约需要可执行的样本**：19 个关节、stride 77 / 3、右手系、接地、不变式 ⑧……
+   这些规则写在文档里没人会看，写成二进制才有单测能守。
+3. **产品端可以先行**：产品端用 fixture 假素材包先做（`实施方案.md` §9.2），
+   假素材包**故意做得难看**（关节乱、队形空），逼着渲染器做降级处理。
+
+---
+
+## 2. 目录布局
+
+~~~text
+packages/material/fixtures/
+  README.md                  ← 本文件（规格）
+  make-fixtures.ts           ← 确定性生成器（T07 落地；手写）
+  v1-minimal/
+    package.json             ← 素材包本体
+    motion/solo.bin          ← full 轨二进制
+    fixture-meta.json        ← 测试用的期望值（**不是素材包的一部分**，见 §6）
+  v1-full/
+    package.json
+    motion/center.bin        ← full 轨
+    motion/left.root.bin     ← root 轨
+    motion/right.root.bin    ← root 轨
+    fixture-meta.json
+  v1-no-formation/
+    package.json
+    motion/solo.bin
+    fixture-meta.json
+  v1-empty/
+    package.json             ← 0 成员 / 0 帧 → **没有 motion/ 目录**
+    fixture-meta.json
+  __snapshots__/             ← 视觉基线（T10 落地；*.png）
+~~~
+
+- **素材包本体 = `package.json` + 它引用的 `motion/*.bin`**（`AGENTS.md` §3.5 的必填字段清单 +
+  `choreo.tracks[].data` 指向的文件）。
+- ⚠️ **fixture 目录里不放音频、不放原始视频、不放渲染参数**（`AGENTS.md` §5.2 / §5.6 / R7 / R8）。
+- ⚠️ **不放授权凭证实体**：`source.license_evidence` 只记**包内相对路径**
+  （如 `license/authorization.eml`），实体在 `workspace/materials/<id>/license/`，**不随 CDN 分发**
+  （`AGENTS.md` §5.4）。
+- ⚠️ `derived` 里的 `landscape.mp4` / `portrait.mp4` / `formation.png` / `cover.jpg`
+  是**导出 / 发布阶段才产生的分享物料**（`实施方案.md` §4.2：`derived?` 可选，「分享物料可能还没生成」），
+  **fixture 不落地这些文件**，只填字段以验证「字段齐全」路径。
+- `.gitignore` 只对 `packages/material/fixtures/**/*.bin` 反选（审计 L1 整改后）——
+  二进制入库，媒体文件仍然全局忽略。
+
+---
+
+## 3. 二进制布局（`AGENTS.md` §3.3）
+
+| 轨类型 | `kind` | `format` | `layout` | stride | 每帧字节 | 字节序 |
+|---|---|---|---|---|---|---|
+| 全身骨架 | `full` | `bin_f32_v1` | `xyz_conf_facing` | **77** = 19×3 + 19 + 1 | 308 B | little-endian float32 |
+| 走位 + 朝向 | `root` | `bin_root_f32_v1` | `xz_facing` | **3** = x, z, facing | 12 B | little-endian float32 |
+
+帧内偏移（**唯一真相源是 `packages/material/src/core/stride.ts`**，本表只作规格说明）：
+
+~~~text
+full 轨：joint j 的 x/y/z 在 [j*3, j*3+3)；conf 在 57 + j；facing 在 76
+root 轨：x 在 0，z 在 1，facing 在 2
+~~~
+
+**轨长（`AGENTS.md` §3.3 / 计划 §4.4）**：
+
+~~~text
+该成员轨道的帧数 = choreo.frame_count − tracks[].start_index
+该成员轨道的字节数 = 帧数 × stride × 4
+~~~
+
+- ⚠️ `start_index` 是**全局帧序列的起始帧**（缺省 0），**不是成员序号**。
+- ⚠️ **v1 不支持「中途退场」**：每条轨道必须延伸到 `choreo.frame_count`；
+  帧数与 `.bin` 实际长度不一致 = **数据损坏 → 解析期报错**（不补帧、不兜底）。
+- ⚠️ **关节坐标是世界坐标**（含走位与垂直起伏），`hips` **不在原点**；
+  `root` = `hips` 在地面（Y = 0）上的投影点。
+
+---
+
+## 4. 坐标系与参考姿态（右手系，`AGENTS.md` §3.1）
+
+~~~text
++Y = 向上      +Z = 角色正前方（facing = 0 时朝 +Z）      +X = 角色左手方向
+右手系（X × Y = Z）；单位 = 米；地面 = Y = 0
+~~~
+
+### 4.1 参考姿态（`scale = 1.0` 时的站立人偶）
+
+下表是**生成器的输入**：所有 fixture 的 full 轨都由它派生（转身 / 摆臂 / 走位都是它的变换）。
+数值取「身高 1.70 m、头顶高 = 头顶 + 0.15 m 补偿」的人偶（`AGENTS.md` §9 身高归一化口径）。
+
+| 关节 | x（左手 +） | y | z（前 +） | 说明 |
+|---|---|---|---|---|
+| `hips` | 0.00 | 0.95 | 0.00 | 髋部中心 |
+| `spine` | 0.00 | 1.10 | 0.01 | |
+| `chest` | 0.00 | 1.24 | 0.00 | |
+| `neck` | 0.00 | 1.40 | -0.01 | |
+| `head` | 0.00 | 1.55 | 0.00 | = MP **鼻尖** landmark 位（头顶高 = 1.55 + 0.15 = **1.70**） |
+| `l_shoulder` | **+0.18** | 1.38 | 0.00 | 左手在 **+X** 侧（右手系） |
+| `l_elbow` | +0.22 | 1.12 | 0.02 | |
+| `l_wrist` | +0.20 | 0.88 | 0.05 | |
+| `r_shoulder` | **-0.18** | 1.38 | 0.00 | 右手在 **-X** 侧 |
+| `r_elbow` | -0.22 | 1.12 | 0.02 | |
+| `r_wrist` | -0.20 | 0.88 | 0.05 | |
+| `l_hip` | +0.10 | 0.90 | 0.00 | |
+| `l_knee` | +0.11 | 0.50 | 0.01 | |
+| `l_ankle` | +0.11 | 0.10 | 0.00 | |
+| `l_toe` | +0.11 | **0.00** | +0.12 | **最低脚 = 0**（接地，见 §5.1） |
+| `r_hip` | -0.10 | 0.90 | 0.00 | |
+| `r_knee` | -0.11 | 0.50 | 0.01 | |
+| `r_ankle` | -0.11 | 0.10 | 0.00 | |
+| `r_toe` | -0.11 | **0.00** | +0.12 | |
+
+### 4.2 不变式 ⑧（身体朝向 = `facing`）
+
+每个 fixture 的**每一帧**都必须满足（`AGENTS.md` §3.1 / 方案 §5.5.1）：
+
+~~~text
+normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
+~~~
+
+用 §4.1 的姿态验算：`l_shoulder − r_shoulder = (+0.36, 0, 0)` →
+`cross((0.36,0,0), (0,1,0)) = (0, 0, 0.36)` → 归一化 `(0,0,1)` = `(sin 0, 0, cos 0)` ✓（`facing = 0`）。
+
+- ⚠️ **参考姿态的 `l_shoulder` / `r_shoulder` 必须严格关于 YZ 平面对称**（同 y、同 z）——
+  否则 `facing = 0` 与不变式 ⑧ 对不上，而**它不报错**。
+- ⚠️ **例外**：`annotations.facing_overrides` 登记的区间**故意**不满足（人工覆盖 / 时序消歧）——
+  单测 ⑧ 必须**按记录跳过**这些区间（`AGENTS.md` §9）。
+- 姿态变换时（转身 / 摆臂）**必须同步改 `facing`**：绕 Y 轴旋转 θ 时
+  `facing += θ`，且**整帧旋转**（每个关节 + root + facing，`AGENTS.md` §3.1 的 `stage_rotation` 口径）。
+
+---
+
+## 5. 每个 fixture 都必须满足的通用不变量
+
+### 5.1 接地（脚着地假设）
+
+~~~text
+每帧：min(y(l_ankle), y(r_ankle), y(l_toe), y(r_toe)) ≥ −ε（ε = 1e-3 m）
+      且至少有一帧 ≈ 0
+~~~
+
+- 接地参考点是**脚趾**（不是踝）；`hip_height(t)` 是**推导值**，不是写死的常量
+  （`AGENTS.md` §3.1：写死会让个体比例一变就脚陷地下 / 整体浮空）。
+- ⚠️ v1 的「接地一致性」自洽性检查是**空转**的（脚着地假设下最低脚恒在 y = 0）——
+  有效的自洽性检查是「髋高帧间突变」与「腿部伸展率异常」（`AGENTS.md` §9）。
+
+### 5.2 右手系（手性）
+
+- `+X = 角色左手方向`；`l_` 关节的 x 为正、`r_` 关节的 x 为负（参考姿态即如此）。
+- ⚠️ **手性一旦写进 `.bin` 与视觉基线，事后改 = 全量重做**（`实施方案.md` §9.1）——
+  所以 fixture 入库前必须先过镜像守门测试（`AGENTS.md` §9「渲染画面与源视频帧左右叠加」）。
+- ⚠️ **视觉回归发现不了镜像**：一张镜像的基线照样是绿的 → 镜像守门与视觉回归**两道都要有**，
+  不能互相替代（`AGENTS.md` §9 / 计划 §4.7）。
+
+### 5.3 `scale` 是整段常量，且必须被记录
+
+- `scale` 是**整段常量**（不是逐帧）——逐帧缩放会伪装成「人在长高 / 变矮」（`AGENTS.md` §9）。
+- ⚠️ **每个 full 轨的 fixture 必须在元数据里记录归一化后的 `scale`**（§6）——
+  单测 ⑦ 直接比对那个值，**不**「测试与实现各算一次 P95」
+  （百分位算法不同会差一个 ulp，按「数值相等」写会假红，审计 F4）。
+- 本规格的合成 fixture 一律 `scale = 1.0`（姿态就是按 1.70 m 归一化后的身高写的）。
+
+### 5.4 确定性
+
+- 生成器 `make-fixtures.ts` **必须确定性**：自带 LCG 伪随机，**禁止 `Math.random`**
+  （`AGENTS.md` §4 也禁止共享层用 `Math.random`）——同一命令产出**逐字节一致**的文件，
+  否则 CI 的 diff 门禁每次都会红。
+- 生成物**提交进仓库**（不能靠脚本临时生成）——否则门禁每次跑出来的都不一样
+  （`实施方案.md` §9.2.1）。
+- 重新生成必须**幂等**：`pnpm -F @material/material fixtures` 连跑两次，`git diff` 必须为空。
+
+---
+
+## 6. fixture 元数据（`fixture-meta.json`）
+
+**它不是素材包的一部分** —— 素材包 = `package.json` + 它引用的 `motion/*.bin`；
+`fixture-meta.json` 是**测试用的期望值**，发布流程不收它。
+
+~~~json
+{
+  "fixture": "v1-full",
+  "generator": "make-fixtures.ts@1",
+  "fps": 30,
+  "frame_count": 120,
+  "tracks": [
+    {
+      "member_id": "center",
+      "kind": "full",
+      "data": "motion/center.bin",
+      "start_index": 0,
+      "frames": 120,
+      "stride": 77,
+      "bytes": 36960,
+      "scale": 1.0
+    },
+    {
+      "member_id": "left",
+      "kind": "root",
+      "data": "motion/left.root.bin",
+      "start_index": 0,
+      "frames": 120,
+      "stride": 3,
+      "bytes": 1440
+    }
+  ]
+}
+~~~
+
+- `bytes` = `frames × stride × 4`；单测 ④ 用它核对「`.bin` 实际长度 == 轨长」，
+  不一致 = **数据损坏 → 解析期报错**。
+- `scale` **只对 full 轨有意义**（root 轨没有关节，没有身高可归一化）。
+- `generator` 在生成器的算法变更时递增 —— 它是「这批二进制是哪一版生成器产的」的标记。
+
+---
+
+## 7. 四个 fixture 的规格
+
+### 7.1 `v1-minimal` —— 最小可用包
+
+| 项 | 值 |
+|---|---|
+| 覆盖什么 | **只有必填字段**：1 个成员、`kind == "full"`、最短时长、**缺所有可选字段** |
+| 必须能验证 | 解析器在**缺所有可选字段**时仍能工作；老素材缺字段不得崩溃（`AGENTS.md` §3.4 规则 2） |
+| `id` | `fixture_minimal__fancam__edit01` |
+| `song` | **只给 `version_type: "fancam"`**（其余 song 字段全部缺省） |
+| `source` | **只给 `kind` / `url` / `license`**（其余缺省） |
+| `beats` | `bpm: 120`、`offset: 0`、`beats: [0.0, 0.5]`、`downbeats: [0.0]`、`eight_counts: []` |
+| `choreo` | `fps: 30`、`frame_count: 3`、1 条 full 轨（`member_id: "solo"`、`start_index: 0`） |
+| **必须缺省** | `stage_rotation`、`choreo.duration`、`choreo.members`、`choreo.formation_events`、`annotations`、`derived` |
+
+⚠️ **`stage_rotation` 必须缺省**（`实施方案.md` §9.2.1 明写）—— 验证「可选字段缺失不崩」。
+
+⚠️ `choreo.members` **缺省**是刻意的：`members[]` 查不到 `member_id` 时，
+渲染端显示 `member_id` 本身（计划 §4.3 规则 6）—— 这条降级路径要有样本。
+
+### 7.2 `v1-full` —— 全字段路径
+
+| 项 | 值 |
+|---|---|
+| 覆盖什么 | **所有字段齐全**：多成员（full + root 混合）、8 拍网格、段落、point part、队形变化点、`derived` 产物齐全 |
+| 必须能验证 | 完整渲染；`resolvePresentation` / `resolveFraming` 的各分支 |
+| `id` | `fixture_full__music_show__edit01` |
+| `stage_rotation` | **`0.0`（显式写出）**，`实施方案.md` §9.2.1 |
+| `song` | 全字段（含 `title_ko: null`、`official_url`、`choreographer: null`、`release_date`、`tags`） |
+| `source` | 全字段（含 `license_note: null`、`license_evidence: "license/authorization.eml"`、`contributor: null`、`reviewer`、`reviewed_at`、`captured_at`） |
+| `beats` | `bpm: 120`、`offset: 0.0`、`beats` = 8 个四分音符（0.0 → 3.5，步长 0.5）、`downbeats` = `[0.0, 2.0]`、**1 个 8 拍组**（`index: 1`、`start: 0.0`、`end: 4.0`、`beat_start: 0`、`beat_end: 7`、`label: "1"`） |
+| `choreo` | `fps: 30`、`frame_count: 120`、`duration: 4.0`、**3 条轨**：`center`（full）+ `left`（root）+ `right`（root）；`members` 3 条（带 `name` / `role`）；`formation_events` 2 条 |
+| `annotations` | `sections`（`chorus`）、`point_part`、`cues`、`facing_overrides` 各 ≥ 1 条 |
+| `derived` | **4 个字段全填**（`landscape.mp4` / `portrait.mp4` / `formation.png` / `cover.jpg`） |
+
+**队形（舞台坐标，`+Z` 前 / `+X` 左手）**：
+
+| 成员 | 轨类型 | 起止位置（x, z） | `facing` |
+|---|---|---|---|
+| `center` | full | (0.00, 0.40) → (0.00, 0.40)（不动） | 0（仅覆盖区间例外，见下） |
+| `left` | root | (-0.60, 0.00) → (-0.40, 0.60) | 0 |
+| `right` | root | (+0.60, 0.00) → (+0.40, 0.60) | 0 |
+
+- 成员名 `left` / `right` 指**舞台方位**（`left` 在俯视队形图的**左**侧 = x < 0 = 3 点侧），
+  **不是解剖学左右**（解剖学左右是 `l_` / `r_` 关节的前缀）。
+- ⚠️ **`v1-full` 的多成员 root 轨是「手写数据」**：v1 的多成员队形本来就是**人工标注**的
+  （`实施方案.md` §9.2.1）—— fixture 体现的是**最终格式**，不是生产方式。
+
+**`facing_overrides` 的样本（不变式 ⑧ 的例外区间）**：
+
+~~~json
+[{ "member_id": "center", "start": 1.0, "end": 1.5, "reason": "manual_flip" }]
+~~~
+
+- 覆盖区间 = 第 30 ~ 44 帧（`t = frame / fps`）；这些帧的 `facing = π`，
+  而**关节姿态不跟着转** → 该区间**故意**不满足不变式 ⑧ → 单测 ⑧ 必须**跳过**它
+  （`AGENTS.md` §9「不变式单测要跳过被覆盖的区间」）。
+- ⚠️ `member_id` **必填**、`reason` 区分**两种来源**（`manual_flip` / `manual_point` 人工覆盖、
+  `temporal_disambig` 时序消歧）（审计 F2 / F3）。
+
+### 7.3 `v1-no-formation` —— 有骨架、无队形
+
+| 项 | 值 |
+|---|---|
+| 覆盖什么 | 有全身骨架但**无队形数据**（**无 root 轨、无 `formation_events`**） |
+| 必须能验证 | 「有 formation / 无 formation」是**两个合法状态**；俯视队形图要能**降级为「仅主体」**而不是报错 |
+| `id` | `fixture_no_formation__live__edit01` |
+| `choreo` | `fps: 30`、`frame_count: 60`、**1 条 full 轨**（`member_id: "solo"`）；**`members` 有 1 条**（身份信息 ≠ 队形） |
+| **必须缺省** | **root 轨**、**`formation_events`**、`stage_rotation`、`derived` |
+
+- ⚠️ `members[]` **保留**：它只记身份（`member_id` / `name` / `role`），**不记位置**
+  （计划 §4.3 规则 5 / 6）—— 「没有队形」指的是**没有走位数据**，不是「不知道有谁」。
+
+### 7.4 `v1-empty` —— 空素材
+
+| 项 | 值 |
+|---|---|
+| 覆盖什么 | 空素材（**0 成员 / 0 帧** / 空标注） |
+| 必须能验证 | 解析器不崩；渲染器给出**空态 UI**（产品端素材库的空状态） |
+| `id` | `fixture_empty__other__edit01` |
+| `beats` | `bpm: 120`、`offset: 0`、`beats: [0.0]`、`downbeats: [0.0]`、`eight_counts: []` |
+| `choreo` | `fps: 30`、**`frame_count: 0`**、**`tracks: []`**、`members: []`、无 `formation_events` |
+| `annotations` | `sections: []`、`cues: []`（`point_part` 缺省） |
+| **没有** | **没有 `motion/` 目录**（0 帧 = 0 字节 = 没有二进制） |
+
+- ⚠️ **`choreo.tracks` 必须允许空数组**（`AGENTS.md` §3.3 / 方案 §13.3-A 的 **A-2**：
+  `minItems` 由 1 放宽为 0）—— 否则这个 fixture 按现行 schema 根本过不了校验，也就无法验证「空态」。
+- ⚠️ **`downbeats` 至少 1 个**（**A-3**：`minItems: 1`）→ 空素材也要给出一个下拍，
+  否则过不了 schema。
+
+---
+
+## 8. 可选 fixture（非必需项）
+
+| fixture | 作用 | 状态 |
+|---|---|---|
+| `v1-rotated` | `stage_rotation = π`（背面机位）—— 守住「**人偶身体**与 `facing` **同向**」的回归（审计 E2：只旋 root 与 facing → 「人」与「箭头」差 180°，**不报错**） | 可选，`实施方案.md` §9.2.1 明确「不属于四件套的必需项」 |
+| `v1-real-001` | **回归样本**：素材发布后，把真实素材的 package + motion 保留下来（`AGENTS.md` §3.4 规则 6：「必须同时更新 fixture，并保留至少一个旧版本真实素材作为回归样本」） | v1 阶段先建**占位目录 + README 说明**，不放数据 |
+
+---
+
+## 9. 与五道 CI 门禁的关系
+
+| 门禁（`实施方案.md` §9.2.2） | 消费哪些 fixture | 什么时候转常开 |
+|---|---|---|
+| ① **fixture 视觉回归** | 四个 fixture 的**首帧 / 中间帧 / 末帧**截图 → `__snapshots__/*.png`；比对用 `pixelmatch`（阈值：平均色差 < 0.1% 且最大差异像素占比 < 0.5%，计划 §4.7） | T07（造 fixture）+ T08/T09（渲染器）→ **T10** |
+| ② **跨宿主 parity** | 同一 fixture 在「工具渲染页」与「产品渲染页」各截一张比对 | **阶段 ⑨**（产品端就位）—— 此前 `check.mjs` **显式 skip 并打印原因** |
+| ③ **线上渲染器校验** | 用线上版本的渲染器跑新素材，确认老素材仍能读（`AGENTS.md` §3.4 规则 5） | **阶段 ⑨** + 线上发布就位 |
+| ④ **类型 + 单测** | 不消费 fixture，但**单测**消费（解析往返、stride、接地、不变式 ⑧、`scale` 比对） | **常开**（T05 起有 TS 测试） |
+| ⑤ **文档示例可校验** | `实施方案.md` §3.2 的示例 package.json → 过 `schema/material.schema.json` | **T03**（schema 定稿）—— 此前 **skip 并打印原因** |
+
+⚠️ **门禁是先于代码定义的**（`实施方案.md` §9.2.2）：先定 fixture 与门禁，再写 schema，最后才写渲染器。
+顺序反了的话，第一次改格式就会被自己的门禁卡住，然后所有人都会想「把门禁放宽一点」。
+
+---
+
+## 10. 与红线的对应（逐条自查）
+
+| 红线 | 本规格的落地 |
+|---|---|
+| `AGENTS.md` §3.1 右手系（`+X` = 左手） | §4 参考姿态：`l_*` 在 +X、`r_*` 在 -X |
+| `AGENTS.md` §3.1 脚着地假设（`hip_height(t)` 推导） | §5.1 接地不变量（最低脚 = 脚趾，y ≈ 0） |
+| `AGENTS.md` §3.1 不变式 ⑧（身体朝向 = `facing`） | §4.2 + §7.2 的 `facing_overrides` 例外区间 |
+| `AGENTS.md` §3.2 19 个关节、顺序固定 | §3 帧内偏移；`joint_names` / `joint_roles` / `joint_parents` 全部进包（不得硬编码在渲染器里） |
+| `AGENTS.md` §3.3 stride 77 / 3、轨长公式 | §3 二进制布局表 |
+| `AGENTS.md` §3.5 必填字段 | §7 每个 fixture 的字段表；`v1-minimal` 只给必填字段 |
+| `AGENTS.md` §4 禁止 `Math.random` | §5.4 生成器用 LCG，禁用 `Math.random` |
+| `AGENTS.md` §5.2 / §5.6 素材包不含音频 / 原视频 | §2 目录布局（只放 `package.json` + `motion/*.bin` + 元数据） |
+| `AGENTS.md` §5.4 授权凭证实体不入包 | §2（`license_evidence` 只记相对路径，实体在 `workspace/`） |
+| `AGENTS.md` §6 目录约定 | §2（`fixtures/` 下只有 4 个具名 fixture + 规格 + 生成器 + `__snapshots__/`） |
+| `AGENTS.md` §9 陷阱清单 | §4.2 / §5.1 / §5.2 / §5.3（手性、接地、scale 记录、镜像守门不能被视觉回归替代） |
+

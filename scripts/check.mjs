@@ -14,6 +14,13 @@
 //   ⑩ Python 静态检查（ruff check services scripts）
 //   ⑪ Python 单测（pytest -q）
 //
+//   ⑫ CI 门禁 ① fixture 视觉回归（条件启用：T07 ~ T10 落地后转常开）
+//   ⑬ CI 门禁 ② 跨宿主 parity（条件启用：阶段 ⑨ 产品端就位后转常开）
+//   ⑭ CI 门禁 ③ 线上渲染器校验（条件启用：阶段 ⑨ + 线上发布后转常开）
+//   ⑮ CI 门禁 ⑤ 文档示例可校验（条件启用：T03 schema 定稿后转常开）
+//   ⑯ 门禁 ⑬ 共享层红线 grep（AGENTS.md §4 —— 常开）
+//   ⑰ 门禁清单完整性自检（§12.1 的 13 道一道不少 —— 常开）
+//
 // 红线：任何一步失败 → 非零退出。
 // 「跳过」必须打印**原因**——不得静默通过，也不得把门禁删掉（审计 H3 / H16）。
 //
@@ -29,6 +36,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -119,6 +129,190 @@ const SCRIPTS_TSC_FLAGS = [
   '--forceConsistentCasingInFileNames',
   '--types',
   'node',
+];
+
+/**
+ * CI 门禁登记表（`实施方案.md` §9.2.2 的五道 + `后台工具实施计划.md` §12.1 的 13 道）。
+ *
+ * ⚠️ **门禁先于代码定义**（方案 §9.2.2）：这张表是门禁的「契约」——
+ *    它在 schema 与渲染器之前落地，先把「要守什么、什么时候能守、为什么现在不能守」写死。
+ *
+ * `state` 的三种取值：
+ * · `常开`     = 已有实现，**永远**会跑（失败即红）；
+ * · `条件启用` = 已有实现，但**依赖尚未就位的东西**（产品端 / 线上版本 / schema 定稿）
+ *               → 必须**显式 skip 并打印原因**（审计 H3 / H16），不得静默通过；
+ * · `待落地`   = 实现随对应任务落地（`note` 里写清落在哪个任务）。
+ */
+const GATE_REGISTRY = [
+  {
+    no: '§12.1-1',
+    id: 'generated-sync',
+    title: '生成类型 / 模型 → 生成物与仓库一致',
+    state: '常开',
+    steps: ['generate', 'git-diff'],
+    note: '未跟踪的生成物 = 失败（审计 J1：`git diff` 对未跟踪文件不可见 → 假绿）。',
+  },
+  {
+    no: '§12.1-2',
+    id: 'ts-typecheck',
+    title: 'tsc --noEmit（TS 包 + scripts/）',
+    state: '常开',
+    steps: ['typecheck', 'scripts-typecheck'],
+    note: 'scripts/ 不属于任何 workspace 包，而 Node 的类型剥离**不做类型检查**（审计 L6）。',
+  },
+  {
+    no: '§12.1-3',
+    id: 'ts-tests',
+    title: 'vitest run（TS 单测）',
+    state: '常开',
+    steps: ['vitest'],
+    note: '测试文件数为 0 时记 skip 并打印原因；T05 首批测试落地后升级为 fail（审计 J5）。',
+  },
+  {
+    no: '§12.1-4',
+    id: 'python-quality',
+    title: 'ruff format --check && ruff check',
+    state: '常开',
+    steps: ['ruff-format', 'ruff-lint'],
+    note: '范围限定 services + scripts —— `ruff format .` 会静默改写红线文档里的 python 块（审计 J3）。',
+  },
+  {
+    no: '§12.1-5',
+    id: 'python-tests',
+    title: 'pytest -q',
+    state: '常开',
+    steps: ['pytest'],
+    note: 'Python 侧的单元测试入口（services/pipeline、services/tool-api）。',
+  },
+  {
+    no: '①',
+    id: 'visual-regression',
+    title: 'fixture 视觉回归（四个 fixture 的渲染截图与基线比对）',
+    state: '待落地',
+    steps: ['gate-visual-regression'],
+    note: '需要 4 个 fixture（T07）+ 渲染器（T08 / T09）+ 视觉基线（T10）；比对用 pixelmatch。',
+  },
+  {
+    no: '②',
+    id: 'cross-host-parity',
+    title: '跨宿主 parity（工具页 vs 产品页，同 fixture 截图比对）',
+    state: '条件启用',
+    steps: ['gate-parity'],
+    note: '需要产品端已上线（阶段 ⑨）→ 此前必须显式 skip 并打印原因（审计 H3 / H16）。',
+  },
+  {
+    no: '③',
+    id: 'online-renderer',
+    title: '线上渲染器校验（用线上版本跑新素材，老素材仍能读）',
+    state: '条件启用',
+    steps: ['gate-online-renderer'],
+    note: '需要线上版本已发布（阶段 ⑨ + 发布流程 T28 / T30）。',
+  },
+  {
+    no: '④',
+    id: 'types-and-tests',
+    title: '类型 + 单测（TS strict / 禁 any；Python 标注齐全）',
+    state: '常开',
+    steps: ['typecheck', 'scripts-typecheck', 'no-any', 'vitest', 'ruff-format', 'ruff-lint', 'pytest'],
+    note: '= §12.1 的 2 ~ 5 条加「禁 any」扫描的汇总（方案 §9.2.2 的门禁 ④）。',
+  },
+  {
+    no: '⑤',
+    id: 'doc-example-schema',
+    title: '文档示例可校验（实施方案 §3.2 的示例 package.json 过 schema）',
+    state: '条件启用',
+    steps: ['gate-doc-example'],
+    note: 'schema 定稿前无法校验（§13.3-A 的 A-1 ~ A-14 未落地 → T03）；T03 落地后自动转常开。',
+  },
+  {
+    no: '⑪',
+    id: 'mirror-guard-fake',
+    title: '镜像守门 ① 假人偶版（解剖学左手必须在画面右侧）',
+    state: '待落地',
+    steps: [],
+    note: '落在 T10 —— 断言对象是「渲染画面」，需要 player 与 renderAt（审计 H14 的依赖顺序）。',
+  },
+  {
+    no: '⑫',
+    id: 'mirror-guard-real',
+    title: '镜像守门 ② 真实视频叠加版（与源视频帧左右叠加，不允许水平翻转）',
+    state: '待落地',
+    steps: [],
+    note: '落在 T18 —— 需要姿态抽取**且**需要 assemble.py 组装出的 package（审计 H15）。',
+  },
+  {
+    no: '⑬',
+    id: 'shared-layer-redlines',
+    title: '共享层红线 grep（fetch / localStorage / Math.random / performance.now / Date.now / 硬编码色值）',
+    state: '常开',
+    steps: ['gate-redlines'],
+    note: '必须**先剥注释再匹配**，否则会误报共享层自己的红线注释（审计 J4）—— 复用 stripCommentsAndStrings()。',
+  },
+];
+
+/**
+ * 门禁清单的**期望值**（`后台工具实施计划.md` §12.1 的 13 道）。
+ *
+ * ⚠️ 它是**硬编码**的：门禁登记表少一道 / 多一道 → 完整性自检失败。
+ *    目的只有一个 —— **门禁不得被删掉**（审计 H3 / H16）。
+ *    真要增删门禁，必须**同时**改这里与计划 §12.1（并写明理由）。
+ */
+const EXPECTED_GATE_IDS = [
+  'generated-sync',
+  'ts-typecheck',
+  'ts-tests',
+  'python-quality',
+  'python-tests',
+  'visual-regression',
+  'cross-host-parity',
+  'online-renderer',
+  'types-and-tests',
+  'doc-example-schema',
+  'mirror-guard-fake',
+  'mirror-guard-real',
+  'shared-layer-redlines',
+];
+
+/**
+ * 共享层红线扫描的范围。
+ *
+ * ⚠️ **只含 `@material/core` 与 `@material/player`** —— `AGENTS.md` §4 的标题写明
+ *    「共享层禁止事项（`@material/core` / `@material/player`）」；`@material/tool` 只在工具端运行
+ *    （§4 的「只有工具端才用的分支」放这里），不在这条扫描范围内。
+ */
+const SHARED_LAYER_DIRS = ['packages/material/src/core', 'packages/material/src/player'];
+
+/**
+ * 共享层禁止项（`AGENTS.md` §4 的清单；计划 §12.1 第 13 条的落地）。
+ *
+ * ⚠️ 每条都**先剥注释与字符串**再匹配 —— 否则共享层自己的红线注释会被当成违规
+ *    （审计 J4：naive grep 必然在红线注释上误报）。
+ */
+const SHARED_LAYER_FORBIDDEN = [
+  { re: /\bfetch\s*\(/, label: 'fetch(...)', rule: '数据由宿主注入' },
+  { re: /\bXMLHttpRequest\b/, label: 'XMLHttpRequest', rule: '禁止 XHR' },
+  { re: /\bWebSocket\b/, label: 'WebSocket', rule: '禁止 WebSocket' },
+  { re: /\blocalStorage\b/, label: 'localStorage', rule: '禁止任何持久化' },
+  { re: /\bsessionStorage\b/, label: 'sessionStorage', rule: '禁止任何持久化' },
+  { re: /\bindexedDB\b/, label: 'indexedDB', rule: '禁止任何持久化' },
+  { re: /\bdocument\s*\.\s*cookie\b/, label: 'document.cookie', rule: '禁止 Cookie' },
+  { re: /\bMath\s*\.\s*random\b/, label: 'Math.random()', rule: '禁止 Math.random()' },
+  { re: /\bperformance\s*\.\s*now\b/, label: 'performance.now()', rule: '时钟由宿主注入' },
+  { re: /\bDate\s*\.\s*now\b/, label: 'Date.now()', rule: '禁止读系统时间' },
+  { re: /\bnew\s+Date\s*\(\s*\)/, label: 'new Date()（无参）', rule: '禁止读系统时间' },
+];
+
+/**
+ * 硬编码色值（只扫 `@material/player`）—— 颜色必须来自 `resolvePresentation`（R8 / 计划 §4.5）。
+ *
+ * ⚠️ 已知边界：私有字段名恰好是 3 / 4 / 6 / 8 位十六进制字母数字（如 `#deadbeef`）会误报 ——
+ *    遇到时改字段名即可；这是**有意的严格性**，不是 bug。
+ */
+const HARDCODED_COLOR_RULES = [
+  { re: /(?<![\w$])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![\w$])/, label: '十六进制色值' },
+  { re: /\b0x[0-9a-fA-F]{6}\b/, label: '0xRRGGBB 色值' },
+  { re: /\brgba?\s*\(/, label: 'rgb() / rgba()' },
+  { re: /\bhsla?\s*\(/, label: 'hsl() / hsla()' },
 ];
 
 const GENERATE_TYPES = join(ROOT, 'scripts', 'generate-types.ts');
@@ -457,9 +651,13 @@ function findRegexEnd(source, start) {
  *    一次修两处受益（实施计划 附录 B T02）。
  *
  * @param {string} source 源码
- * @returns {string} 去掉注释与字面量后的源码（行结构不变）
+ * @param {{ keepStrings?: boolean }} [options] `keepStrings` = **保留字符串字面量**
+ *   （只去掉注释）—— 硬编码色值就写在字符串里（`'#ff0000'`），剥掉字符串就看不见它了；
+ *   而 API 禁止项（`fetch` / `localStorage` …）写在字符串里**不算**违规 → 默认仍是剥掉字符串。
+ * @returns {string} 处理后的源码（行结构不变）
  */
-function stripCommentsAndStrings(source) {
+function stripCommentsAndStrings(source, options = {}) {
+  const keepStrings = options.keepStrings === true;
   let out = '';
   let i = 0;
   const n = source.length;
@@ -524,7 +722,7 @@ function stripCommentsAndStrings(source) {
         continue;
       }
       keepNewlines(i, end + 1);
-      out += ' ';
+      out += keepStrings ? source.slice(i, end + 1) : ' ';
       lastSig = '"';
       lastWord = '';
       i = end + 1;
@@ -541,7 +739,7 @@ function stripCommentsAndStrings(source) {
         continue;
       }
       keepNewlines(i, end + 1);
-      out += ' ';
+      out += keepStrings ? source.slice(i, end + 1) : ' ';
       lastSig = '`';
       lastWord = '';
       i = end + 1;
@@ -711,6 +909,332 @@ function stepPytest() {
   return { status: 'pass', detail: 'pytest 通过。' };
 }
 
+/**
+ * ⑫ CI 门禁 ① fixture 视觉回归（方案 §9.2.2）。
+ *
+ * ⚠️ **条件启用**：需要 4 个 fixture（T07）+ 渲染器（T08 / T09）+ 视觉基线（T10）。
+ *    在那之前**显式 skip 并打印原因** —— 不得静默通过，**也不得把这条门禁删掉**
+ *    （审计 H3 / H16）：它是 `AGENTS.md` §3.4 规则 4「渲染结果不得改变」的**唯一守门人**。
+ *
+ * @returns {StepResult}
+ */
+function stepVisualRegression() {
+  const snapshotDir = join(ROOT, 'packages/material/fixtures/__snapshots__');
+  if (!existsSync(snapshotDir)) {
+    return {
+      status: 'skip',
+      detail:
+        'fixture 与视觉基线尚未落地（`packages/material/fixtures/__snapshots__/` 不存在）—— ' +
+        '门禁 ① 暂不生效；**不得删掉本门禁**（AGENTS.md §3.4 规则 4 的唯一守门人）。',
+    };
+  }
+  return {
+    status: 'skip',
+    detail:
+      '视觉回归比对尚未实现（T10：Playwright 打开渲染页截首 / 中 / 末帧 → pixelmatch 比对；' +
+      '阈值：平均色差 < 0.1% 且最大差异像素占比 < 0.5%，计划 §4.7）。',
+  };
+}
+
+/**
+ * ⑬ CI 门禁 ② 跨宿主 parity（方案 §9.2.2 / `AGENTS.md` §10）。
+ *
+ * ⚠️ **条件启用**：它需要**产品端已上线**（阶段 ⑨）→ 阶段 ① ~ ⑧ **跑不了**
+ *    → 必须**显式 skip 并打印原因**，不得静默通过，也不得删门禁（审计 H3 / H16）。
+ *
+ * @returns {StepResult}
+ */
+function stepCrossHostParity() {
+  if (!existsSync(join(ROOT, 'web', 'package.json'))) {
+    return {
+      status: 'skip',
+      detail:
+        '产品端尚未实现（`web/package.json` 不存在）—— 跨宿主 parity 需要工具端与产品端' +
+        '各截一张**同一 fixture** 的图做像素级比对（`AGENTS.md` §10）。',
+    };
+  }
+  return {
+    status: 'skip',
+    detail: 'parity 比对尚未实现（需要两端的渲染页与截图流程）。',
+  };
+}
+
+/**
+ * ⑭ CI 门禁 ③ 线上渲染器校验（方案 §9.2.2 / `AGENTS.md` §3.4 规则 5）。
+ *
+ * @returns {StepResult}
+ */
+function stepOnlineRenderer() {
+  const productReady = existsSync(join(ROOT, 'web', 'package.json'));
+  const cdn = (process.env.CDN_BASE_URL ?? '').trim();
+  if (!productReady || !cdn) {
+    return {
+      status: 'skip',
+      detail:
+        `线上渲染器未就位（产品端 \`web/\` ${productReady ? '已存在' : '未实现'}；` +
+        `CDN_BASE_URL ${cdn ? '已配置' : '未配置'}）—— 本门禁用**线上版本**的渲染器跑新素材，` +
+        '确认老素材仍能读（`AGENTS.md` §3.4 规则 5）。',
+    };
+  }
+  return {
+    status: 'skip',
+    detail: '线上渲染器校验尚未实现（阶段 ⑨ + 发布流程 T28 / T30 落地后）。',
+  };
+}
+
+/**
+ * ⑮ CI 门禁 ⑤ 文档示例可校验（方案 §9.2.2 / 审计 D15）。
+ *
+ * 守的是「**方案里的示例**与**唯一真相源**不分叉」—— 上一版没有这道门禁，
+ * 于是文档里的示例通不过 schema（顶层 `additionalProperties: false` + 示例多了 `stage_rotation`）
+ * 却**没人发现**（审计 D15）。
+ *
+ * ⚠️ **条件启用**：schema 还是**旧草案**时（顶层还没有 §13.3-A 的 A-1 `oneOf` 版本骨架）
+ *    → **skip 并打印原因**；T03 定稿后**自动转常开**（判据是内容，不是手改的开关）。
+ *
+ * @returns {StepResult}
+ */
+function stepDocExampleSchema() {
+  let schema;
+  try {
+    schema = JSON.parse(readFileSync(join(ROOT, 'schema/material.schema.json'), 'utf8'));
+  } catch (error) {
+    return { status: 'fail', detail: `schema/material.schema.json 解析失败：${String(error)}` };
+  }
+
+  if (!schema.oneOf) {
+    return {
+      status: 'skip',
+      detail:
+        'schema/material.schema.json 仍是**旧草案**（顶层没有 §13.3-A 的 A-1 `oneOf` 版本骨架）—— ' +
+        '本步暂不生效。',
+    };
+  }
+
+  let example;
+  try {
+    example = extractDocPackageExample();
+  } catch (error) {
+    return {
+      status: 'fail',
+      detail:
+        '从实施方案.md §3.2 抽不出示例 package.json —— 门禁 ⑤ 无从校验（**不许静默跳过**）：' +
+        String(error),
+    };
+  }
+
+  let validate;
+  try {
+    // ajv 2020-12（schema 的 `$schema` 声明的就是 draft 2020-12）；`ajv-formats` 打开
+    // `format` 断言 → 示例里的 URL 必须是**语法合法**的 URI，不能是占位串（审计 E14 / A-14）。
+    // ⚠️ `strictRequired: false`：ajv 的这一条 lint 会对「在 `not` / `anyOf` 里用 `required`
+    //    判断字段存在」这种**合法**写法报错（旧草案 schema 自己就中招）——
+    //    它是 schema 的写法 lint，不是「示例不符合契约」，不该让门禁变红。
+    //    其余 strict 检查（未知关键字、类型冲突等）保持开启。
+    const ajv = new Ajv2020({ allErrors: true, strict: true, strictRequired: false });
+    addFormats(ajv);
+    validate = ajv.compile(schema);
+  } catch (error) {
+    return { status: 'fail', detail: `schema 编译失败：${String(error)}` };
+  }
+
+  if (!validate(example)) {
+    const errors = validate.errors ?? [];
+    const shown = errors
+      .slice(0, 10)
+      .map((e) => `${e.instancePath || '(根)'} ${e.message}`)
+      .join('；');
+    const more = errors.length > 10 ? ` 等共 ${errors.length} 条` : '';
+    return {
+      status: 'fail',
+      detail:
+        '实施方案.md §3.2 的示例 package.json **通不过 schema** —— 方案与唯一真相源分叉了' +
+        `（审计 D15）：${shown}${more}`,
+    };
+  }
+  return { status: 'pass', detail: '实施方案.md §3.2 的示例 package.json 通过 schema 校验。' };
+}
+
+/**
+ * 从 `实施方案.md` §3.2 抽出示例 package.json。
+ *
+ * ⚠️ **示例的真相源是文档**：门禁 ⑤ 要守的正是「文档里的示例与 schema 不分叉」；
+ *    所以这里**从文档里抽**，而不是在脚本里另存一份（另存一份 = 两份真相源 = 又一次分叉）。
+ *
+ * @returns {unknown} 示例对象
+ */
+function extractDocPackageExample() {
+  const lines = readFileSync(join(ROOT, '实施方案.md'), 'utf8').split(/\r?\n/);
+  let inSection = false;
+  let start = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^###\s*3\.2\b/.test(line)) {
+      inSection = true;
+      continue;
+    }
+    if (inSection && /^###\s/.test(line)) break;
+    if (!inSection) continue;
+    if (/^ {4}\{/.test(line)) {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) {
+    throw new Error('实施方案.md §3.2 里没有找到示例 package.json 的起始行');
+  }
+
+  // 括号配对（跳过字符串里的括号）—— 不能按「缩进行」切块：示例内部有空行，
+  // 而且 §3.2 里后面还有别的缩进代码块（`stage_rotation` 的说明）。
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+  for (let i = start; i < lines.length && end < 0; i++) {
+    const line = lines[i];
+    for (let c = 0; c < line.length; c++) {
+      const ch = line[c];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+  }
+  if (end < 0) {
+    throw new Error('实施方案.md §3.2 的示例 package.json 括号不配对');
+  }
+  return JSON.parse(lines.slice(start, end + 1).join('\n').trim());
+}
+
+/**
+ * ⑯ 门禁 ⑬ 共享层红线 grep（`AGENTS.md` §4）。
+ *
+ * ⚠️ **先剥注释与字符串再匹配** —— 否则共享层自己的红线注释会被当成违规（审计 J4：
+ *    naive grep 必然在红线注释上误报）。这里复用 `stripCommentsAndStrings()`
+ *    （与「禁 any」扫描同一份剥注释逻辑 —— 一次修两处受益，审计 K2）。
+ *
+ * @returns {StepResult}
+ */
+function stepSharedLayerRedLines() {
+  const files = SHARED_LAYER_DIRS.flatMap((dir) => collectTsFiles(dir));
+  if (files.length === 0) {
+    return {
+      status: 'skip',
+      detail: '共享层还没有 TypeScript 文件（src/core、src/player 尚未实现）—— 门禁 ⑬ 暂不生效。',
+    };
+  }
+
+  const hits = [];
+  for (const file of files) {
+    const raw = readFileSync(join(ROOT, file), 'utf8');
+    // API 禁止项：写在**字符串**里不算违规（`'fetch'` 是数据，不是调用）→ 剥掉字符串。
+    const code = stripCommentsAndStrings(raw);
+    // 硬编码色值：色值**就写在字符串里**（`'#ff0000'`）→ 只能剥注释、必须保留字符串。
+    const codeWithStrings = stripCommentsAndStrings(raw, { keepStrings: true });
+    const isPlayer = file.includes('/player/');
+    code.split(/\r?\n/).forEach((line, index) => {
+      for (const rule of SHARED_LAYER_FORBIDDEN) {
+        if (rule.re.test(line)) hits.push(`${file}:${index + 1} ${rule.label}（${rule.rule}）`);
+      }
+    });
+    if (isPlayer) {
+      codeWithStrings.split(/\r?\n/).forEach((line, index) => {
+        for (const rule of HARDCODED_COLOR_RULES) {
+          if (rule.re.test(line)) {
+            hits.push(`${file}:${index + 1} ${rule.label}（颜色必须来自 resolvePresentation，R8）`);
+          }
+        }
+      });
+    }
+  }
+
+  if (hits.length > 0) {
+    const shown = hits.slice(0, 10).join('、');
+    const more = hits.length > 10 ? ` 等共 ${hits.length} 处` : '';
+    return {
+      status: 'fail',
+      detail: `共享层出现红线禁止项（AGENTS.md §4）：${shown}${more}`,
+    };
+  }
+  return {
+    status: 'pass',
+    detail: `共享层未出现红线禁止项（扫描 ${files.length} 个文件：${SHARED_LAYER_DIRS.join('、')}）。`,
+  };
+}
+
+/**
+ * ⑰ 门禁清单完整性自检。
+ *
+ * ⚠️ **门禁不得被删掉**（审计 H3 / H16：「跳过必须打印原因，不得静默通过，**也不得把门禁删掉**」——
+ *    删掉正是方案 §9.2.2 警告的「所有人都会想『把门禁放宽一点』」）。
+ * → 这步把「门禁清单」本身变成**可执行的门禁**：
+ *    ① 登记表必须与 §12.1 的 13 道**完全一致**（少一道 / 多一道即失败）；
+ *    ② 标为「常开」的门禁必须有**真实的实现步骤**（否则只是纸面门禁）；
+ *    ③ 每道门禁都必须写清「什么时候转常开 / 为什么现在 skip」（否则 skip 就是无声的）。
+ *
+ * @returns {StepResult}
+ */
+function stepGateRegistry() {
+  const ids = GATE_REGISTRY.map((gate) => gate.id);
+  const missing = EXPECTED_GATE_IDS.filter((id) => !ids.includes(id));
+  const unknown = ids.filter((id) => !EXPECTED_GATE_IDS.includes(id));
+  if (missing.length > 0 || unknown.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '门禁登记表与计划 §12.1 的 13 道门禁不一致 —— ' +
+        `缺：${missing.join('、') || '（无）'}；多：${unknown.join('、') || '（无）'}。` +
+        '**门禁不得被删掉**（审计 H3 / H16）。',
+    };
+  }
+
+  const stepIds = new Set(STEPS.map((step) => step.id));
+  const paperGates = GATE_REGISTRY.filter(
+    (gate) => gate.state === '常开' && !gate.steps.some((id) => stepIds.has(id)),
+  );
+  if (paperGates.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        `标为「常开」却没有实现步骤的门禁：${paperGates.map((gate) => gate.id).join('、')} —— ` +
+        '「常开」意味着**永远会跑**，纸面门禁等于没有门禁。',
+    };
+  }
+
+  const silentGates = GATE_REGISTRY.filter((gate) => !gate.note || gate.note.trim() === '');
+  if (silentGates.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '门禁没有写清「什么时候转常开 / 为什么现在 skip」：' +
+        `${silentGates.map((gate) => gate.id).join('、')}。`,
+    };
+  }
+
+  const counts = { 常开: 0, 条件启用: 0, 待落地: 0 };
+  for (const gate of GATE_REGISTRY) counts[gate.state] += 1;
+  return {
+    status: 'pass',
+    detail:
+      `门禁登记表完整：${GATE_REGISTRY.length} 道` +
+      `（常开 ${counts['常开']} / 条件启用 ${counts['条件启用']} / 待落地 ${counts['待落地']}），与计划 §12.1 一致。`,
+  };
+}
+
 /** @type {{ id: string, title: string, run: () => StepResult }} */
 const STEPS = [
   { id: 'env', title: '环境准备（uv sync --all-packages --locked）', run: stepEnvSync },
@@ -724,6 +1248,12 @@ const STEPS = [
   { id: 'ruff-format', title: 'Python 格式', run: stepRuffFormat },
   { id: 'ruff-lint', title: 'Python 静态检查', run: stepRuffLint },
   { id: 'pytest', title: 'Python 单测', run: stepPytest },
+  { id: 'gate-visual-regression', title: 'CI 门禁 ① fixture 视觉回归', run: stepVisualRegression },
+  { id: 'gate-parity', title: 'CI 门禁 ② 跨宿主 parity', run: stepCrossHostParity },
+  { id: 'gate-online-renderer', title: 'CI 门禁 ③ 线上渲染器校验', run: stepOnlineRenderer },
+  { id: 'gate-doc-example', title: 'CI 门禁 ⑤ 文档示例可校验', run: stepDocExampleSchema },
+  { id: 'gate-redlines', title: '门禁 ⑬ 共享层红线 grep', run: stepSharedLayerRedLines },
+  { id: 'gate-registry', title: '门禁清单完整性自检', run: stepGateRegistry },
 ];
 
 const ICONS = { pass: '[通过]', skip: '[跳过]', fail: '[失败]' };
