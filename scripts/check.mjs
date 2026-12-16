@@ -98,6 +98,9 @@ const SCRIPTS_DIR = 'scripts';
  *    （否则报 TS5112）—— 本命令在 `@material/material` 目录下执行，那里**有** tsconfig.json。
  * ⚠️ 复用 `@material/material` 的工具链（`pnpm --filter ... exec`）：根包没有自己的 typescript，
  *    `@types/node` 也装在那个包里 → **不新增依赖、不动锁文件**。
+ * ⚠️ **本数组是基座 `tsconfig.base.json` 的手抄副本**（命令行方式跑 tsc 没有 tsconfig 可继承）——
+ *    往基座加一条严格项而忘了改这里 → **同一仓库两套强度**（审计 K1 同族：清单与实现对不上）。
+ *    → `findTscFlagDrift()` 会在「基座加了、这里没加」时**当场变红**（审计 M3）。
  *
  * @type {string[]}
  */
@@ -114,6 +117,9 @@ const SCRIPTS_TSC_FLAGS = [
   '--exactOptionalPropertyTypes',
   '--isolatedModules',
   '--verbatimModuleSyntax',
+  // 审计 M6：Node 的类型剥离**不支持** `enum` / `namespace` / 参数属性 →
+  // 类型检查必须**精确对齐**这条限制（否则辅助脚本里的 enum 会在某天被 node 跑到时才炸）。
+  '--erasableSyntaxOnly',
   '--moduleDetection',
   'force',
   '--target',
@@ -272,6 +278,55 @@ const EXPECTED_GATE_IDS = [
   'mirror-guard-real',
   'shared-layer-redlines',
 ];
+
+/**
+ * 门禁 `state` 的**合法取值**（审计 N2：登记表里的 `state` 是「门禁清单真相源」的一部分，
+ * 非法取值不能静默通过 —— 计数自相矛盾却不报错 = 声明与事实不符而无人察觉）。
+ */
+const VALID_GATE_STATES = ['常开', '条件启用', '待落地'];
+
+/**
+ * 基座里被 `--strict` **隐含**的开关 —— 命令行写了 `--strict` 就不必重复写它们。
+ */
+const STRICT_IMPLIED_OPTIONS = [
+  'noImplicitAny',
+  'strictNullChecks',
+  'strictFunctionTypes',
+  'strictBindCallApply',
+  'strictPropertyInitialization',
+  'noImplicitThis',
+  'alwaysStrict',
+  'useUnknownInCatchVariables',
+];
+
+/**
+ * 比对 `SCRIPTS_TSC_FLAGS` 与基座 `tsconfig.base.json` 的**严格项**是否一致（审计 M3）。
+ *
+ * ⚠️ 背景：`SCRIPTS_TSC_FLAGS` 是基座的**手抄副本**（命令行方式跑 tsc，没有 tsconfig 可继承）→
+ *    往基座加一条严格项而忘了改这里 → **同一仓库两套强度**
+ *    （与审计 K1「手写的扫描 root 比 tsconfig 的 include 窄」同族：清单与实现对不上）。
+ * → 这条自检让「**基座加了、脚本没加**」**当场变红**，而不是等某个 TS 错误以别的面目出现。
+ *
+ * @returns {string[]} 不一致的项（空数组 = 一致）
+ */
+function findTscFlagDrift() {
+  const base = JSON.parse(readFileSync(join(ROOT, 'tsconfig.base.json'), 'utf8'));
+  const options = base.compilerOptions ?? {};
+  const flags = new Set(SCRIPTS_TSC_FLAGS);
+  const drift = [];
+  for (const [name, value] of Object.entries(options)) {
+    if (typeof value !== 'boolean') continue; // 非布尔项（target / lib / module …）不在本检查范围
+    const flag = `--${name}`;
+    if (value === true) {
+      if (flags.has(flag)) continue;
+      if (STRICT_IMPLIED_OPTIONS.includes(name) && flags.has('--strict')) continue;
+      drift.push(`${name}（基座 = true，命令行缺 ${flag}）`);
+    } else if (flags.has(flag)) {
+      drift.push(`${name}（基座 = false，命令行却带了 ${flag}）`);
+    }
+  }
+  return drift;
+}
 
 /**
  * 共享层红线扫描的范围。
@@ -436,7 +491,7 @@ function stepGenerate() {
   if (missing.length > 0) {
     return {
       status: 'skip',
-      detail: `生成脚本尚未实现（${missing.join('、')}）—— 实施计划 T04 落地；schema 定稿前没有生成物可比对。`,
+      detail: `生成脚本尚未实现（${missing.join('、')}）—— 本步暂不生效。`,
     };
   }
 
@@ -463,7 +518,7 @@ function stepGitDiff() {
   if (present.length === 0) {
     return {
       status: 'skip',
-      detail: '尚无生成物可比对 —— scripts/generate-types.ts 尚未实现（实施计划 T04）。',
+      detail: '尚无生成物可比对 —— scripts/generate-types.ts 尚未实现。',
     };
   }
 
@@ -654,10 +709,14 @@ function findRegexEnd(source, start) {
  * @param {{ keepStrings?: boolean }} [options] `keepStrings` = **保留字符串字面量**
  *   （只去掉注释）—— 硬编码色值就写在字符串里（`'#ff0000'`），剥掉字符串就看不见它了；
  *   而 API 禁止项（`fetch` / `localStorage` …）写在字符串里**不算**违规 → 默认仍是剥掉字符串。
+ * @param {{ collectTemplates?: Array<{ index: number, text: string }> }} [options]
+ *   `collectTemplates` = 把遇到的**模板字面量**（含位置）收集到这个数组里 ——
+ *   门禁 ⑬ 要单独扫模板插值（审计 N4：模板整段被替换为空 → 插值里的违规看不见）。
  * @returns {string} 处理后的源码（行结构不变）
  */
 function stripCommentsAndStrings(source, options = {}) {
   const keepStrings = options.keepStrings === true;
+  const templates = options.collectTemplates ?? null;
   let out = '';
   let i = 0;
   const n = source.length;
@@ -740,6 +799,7 @@ function stripCommentsAndStrings(source, options = {}) {
       }
       keepNewlines(i, end + 1);
       out += keepStrings ? source.slice(i, end + 1) : ' ';
+      if (templates) templates.push({ index: i, text: source.slice(i, end + 1) });
       lastSig = '`';
       lastWord = '';
       i = end + 1;
@@ -770,6 +830,56 @@ function stripCommentsAndStrings(source, options = {}) {
 }
 
 /**
+ * 找出模板字符串里 `${...}` 插值表达式的源码。
+ *
+ * ⚠️ 审计 N4：`stripCommentsAndStrings()` 把模板**整段**替换为空 → 插值里的
+ *    `fetch(...)` / `localStorage` **看不见**（这是 K2 早就登记过的已知限制，
+ *    本轮第一次被量化到一道**真实门禁**上）。
+ *    → 门禁 ⑬ 对**模板插值**单独再扫一遍（**漏报方向比误报方向危险**）。
+ *
+ * @param {string} template 模板字面量的原文（含首尾反引号）
+ * @returns {string[]} 每个插值表达式的源码（不含 `${` 与 `}`）
+ */
+function extractTemplateInterpolations(template) {
+  const out = [];
+  for (let i = 0; i < template.length; i++) {
+    if (template[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (template[i] !== '$' || template[i + 1] !== '{') continue;
+    let depth = 0;
+    for (let j = i + 1; j < template.length; j++) {
+      const ch = template[j];
+      if (ch === '\\') {
+        j++;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        // 跳过字符串字面量（其中的括号不算配对）
+        const quote = ch;
+        j++;
+        while (j < template.length && template[j] !== quote) {
+          if (template[j] === '\\') j++;
+          j++;
+        }
+        continue;
+      }
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          out.push(template.slice(i + 2, j));
+          i = j;
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * ⑥ `scripts/` 下的 TS 类型检查（审计 L6）。
  *
  * ⚠️ 审计 L6：`scripts/` **不属于任何 workspace 包** → 第 ⑤ 步的 `pnpm -r typecheck`
@@ -784,13 +894,36 @@ function stripCommentsAndStrings(source, options = {}) {
  * @returns {StepResult}
  */
 function stepScriptsTypecheck() {
-  const files = collectTsFiles(SCRIPTS_DIR);
+  // 漂移自检**先于**「没有 TS 文件 → skip」：它与文件存在与否无关，
+  // 不能因为 `scripts/` 还是空的就悄悄不查（否则又是 M7 那种「静默降级」）。
+  const drift = findTscFlagDrift();
+  if (drift.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        `SCRIPTS_TSC_FLAGS 与基座 tsconfig.base.json 的严格项不一致 —— ${drift.join('；')}。` +
+        '（命令行方式跑 tsc 时没有 tsconfig 可继承，基座与命令行**必须手工保持一致**；审计 M3）',
+    };
+  }
+
+  // 审计 M5：本步的**范围只含 `.ts`** —— `scripts/` 下不该有 `.tsx`
+  // （Node 的类型剥离只跑 `.ts`；`.tsx` 落在这一步的检查范围外，但**仍被「禁 any」扫描覆盖**）。
+  const allFiles = collectTsFiles(SCRIPTS_DIR);
+  const tsxFiles = allFiles.filter((file) => file.endsWith('.tsx'));
+  if (tsxFiles.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        `scripts/ 下出现 .tsx（${tsxFiles.join('、')}）—— Node 的类型剥离**只跑 .ts**，` +
+        '这一类文件在工具端跑不起来；请改成 .ts（或移到 packages/* 里）。',
+    };
+  }
+  const files = allFiles.filter((file) => file.endsWith('.ts'));
   if (files.length === 0) {
     return {
       status: 'skip',
       detail:
-        'scripts/ 下还没有 TypeScript 文件（scripts/generate-types.ts 尚未实现 —— 实施计划 T04）—— ' +
-        '本步暂不生效；T04 落地后自动转为常开。',
+        'scripts/ 下还没有 TypeScript 文件 —— 本步暂不生效。',
     };
   }
 
@@ -1127,6 +1260,11 @@ function extractDocPackageExample() {
  *    naive grep 必然在红线注释上误报）。这里复用 `stripCommentsAndStrings()`
  *    （与「禁 any」扫描同一份剥注释逻辑 —— 一次修两处受益，审计 K2）。
  *
+ * ⚠️ **模板插值单独再扫一遍**（审计 N4）：剥字符串会把模板**整段**替换为空 →
+ *    `` `${fetch('/x')}` `` 这类写法**看不见**（K2 早就登记过的已知限制，本轮第一次
+ *    被量化到一道真实门禁上）。→ 这里把模板里的 `${...}` 插值表达式**单独取出来**再扫一遍
+ *    （**漏报方向比误报方向危险** —— 本项目的老教训）。
+ *
  * @returns {StepResult}
  */
 function stepSharedLayerRedLines() {
@@ -1141,8 +1279,9 @@ function stepSharedLayerRedLines() {
   const hits = [];
   for (const file of files) {
     const raw = readFileSync(join(ROOT, file), 'utf8');
+    const templates = [];
     // API 禁止项：写在**字符串**里不算违规（`'fetch'` 是数据，不是调用）→ 剥掉字符串。
-    const code = stripCommentsAndStrings(raw);
+    const code = stripCommentsAndStrings(raw, { collectTemplates: templates });
     // 硬编码色值：色值**就写在字符串里**（`'#ff0000'`）→ 只能剥注释、必须保留字符串。
     const codeWithStrings = stripCommentsAndStrings(raw, { keepStrings: true });
     const isPlayer = file.includes('/player/');
@@ -1159,6 +1298,27 @@ function stepSharedLayerRedLines() {
           }
         }
       });
+    }
+
+    // 模板插值单独再扫一遍（审计 N4）：模板**整段**被替换为空 → 插值里的违规看不见。
+    for (const template of templates) {
+      const line = raw.slice(0, template.index).split('\n').length;
+      for (const expr of extractTemplateInterpolations(template.text)) {
+        const exprCode = stripCommentsAndStrings(expr);
+        for (const rule of SHARED_LAYER_FORBIDDEN) {
+          if (rule.re.test(exprCode)) {
+            hits.push(`${file}:${line} ${rule.label}（模板插值：${rule.rule}）`);
+          }
+        }
+        if (isPlayer) {
+          const exprWithStrings = stripCommentsAndStrings(expr, { keepStrings: true });
+          for (const rule of HARDCODED_COLOR_RULES) {
+            if (rule.re.test(exprWithStrings)) {
+              hits.push(`${file}:${line} ${rule.label}（模板插值：颜色必须来自 resolvePresentation，R8）`);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -1225,8 +1385,31 @@ function stepGateRegistry() {
     };
   }
 
+  // 审计 N2：`state` 必须是三个枚举值之一 —— 非法值曾经**静默通过**
+  //（`counts[gate.state] += 1` 会在 undefined 上加出 NaN，打印时那一项**根本不出现**，
+  //  于是「6 + 3 + 3 = 12 ≠ 13」这种自相矛盾也能「通过」）。
+  const badState = GATE_REGISTRY.filter((gate) => !VALID_GATE_STATES.includes(gate.state));
+  if (badState.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        `门禁的 state 取值非法：${badState.map((gate) => `${gate.id}=${gate.state}`).join('、')} —— ` +
+        `只允许 ${VALID_GATE_STATES.join(' / ')}。`,
+    };
+  }
+
   const counts = { 常开: 0, 条件启用: 0, 待落地: 0 };
   for (const gate of GATE_REGISTRY) counts[gate.state] += 1;
+  // 兜底：三项计数之和必须等于门禁总数（声明与事实不符 → 失败）
+  const counted = counts['常开'] + counts['条件启用'] + counts['待落地'];
+  if (counted !== GATE_REGISTRY.length) {
+    return {
+      status: 'fail',
+      detail:
+        `门禁状态计数自相矛盾：${counted} ≠ ${GATE_REGISTRY.length} —— ` +
+        '登记表里有非法 state（计数只认三个合法取值）。',
+    };
+  }
   return {
     status: 'pass',
     detail:

@@ -76,6 +76,24 @@ full 轨：joint j 的 x/y/z 在 [j*3, j*3+3)；conf 在 57 + j；facing 在 76
 root 轨：x 在 0，z 在 1，facing 在 2
 ~~~
 
+### 3.1 `skeleton` 块（**`kind == "full"` 的轨必填**）
+
+`AGENTS.md` §3.5 的必填字段清单里有第三项：`choreo.tracks[].skeleton` ——
+**`kind == "full"` 的轨必填**（`kind == "root"` 的轨**不带**它）。
+
+| 字段 | 值 | 来源 |
+|---|---|---|
+| `format` | `"bin_f32_v1"` | 常量 |
+| `layout` | `"xyz_conf_facing"` | 常量（stride 77） |
+| `joint_names` | **19 个，顺序固定** | **`实施方案.md` §3.2 示例里的 `skeleton.joint_names`**（同一份，**不要手抄**） |
+| `joint_roles` | 19 个关节各一个角色（`head` / `torso` / `arm` / `hand` / `leg` / `foot`） | **`实施方案.md` §3.2 示例里的 `joint_roles`** |
+| `joint_parents` | 19 个关节的父关节（`hips` 为 `null`） | **`实施方案.md` §3.2 示例里的 `joint_parents`** |
+
+- ⚠️ **`skeleton` 必须在包内**（不得硬编码在渲染器里）—— 移动端小屏降级依赖语义
+  （`AGENTS.md` §3.2 / 计划 §4.3 规则 7）。
+- ⚠️ `joint_roles` / `joint_parents` 的**合法性**（父关节下标更小、无环）**无法用 JSON Schema 表达**
+  → 由**解析器硬校验**（`实施方案.md` §13.3-A 的 **A-9**）。
+
 **轨长（`AGENTS.md` §3.3 / 计划 §4.4）**：
 
 ~~~text
@@ -236,11 +254,12 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 |---|---|
 | 覆盖什么 | **只有必填字段**：1 个成员、`kind == "full"`、最短时长、**缺所有可选字段** |
 | 必须能验证 | 解析器在**缺所有可选字段**时仍能工作；老素材缺字段不得崩溃（`AGENTS.md` §3.4 规则 2） |
+| `schema_version` | **`1`**（**必填** —— `AGENTS.md` §3.5 必填字段清单第 1 项；当前恒为 1） |
 | `id` | `fixture_minimal__fancam__edit01` |
 | `song` | **只给 `version_type: "fancam"`**（其余 song 字段全部缺省） |
 | `source` | **只给 `kind` / `url` / `license`**（其余缺省） |
 | `beats` | `bpm: 120`、`offset: 0`、`beats: [0.0, 0.5]`、`downbeats: [0.0]`、`eight_counts: []` |
-| `choreo` | `fps: 30`、`frame_count: 3`、1 条 full 轨（`member_id: "solo"`、`start_index: 0`） |
+| `choreo` | `fps: 30`、`frame_count: 3`、1 条 full 轨（`member_id: "solo"`、`start_index: 0`、**`skeleton`（必填 → §3.1）**） |
 | **必须缺省** | `stage_rotation`、`choreo.duration`、`choreo.members`、`choreo.formation_events`、`annotations`、`derived` |
 
 ⚠️ **`stage_rotation` 必须缺省**（`实施方案.md` §9.2.1 明写）—— 验证「可选字段缺失不崩」。
@@ -254,14 +273,23 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 |---|---|
 | 覆盖什么 | **所有字段齐全**：多成员（full + root 混合）、8 拍网格、段落、point part、队形变化点、`derived` 产物齐全 |
 | 必须能验证 | 完整渲染；`resolvePresentation` / `resolveFraming` 的各分支 |
+| `schema_version` | **`1`**（**必填**） |
 | `id` | `fixture_full__music_show__edit01` |
 | `stage_rotation` | **`0.0`（显式写出）**，`实施方案.md` §9.2.1 |
 | `song` | 全字段（含 `title_ko: null`、`official_url`、`choreographer: null`、`release_date`、`tags`） |
-| `source` | 全字段（含 `license_note: null`、`license_evidence: "license/authorization.eml"`、`contributor: null`、`reviewer`、`reviewed_at`、`captured_at`） |
+| `source` | 全字段（含 `license_note: null`、`license_evidence: "license/authorization.eml"`、`contributor: null`、`reviewer`、`reviewed_at`、`captured_at`）—— ⚠️ `license_evidence` 是**形状占位**，见下方注 |
 | `beats` | `bpm: 120`、`offset: 0.0`、`beats` = 8 个四分音符（0.0 → 3.5，步长 0.5）、`downbeats` = `[0.0, 2.0]`、**1 个 8 拍组**（`index: 1`、`start: 0.0`、`end: 4.0`、`beat_start: 0`、`beat_end: 7`、`label: "1"`） |
-| `choreo` | `fps: 30`、`frame_count: 120`、`duration: 4.0`、**3 条轨**：`center`（full）+ `left`（root）+ `right`（root）；`members` 3 条（带 `name` / `role`）；`formation_events` 2 条 |
+| `choreo` | `fps: 30`、`frame_count: 120`、`duration: 4.0`、**3 条轨**：`center`（full，**`skeleton` 必填 → §3.1**）+ `left`（root，**无** `skeleton`）+ `right`（root，**无** `skeleton`）；`members` 3 条（带 `name` / `role`）；`formation_events` 2 条 |
 | `annotations` | `sections`（`chorus`）、`point_part`、`cues`、`facing_overrides` 各 ≥ 1 条 |
 | `derived` | **4 个字段全填**（`landscape.mp4` / `portrait.mp4` / `formation.png` / `cover.jpg`） |
+
+⚠️ **`license_evidence` 是「形状占位」** —— 路径 `license/authorization.eml` **不指向真实文件**：
+fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证实体在 `workspace/materials/<id>/license/`，
+**不随 CDN 分发**）。
+→ 将来任何「**包完整性 / 路径可达**」检查**必须把 fixture 排除** —— 否则这类失败看起来像
+「fixture 坏了」，而不是「规格没交代」；
+→ 另一个选项是**让 v1-full 不写这个可选字段**；本规格选「**保留字段 + 写明占位**」，
+因为 v1-full 的目的正是走「字段齐全」路径。
 
 **队形（舞台坐标，`+Z` 前 / `+X` 左手）**：
 
@@ -287,6 +315,13 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
   （`AGENTS.md` §9「不变式单测要跳过被覆盖的区间」）。
 - ⚠️ `member_id` **必填**、`reason` 区分**两种来源**（`manual_flip` / `manual_point` 人工覆盖、
   `temporal_disambig` 时序消歧）（审计 F2 / F3）。
+- ⚠️ **区间语义（开区间）**：`start` / `end` 是**绝对秒**（不是帧），且 **`end` 是开区间** →
+  覆盖的帧区间 = `[start × fps, end × fps)` = 第 **30 ~ 44** 帧
+  （`end = 1.5` → 帧 45 **不**在覆盖区间内）。
+  按**闭区间**实现会**多跳一帧**（帧 45 本该被检查）→ 不变式 ⑧ 的覆盖率悄悄变低，**而且不报错**
+  （`实施方案.md` §5.5.1 警告的「白白跳过一个本该被检查的区间」）。
+  帧↔秒换算**只在这一处发生**：帧 → 秒 = `frame / fps`（计划 §4.4）。
+  → **T03 落地 A-12 时，schema 的 description 必须同步写明这条语义**（已登记在 附录 B **T03**）。
 
 ### 7.3 `v1-no-formation` —— 有骨架、无队形
 
@@ -294,8 +329,9 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 |---|---|
 | 覆盖什么 | 有全身骨架但**无队形数据**（**无 root 轨、无 `formation_events`**） |
 | 必须能验证 | 「有 formation / 无 formation」是**两个合法状态**；俯视队形图要能**降级为「仅主体」**而不是报错 |
+| `schema_version` | **`1`**（**必填**） |
 | `id` | `fixture_no_formation__live__edit01` |
-| `choreo` | `fps: 30`、`frame_count: 60`、**1 条 full 轨**（`member_id: "solo"`）；**`members` 有 1 条**（身份信息 ≠ 队形） |
+| `choreo` | `fps: 30`、`frame_count: 60`、**1 条 full 轨**（`member_id: "solo"`、**`skeleton` 必填 → §3.1**）；**`members` 有 1 条**（身份信息 ≠ 队形） |
 | **必须缺省** | **root 轨**、**`formation_events`**、`stage_rotation`、`derived` |
 
 - ⚠️ `members[]` **保留**：它只记身份（`member_id` / `name` / `role`），**不记位置**
@@ -307,11 +343,16 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 |---|---|
 | 覆盖什么 | 空素材（**0 成员 / 0 帧** / 空标注） |
 | 必须能验证 | 解析器不崩；渲染器给出**空态 UI**（产品端素材库的空状态） |
+| `schema_version` | **`1`**（**必填**） |
 | `id` | `fixture_empty__other__edit01` |
 | `beats` | `bpm: 120`、`offset: 0`、`beats: [0.0]`、`downbeats: [0.0]`、`eight_counts: []` |
 | `choreo` | `fps: 30`、**`frame_count: 0`**、**`tracks: []`**、`members: []`、无 `formation_events` |
 | `annotations` | `sections: []`、`cues: []`（`point_part` 缺省） |
 | **没有** | **没有 `motion/` 目录**（0 帧 = 0 字节 = 没有二进制） |
+
+⚠️ **没有 full 轨 → 就没有 `skeleton`**（`skeleton` 只在 `kind == "full"` 的轨上必填）；
+但顶层 `schema_version` **仍然必填** —— 它是**格式版本号**，与有没有轨道无关
+（`AGENTS.md` §3.5 必填字段清单第 1 项；解析器按它分派版本，缺了就无法分派）。
 
 - ⚠️ **`choreo.tracks` 必须允许空数组**（`AGENTS.md` §3.3 / 方案 §13.3-A 的 **A-2**：
   `minItems` 由 1 放宽为 0）—— 否则这个 fixture 按现行 schema 根本过不了校验，也就无法验证「空态」。
