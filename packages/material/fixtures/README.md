@@ -80,7 +80,7 @@ root 轨：x 在 0，z 在 1，facing 在 2
 
 ### 3.1 `skeleton` 块（**`kind == "full"` 的轨必填**）
 
-`AGENTS.md` §3.5 的必填字段清单里有第三项：`choreo.tracks[].skeleton` ——
+`AGENTS.md` §3.5 的必填字段清单里有一项是**轨道级**的：`choreo.tracks[].skeleton` ——
 **`kind == "full"` 的轨必填**（`kind == "root"` 的轨**不带**它）。
 
 | 字段 | 值 | 来源 |
@@ -256,7 +256,7 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 |---|---|
 | 覆盖什么 | **只有必填字段**：1 个成员、`kind == "full"`、最短时长、**缺所有可选字段** |
 | 必须能验证 | 解析器在**缺所有可选字段**时仍能工作；老素材缺字段不得崩溃（`AGENTS.md` §3.4 规则 2） |
-| `schema_version` | **`1`**（**必填** —— `AGENTS.md` §3.5 必填字段清单第 1 项；当前恒为 1） |
+| `schema_version` | **`1`**（**必填** —— `AGENTS.md` §3.5 必填字段清单里的 `schema_version`；当前恒为 1） |
 | `id` | `fixture_minimal__fancam__edit01` |
 | `song` | **只给 `version_type: "fancam"`**（其余 song 字段全部缺省） |
 | `source` | **只给 `kind` / `url` / `license`**（其余缺省） |
@@ -354,7 +354,7 @@ fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证�
 
 ⚠️ **没有 full 轨 → 就没有 `skeleton`**（`skeleton` 只在 `kind == "full"` 的轨上必填）；
 但顶层 `schema_version` **仍然必填** —— 它是**格式版本号**，与有没有轨道无关
-（`AGENTS.md` §3.5 必填字段清单第 1 项；解析器按它分派版本，缺了就无法分派）。
+（`AGENTS.md` §3.5 必填字段清单里的 `schema_version`；解析器按它分派版本，缺了就无法分派）。
 
 - ⚠️ **`choreo.tracks` 必须允许空数组**（`AGENTS.md` §3.3 / 方案 §13.3-A 的 **A-2**：
   `minItems` 由 1 放宽为 0）—— 否则这个 fixture 按现行 schema 根本过不了校验，也就无法验证「空态」。

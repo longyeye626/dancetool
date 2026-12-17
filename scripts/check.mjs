@@ -310,7 +310,16 @@ const STRICT_IMPLIED_OPTIONS = [
  * @returns {string[]} 不一致的项（空数组 = 一致）
  */
 function findTscFlagDrift() {
-  const base = JSON.parse(readFileSync(join(ROOT, 'tsconfig.base.json'), 'utf8'));
+  const raw = readFileSync(join(ROOT, 'tsconfig.base.json'), 'utf8');
+  let base;
+  try {
+    // ⚠️ 审计 O1：`tsconfig.base.json` 是 **JSONC**（允许 `//` 与 `/* */` 注释）——
+    //    直接 `JSON.parse` 会在**基座里加一行注释**时当场炸掉，而报错只说「Unexpected token」，
+    //    **指不到病根**（基座是合法的 tsconfig，只是带注释）。→ 先剥注释再解析。
+    base = JSON.parse(stripJsonComments(raw));
+  } catch (error) {
+    return [`tsconfig.base.json 解析失败（已去掉 JSONC 注释后仍不是合法 JSON）：${String(error)}`];
+  }
   const options = base.compilerOptions ?? {};
   const flags = new Set(SCRIPTS_TSC_FLAGS);
   const drift = [];
@@ -326,6 +335,52 @@ function findTscFlagDrift() {
     }
   }
   return drift;
+}
+
+/**
+ * 去掉 JSONC（带注释的 JSON）里的注释，只留 JSON 本体。
+ *
+ * ⚠️ 审计 O1：`tsconfig.base.json` 是 **JSONC** —— `JSON.parse` 直接读会在**基座里加一行注释**时
+ *    当场炸掉，而报错指不到病根。→ 先剥注释（字符串里的 `//` 不算注释）。
+ *
+ * @param {string} text JSONC 原文
+ * @returns {string} 去掉注释后的 JSON 文本
+ */
+function stripJsonComments(text) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+        if (text[i] === '\n') out += '\n';
+        i++;
+      }
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 /**
@@ -780,7 +835,9 @@ function stripCommentsAndStrings(source, options = {}) {
         i++;
         continue;
       }
-      keepNewlines(i, end + 1);
+      // ⚠️ 保留字符串时**不能再补一遍换行** —— 原文里已经带着换行，补一遍会让行号**整体偏移**
+      //    （多行字符串之后的每一行都会数错 → 命中指向错误的行）。
+      if (!keepStrings) keepNewlines(i, end + 1);
       out += keepStrings ? source.slice(i, end + 1) : ' ';
       lastSig = '"';
       lastWord = '';
@@ -797,7 +854,7 @@ function stripCommentsAndStrings(source, options = {}) {
         i++;
         continue;
       }
-      keepNewlines(i, end + 1);
+      if (!keepStrings) keepNewlines(i, end + 1);
       out += keepStrings ? source.slice(i, end + 1) : ' ';
       if (templates) templates.push({ index: i, text: source.slice(i, end + 1) });
       lastSig = '`';
@@ -838,7 +895,8 @@ function stripCommentsAndStrings(source, options = {}) {
  *    → 门禁 ⑬ 对**模板插值**单独再扫一遍（**漏报方向比误报方向危险**）。
  *
  * @param {string} template 模板字面量的原文（含首尾反引号）
- * @returns {string[]} 每个插值表达式的源码（不含 `${` 与 `}`）
+ * @returns {{ text: string, offset: number }[]} 每个插值表达式的源码（不含 `${` 与 `}`）
+ *   及其在模板原文里的起始偏移（用于算**行号** —— 审计 O3）
  */
 function extractTemplateInterpolations(template) {
   const out = [];
@@ -869,7 +927,7 @@ function extractTemplateInterpolations(template) {
       else if (ch === '}') {
         depth -= 1;
         if (depth === 0) {
-          out.push(template.slice(i + 2, j));
+          out.push({ text: template.slice(i + 2, j), offset: i + 2 });
           i = j;
           break;
         }
@@ -1276,7 +1334,21 @@ function stepSharedLayerRedLines() {
     };
   }
 
-  const hits = [];
+  // 命中集合：按「文件 + 行号 + 规则」**去重** —— 同一处违规只算一条（审计 O2：
+  // 模板插值里的色值会被「保留字符串」的主扫描与插值扫描**各报一次** → 计数虚高）。
+  const hits = new Map();
+  /**
+   * 记一条命中（同键只留第一条）。
+   *
+   * @param {string} file 相对仓库根的文件路径
+   * @param {number} line 行号（1 起）
+   * @param {{ label: string }} rule 命中的规则
+   * @param {string} context 上下文说明
+   */
+  const addHit = (file, line, rule, context) => {
+    const key = `${file}:${line}:${rule.label}`;
+    if (!hits.has(key)) hits.set(key, `${file}:${line} ${rule.label}（${context}）`);
+  };
   for (const file of files) {
     const raw = readFileSync(join(ROOT, file), 'utf8');
     const templates = [];
@@ -1287,34 +1359,33 @@ function stepSharedLayerRedLines() {
     const isPlayer = file.includes('/player/');
     code.split(/\r?\n/).forEach((line, index) => {
       for (const rule of SHARED_LAYER_FORBIDDEN) {
-        if (rule.re.test(line)) hits.push(`${file}:${index + 1} ${rule.label}（${rule.rule}）`);
+        if (rule.re.test(line)) addHit(file, index + 1, rule, rule.rule);
       }
     });
     if (isPlayer) {
       codeWithStrings.split(/\r?\n/).forEach((line, index) => {
         for (const rule of HARDCODED_COLOR_RULES) {
-          if (rule.re.test(line)) {
-            hits.push(`${file}:${index + 1} ${rule.label}（颜色必须来自 resolvePresentation，R8）`);
-          }
+          if (rule.re.test(line)) addHit(file, index + 1, rule, '颜色必须来自 resolvePresentation，R8');
         }
       });
     }
 
     // 模板插值单独再扫一遍（审计 N4）：模板**整段**被替换为空 → 插值里的违规看不见。
     for (const template of templates) {
-      const line = raw.slice(0, template.index).split('\n').length;
+      const templateStartLine = raw.slice(0, template.index).split('\n').length;
       for (const expr of extractTemplateInterpolations(template.text)) {
-        const exprCode = stripCommentsAndStrings(expr);
+        // ⚠️ 审计 O3：行号取**插值自己所在的那一行**，不是模板起始行
+        //    （多行模板时，模板起始行会把人指到错误的地方）。
+        const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
+        const exprCode = stripCommentsAndStrings(expr.text);
         for (const rule of SHARED_LAYER_FORBIDDEN) {
-          if (rule.re.test(exprCode)) {
-            hits.push(`${file}:${line} ${rule.label}（模板插值：${rule.rule}）`);
-          }
+          if (rule.re.test(exprCode)) addHit(file, line, rule, `模板插值：${rule.rule}`);
         }
         if (isPlayer) {
-          const exprWithStrings = stripCommentsAndStrings(expr, { keepStrings: true });
+          const exprWithStrings = stripCommentsAndStrings(expr.text, { keepStrings: true });
           for (const rule of HARDCODED_COLOR_RULES) {
             if (rule.re.test(exprWithStrings)) {
-              hits.push(`${file}:${line} ${rule.label}（模板插值：颜色必须来自 resolvePresentation，R8）`);
+              addHit(file, line, rule, '模板插值：颜色必须来自 resolvePresentation，R8');
             }
           }
         }
@@ -1322,9 +1393,10 @@ function stepSharedLayerRedLines() {
     }
   }
 
-  if (hits.length > 0) {
-    const shown = hits.slice(0, 10).join('、');
-    const more = hits.length > 10 ? ` 等共 ${hits.length} 处` : '';
+  const hitList = [...hits.values()];
+  if (hitList.length > 0) {
+    const shown = hitList.slice(0, 10).join('、');
+    const more = hitList.length > 10 ? ` 等共 ${hitList.length} 处` : '';
     return {
       status: 'fail',
       detail: `共享层出现红线禁止项（AGENTS.md §4）：${shown}${more}`,

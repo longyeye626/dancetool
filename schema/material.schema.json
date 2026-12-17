@@ -36,7 +36,8 @@
     "date": {
       "type": "string",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-      "description": "日期，YYYY-MM-DD。"
+      "format": "date",
+      "description": "日期，YYYY-MM-DD。⚠️ **形状与日历都查**：`pattern` 管形状（`2026-1-1` 被拒），`format: date` 管日历（`2026-13-45` / `2026-02-30` 被拒）—— 两者同时生效。"
     },
     "relative_path": {
       "type": "string",
@@ -104,12 +105,14 @@
         "reviewed_at": {
           "type": ["string", "null"],
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-          "description": "审核日期。"
+          "format": "date",
+          "description": "审核日期（形状 + 日历都查，见 `$defs.date`）。"
         },
         "captured_at": {
           "type": ["string", "null"],
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-          "description": "获取日期。"
+          "format": "date",
+          "description": "获取日期（形状 + 日历都查，见 `$defs.date`）。"
         }
       }
     },
@@ -132,7 +135,7 @@
         "beats": {
           "type": "array",
           "items": { "type": "number", "minimum": 0 },
-          "description": "每一拍的绝对时间（秒，已含 offset），升序。**下标即拍序号**（0-based）—— 8 拍编号 = 拍序号，不得另立一套编号。"
+          "description": "每一拍的绝对时间（秒，已含 offset），**升序**。**下标即拍序号**（0-based）—— 8 拍编号 = 拍序号，不得另立一套编号。⚠️ **升序无法用 JSON Schema 表达 → 由解析器硬校验**（非升序即报错）。"
         },
         "downbeats": {
           "type": "array",
@@ -161,13 +164,13 @@
         "start": { "type": "number", "minimum": 0, "description": "该组起始绝对时间（秒）。" },
         "end": { "type": "number", "minimum": 0, "description": "该组结束绝对时间（秒），应 > start。" },
         "beat_start": { "type": "integer", "minimum": 0, "description": "组首拍序号。" },
-        "beat_end": { "type": "integer", "minimum": 0, "description": "组末拍序号（闭区间）。" },
+        "beat_end": { "type": "integer", "minimum": 0, "description": "组末拍序号（闭区间）。⚠️ **`beat_end ≥ beat_start` 无法用 JSON Schema 表达 → 由解析器硬校验**。" },
         "label": { "type": "string", "description": "显示用标签（通常等于 index 的字符串）。" }
       }
     },
     "choreo": {
       "type": "object",
-      "required": ["fps", "tracks"],
+      "required": ["fps", "frame_count", "tracks"],
       "additionalProperties": false,
       "description": "编舞数据。走位 = root 轨迹：full 成员取其 body 轨 hips 的水平投影 (hips.x, hips.z)，root 成员取 root 轨的 (x, z)。",
       "properties": {
@@ -177,8 +180,8 @@
           "maximum": 240,
           "description": "全包统一帧率。duration = frame_count / fps（容差 ≤ 1 帧）。"
         },
-        "duration": { "type": "number", "minimum": 0, "description": "时长（秒）。" },
-        "frame_count": { "type": "integer", "minimum": 0, "description": "总帧数。" },
+        "duration": { "type": "number", "minimum": 0, "description": "时长（秒）。⚠️ **`duration = frame_count / fps`（容差 ≤ 1 帧）无法用 JSON Schema 表达 → 由解析器硬校验**。" },
+        "frame_count": { "type": "integer", "minimum": 0, "description": "总帧数。**必填**（`AGENTS.md` §3.5）—— 它是**轨长校验的参照长度**：轨长 = `frame_count − tracks[].start_index`，且必须等于 `.bin` 的实际帧数（不一致 = **数据损坏 → 解析期报错**）。缺它 → 这条校验**无从执行** → 损坏的 `.bin` 会被放到渲染器。" },
         "tracks": {
           "type": "array",
           "minItems": 0,
@@ -188,7 +191,7 @@
         "members": {
           "type": "array",
           "items": { "$ref": "#/$defs/member" },
-          "description": "成员身份信息。**位置不在这里** —— 走位在 tracks 的 root 轨迹里。"
+          "description": "成员身份信息。**位置不在这里** —— 走位在 tracks 的 root 轨迹里。⚠️ **每个 `member_id` 必须对应某条轨（`tracks[].member_id`）无法用 JSON Schema 表达 → 由解析器硬校验**（孤立成员即报错）。"
         },
         "formation_events": {
           "type": "array",
@@ -377,7 +380,7 @@
         "start": {
           "type": "number",
           "minimum": 0,
-          "description": "区间起始绝对时间（**秒**）。"
+          "description": "区间起始绝对时间（**秒**）。⚠️ **`start ≤ end` 无法用 JSON Schema 表达 → 由解析器硬校验**。"
         },
         "end": {
           "type": "number",

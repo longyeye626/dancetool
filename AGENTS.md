@@ -176,6 +176,7 @@
     轨长与成员的在场区间（审计 H19 / H22）：
     tracks[].start_index = 该成员轨道数据在全局帧序列中的起始帧（frame offset，缺省 0）
     轨长 = choreo.frame_count − start_index
+    （`choreo.frame_count` **必填** —— 见 §3.5；缺它 → 这条公式**无从执行** → 轨长校验静默失效）
     **v1 不支持「中途退场」的成员** —— 轨道必须延伸到 choreo.frame_count；
     轨道长度不符 = 数据损坏 → **解析期即报错**（不补帧、不做渲染期兜底）
     start_index **不是成员序号**（成员序号由 members[] 的顺序决定）
@@ -200,7 +201,7 @@
 
 ### 3.5 必填字段（不得省略）
 
-`schema_version` / `id` / `song.version_type` / `source.url` / `source.kind` / `source.license` / `beats` / `choreo.tracks` / `choreo.fps` / `choreo.tracks[].skeleton`（`kind == "full"` 的轨必填）
+`schema_version` / `id` / `song.version_type` / `source.url` / `source.kind` / `source.license` / `beats` / `choreo.tracks` / `choreo.fps` / **`choreo.frame_count`** / `choreo.tracks[].skeleton`（`kind == "full"` 的轨必填）
 
 **`source` 块是权属记录，今天不记两年后补不上。**
 
@@ -209,6 +210,14 @@
 > 2026-12-04 变更：`choreo.skeleton` → `choreo.tracks[].skeleton`。
 > skeleton 必须下沉到轨道级，否则无法表达「一人存全身骨架 + 其余成员只存走位」的降采样策略
 > （不同成员用不同表示，而 choreo 层的 skeleton 是所有轨道共享的）。详见 §12 变更记录。
+>
+> 2026-12-17 变更：新增 **`choreo.frame_count`**（必填）—— 它是**轨长校验的参照长度**：
+> §3.3 要求「轨长 = `choreo.frame_count − tracks[].start_index`，且必须等于 `.bin` 的实际帧数，
+> 不一致 = 数据损坏 → **解析期报错**」；而 `frame_count` 原先不在必填清单里 →
+> 一个「有轨道但没有 `frame_count`」的包**能过校验** → 解析器**没有参照长度**可比 →
+> **损坏的 `.bin` 不会被当场拒掉**（一路走到渲染器，**静默失效**）。
+> v1 **尚未发布**（还没有任何真实素材包）→ 字段集**仍可调**（§3.4 规则 2）→ 现在定不算破坏冻结；
+> 一旦发布就必须是 v2。详见 §12 变更记录。
 
 ---
 
@@ -498,6 +507,16 @@
 ---
 
 ## 12. 变更记录
+
+### 2026-12-17 —— T03 补齐：`choreo.frame_count` 提为**必填**（审计 P3）
+
+本次整改**改了数据契约**（§3.5 必填字段清单 +1 项）→ 按 §11 的顺序执行：
+**先 `实施方案.md`（第 1 步 ✓：§3.5「必填 vs 可选」表 + 头部状态）→ 再本文件（第 2 步 ✓：§3.5 + 本条）→ 最后 schema（第 3、4 步 ✓）**。
+
+| 位置 | 原内容 | 新内容 | 为什么原决策不再适用 |
+|---|---|---|---|
+| §3.5 必填字段清单 | **10 项**（`choreo.fps` 之后直接是 `choreo.tracks[].skeleton`） | **11 项**（`choreo.fps` 之后**新增** `choreo.frame_count`） | §3.3 的轨长校验**必须有一个参照长度**（轨长 = `choreo.frame_count − tracks[].start_index`，且必须等于 `.bin` 的实际帧数，不一致 = **数据损坏 → 解析期报错**）；而 `frame_count` 原先不在必填清单里 → 「有轨道但没有 `frame_count`」的包**能过校验** → 解析器无从比对 → **损坏的 `.bin` 不会被当场拒掉**（一路走到渲染器，**不报错但结果错**）。v1 **尚未发布**（还没有任何真实素材包）→ 字段集**仍可调**（§3.4 规则 2）→ 现在定不算破坏冻结；若发布后再改就必须是 v2 |
+| §3.3 轨长与在场区间 | 「轨长 = `choreo.frame_count − tracks[].start_index`」 | 追加「（`choreo.frame_count` **必填** —— 见 §3.5）」 | 同上：`frame_count` 缺失时这条公式**无从执行** → 轨长校验静默失效 |
 
 ### 2026-12-09 —— 第九轮复审收尾（版本指针 + 数据契约落点）
 
