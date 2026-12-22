@@ -141,7 +141,7 @@
           "type": "array",
           "minItems": 1,
           "items": { "type": "number", "minimum": 0 },
-          "description": "强拍的绝对时间（秒）；4/4 拍下每 4 拍一个，必然也是 beats[] 中的一项。**至少 1 个**（8 拍成组的锚点）—— 连 0 帧的空素材也要给出一个下拍。"
+          "description": "强拍的绝对时间（秒）；4/4 拍下每 4 拍一个，必然也是 beats[] 中的一项。**至少 1 个**（8 拍成组的锚点）—— 连 0 帧的空素材也要给出一个下拍。⚠️ **每一项应当是 `beats[]` 中的一项** —— 不一致时**记 warning**、**不硬报错**（与「老素材缺 downbeats 时降级而非报错」的口径一致）→ 由解析器校验。"
         },
         "eight_counts": {
           "type": "array",
@@ -154,7 +154,7 @@
       "type": "object",
       "required": ["index", "start", "end", "beat_start", "beat_end"],
       "additionalProperties": false,
-      "description": "一个 8 拍组。beat_start / beat_end 是拍序号（= beats[] 的下标），闭区间。",
+      "description": "一个 8 拍组。beat_start / beat_end 是拍序号（= beats[] 的下标），闭区间。⚠️ **拍序号必须落在 `beats[]` 的下标范围内**（`0 ≤ beat_start ≤ beat_end < beats[] 的长度`）—— **无法用 JSON Schema 表达 → 由解析器硬校验**（越界 = **数据损坏**，不是「素材风格问题」；D6 不变式「拍序号 = `beats[]` 下标，一一对应」被破坏时，**8 拍编号与节拍网格脱节且不报错**）。",
       "properties": {
         "index": {
           "type": "integer",
@@ -375,7 +375,7 @@
         "member_id": {
           "type": "string",
           "minLength": 1,
-          "description": "被覆盖的成员（对应 `choreo.tracks[].member_id`）。"
+          "description": "被覆盖的成员（对应 `choreo.tracks[].member_id`）。⚠️ **必须对应某条 `choreo.tracks[].member_id`** —— **无法用 JSON Schema 表达 → 由解析器硬校验**（对不上任何轨即报错）：覆盖记录指向**不存在的成员** → 不变式 ⑧ 的「按记录跳过被覆盖区间」**匹配不到** → **该跳的帧没跳** → 不变式 ⑧ **假红**。"
         },
         "start": {
           "type": "number",
