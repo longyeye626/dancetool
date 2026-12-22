@@ -250,6 +250,12 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 
 ## 7. 四个 fixture 的规格
 
+> ⚠️ **验收本规格时，探针必须「只写各 fixture 自己的字段表里有的字段」**（**一个都不多补**）——
+> **少一个必填字段就该红**（审计 S1）。
+> ⚠️ 此前那句「四个 fixture 4/4 通过」是**探针替规格补上了规格没写的字段**才绿的 → **恒真断言**
+> （\`AGENTS.md\` §9：「用同一个式子自证是恒真断言，永远不会红」）—— 同一个错误探针连绿了三轮。
+> 现在 §7.1 ~ §7.4 的字段表**各自完整**（必填字段一个不缺）→ 「4/4」才**第一次**成立。
+
 ### 7.1 `v1-minimal` —— 最小可用包
 
 | 项 | 值 |
@@ -333,6 +339,9 @@ fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证�
 | 必须能验证 | 「有 formation / 无 formation」是**两个合法状态**；俯视队形图要能**降级为「仅主体」**而不是报错 |
 | `schema_version` | **`1`**（**必填**） |
 | `id` | `fixture_no_formation__live__edit01` |
+| `song` | **只给 `version_type: "live"`**（其余 song 字段全部缺省；与 id 的 `__live__` 段一致） |
+| `source` | **只给 `kind` / `url` / `license`**（其余缺省） |
+| `beats` | `bpm: 120`、`offset: 0`、`beats: [0.0]`、`downbeats: [0.0]`、`eight_counts: []` |
 | `choreo` | `fps: 30`、`frame_count: 60`、**1 条 full 轨**（`member_id: "solo"`、**`skeleton` 必填 → §3.1**）；**`members` 有 1 条**（身份信息 ≠ 队形） |
 | **必须缺省** | **root 轨**、**`formation_events`**、`stage_rotation`、`derived` |
 
@@ -347,6 +356,8 @@ fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证�
 | 必须能验证 | 解析器不崩；渲染器给出**空态 UI**（产品端素材库的空状态） |
 | `schema_version` | **`1`**（**必填**） |
 | `id` | `fixture_empty__other__edit01` |
+| `song` | **只给 `version_type: "other"`**（其余 song 字段全部缺省；与 id 的 `__other__` 段一致） |
+| `source` | **只给 `kind` / `url` / `license`**（其余缺省） |
 | `beats` | `bpm: 120`、`offset: 0`、`beats: [0.0]`、`downbeats: [0.0]`、`eight_counts: []` |
 | `choreo` | `fps: 30`、**`frame_count: 0`**、**`tracks: []`**、`members: []`、无 `formation_events` |
 | `annotations` | `sections: []`、`cues: []`（`point_part` 缺省） |
@@ -379,7 +390,7 @@ fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证�
 | ① **fixture 视觉回归** | 四个 fixture 的**首帧 / 中间帧 / 末帧**截图 → `__snapshots__/*.png`；比对用 `pixelmatch`（阈值：平均色差 < 0.1% 且最大差异像素占比 < 0.5%，计划 §4.7） | T07（造 fixture）+ T08/T09（渲染器）→ **T10** |
 | ② **跨宿主 parity** | 同一 fixture 在「工具渲染页」与「产品渲染页」各截一张比对 | **阶段 ⑨**（产品端就位）—— 此前 `check.mjs` **显式 skip 并打印原因** |
 | ③ **线上渲染器校验** | 用线上版本的渲染器跑新素材，确认老素材仍能读（`AGENTS.md` §3.4 规则 5） | **阶段 ⑨** + 线上发布就位 |
-| ④ **类型 + 单测** | 不消费 fixture，但**单测**消费（解析往返、stride、接地、不变式 ⑧、`scale` 比对、**解析器拒绝路径**）—— ⚠️ **拒绝路径 = `实施方案.md` §3.2「解析器的硬校验」① ~ ⑫ 每条至少一个反例**（`expect(() => parse(bad)).toThrow()`，每条 1 行）；反例**就地改字段**（把 `beats` 倒序 / 把 `member_id` 改成不存在的 / 把 `duration` 改错 / 把拍序号改越界）→ **不新增任何 fixture 文件**（审计 R3） | **常开**（T05 起有 TS 测试） |
+| ④ **类型 + 单测** | 不消费 fixture，但**单测**消费（解析往返、stride、接地、不变式 ⑧、`scale` 比对、**解析器拒绝路径**）—— ⚠️ **拒绝路径 = `实施方案.md` §3.2「解析器的硬校验」① ~ ⑫，每条至少一个反例**，但**判据必须分型**（审计 S2：把 `toThrow()` 套到**非拒绝型**约束上 = 写出与规格相反的用例）：**拒绝型 8 条**（① ⑤ ⑥ ⑦ ⑧ ⑨ ⑩ ⑪）各 1 个 `expect(() => parse(bad)).toThrow()`；**降级型 ②** / **警告型 ⑫** 断言「**不抛** + 有 warning」；**许可型 ④** 断言「空 `tracks` **不抛**」；**公式型 ③**（duration 的单源推导式）**无独立反例**（失败面由 ⑧ 覆盖）。反例**就地改字段**（把 `beats` 倒序 / 把 `member_id` 改成不存在的 / 把 `duration` 改错 / 把拍序号改越界）→ **不新增任何 fixture 文件**（审计 R3 / S2） | **常开**（T05 起有 TS 测试） |
 | ⑤ **文档示例可校验** | `实施方案.md` §3.2 的示例 package.json → 过 `schema/material.schema.json` | **T03**（schema 定稿）—— 此前 **skip 并打印原因** |
 
 ⚠️ **门禁是先于代码定义的**（`实施方案.md` §9.2.2）：先定 fixture 与门禁，再写 schema，最后才写渲染器。

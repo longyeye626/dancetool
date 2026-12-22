@@ -134,14 +134,15 @@
         },
         "beats": {
           "type": "array",
+          "minItems": 1,
           "items": { "type": "number", "minimum": 0 },
-          "description": "每一拍的绝对时间（秒，已含 offset），**升序**。**下标即拍序号**（0-based）—— 8 拍编号 = 拍序号，不得另立一套编号。⚠️ **升序无法用 JSON Schema 表达 → 由解析器硬校验**（非升序即报错）。"
+          "description": "每一拍的绝对时间（秒，已含 offset），**升序**。**下标即拍序号**（0-based）—— 8 拍编号 = 拍序号，不得另立一套编号。⚠️ **升序无法用 JSON Schema 表达 → 由解析器硬校验**（非升序即报错）。**至少 1 项**（审计 S4）：`beats: []` 与 ⑩（拍序号必须落在 `beats[]` 的下标范围内）、⑫（`downbeats[]` 的每一项应当是 `beats[]` 中的一项）**自相矛盾** —— 空网格下 ⑩ 必然越界、⑫ 必然不一致 → 本字段收紧为 `minItems: 1`（与 `downbeats[]` 的下限对称）。"
         },
         "downbeats": {
           "type": "array",
           "minItems": 1,
           "items": { "type": "number", "minimum": 0 },
-          "description": "强拍的绝对时间（秒）；4/4 拍下每 4 拍一个，必然也是 beats[] 中的一项。**至少 1 个**（8 拍成组的锚点）—— 连 0 帧的空素材也要给出一个下拍。⚠️ **每一项应当是 `beats[]` 中的一项** —— 不一致时**记 warning**、**不硬报错**（与「老素材缺 downbeats 时降级而非报错」的口径一致）→ 由解析器校验。"
+          "description": "强拍的绝对时间（秒）；4/4 拍下每 4 拍一个，必然也是 beats[] 中的一项。**至少 1 个**（8 拍成组的锚点）—— 连 0 帧的空素材也要给出一个下拍。⚠️ **每一项应当是 `beats[]` 中的一项** —— 不一致时**记 warning**、**不硬报错**（与「老素材缺 downbeats 时降级而非报错」的口径一致）→ 由解析器校验。⚠️ **落包口径（审计 S3 写死）**：写的是该 downbeat **吸附到 `beats[]` 后的拍时间**（= 它对应的那一拍的时间），**不是**检测到的原始脉冲时间 → 与 `beats[]` 的关系是**恒等**（⑫ 恒成立，可作写入侧的一致性抽查）；「拍点漂移」用**检测值**判定（> 50 ms → 记漂移、时间轴标红、不自动改网格），**不写进包**。⚠️ 若将来改成落包写检测值，则 ⑫ **必须带 50 ms 容差**（沿用「拍点漂移」阈值，不另发明）。"
         },
         "eight_counts": {
           "type": "array",
@@ -162,7 +163,7 @@
           "description": "教学用的 8 拍编号（1 起）。只增不减、不重排。"
         },
         "start": { "type": "number", "minimum": 0, "description": "该组起始绝对时间（秒）。" },
-        "end": { "type": "number", "minimum": 0, "description": "该组结束绝对时间（秒），应 > start。" },
+        "end": { "type": "number", "minimum": 0, "description": "该组结束绝对时间（秒），应 > start。⚠️ **语义（审计 S5 写死）**：`end` = 该组**之后**的边界 = `beats[beat_end + 1]`（= **下一组的 `start`**）→ **可以越过最后一拍**（网格末端的下一个边界，**不在 `beats[]` 里**）—— **不受「`end` ≤ 最后一拍」这类更严的规则约束**（加了会把 `实施方案.md` §3.2 的示例判非法）。该关系**由 `beat_start` / `beat_end` 蕴含，不单独校验**。" },
         "beat_start": { "type": "integer", "minimum": 0, "description": "组首拍序号。" },
         "beat_end": { "type": "integer", "minimum": 0, "description": "组末拍序号（闭区间）。⚠️ **`beat_end ≥ beat_start` 无法用 JSON Schema 表达 → 由解析器硬校验**。" },
         "label": { "type": "string", "description": "显示用标签（通常等于 index 的字符串）。" }
