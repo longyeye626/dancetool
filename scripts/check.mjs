@@ -545,8 +545,10 @@ function stepGenerate() {
   if (!existsSync(GENERATE_MODELS)) missing.push('scripts/generate-models.py');
   if (missing.length > 0) {
     return {
-      status: 'skip',
-      detail: `生成脚本尚未实现（${missing.join('、')}）—— 本步暂不生效。`,
+      status: 'fail',
+      detail:
+        `生成脚本缺失（${missing.join('、')}）—— 本步**不得**静默跳过` +
+        '（审计 M7：脚本被删 / 改名会让这一步静默失效，而门禁照样全绿）。',
     };
   }
 
@@ -570,10 +572,13 @@ function stepGenerate() {
  */
 function stepGitDiff() {
   const present = GENERATED_PATHS.filter((p) => existsSync(join(ROOT, p)));
-  if (present.length === 0) {
+  const missing = GENERATED_PATHS.filter((p) => !existsSync(join(ROOT, p)));
+  if (missing.length > 0) {
     return {
-      status: 'skip',
-      detail: '尚无生成物可比对 —— scripts/generate-types.ts 尚未实现。',
+      status: 'fail',
+      detail:
+        `生成物缺失（${missing.join('、')}）—— 本步**不得**静默跳过` +
+        '（审计 M7：产物被删会让这一步「无物可比」而全绿）；请跑一次生成并提交产物。',
     };
   }
 
@@ -979,9 +984,10 @@ function stepScriptsTypecheck() {
   const files = allFiles.filter((file) => file.endsWith('.ts'));
   if (files.length === 0) {
     return {
-      status: 'skip',
+      status: 'fail',
       detail:
-        'scripts/ 下还没有 TypeScript 文件 —— 本步暂不生效。',
+        'scripts/ 下没有 TypeScript 文件 —— 本步**不得**静默跳过' +
+        '（审计 M7：生成脚本被删 / 改名会让这一步静默失效，而门禁照样全绿）。',
     };
   }
 

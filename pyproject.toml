@@ -14,6 +14,7 @@ dev = [
     "pytest>=9.2",
     "httpx>=0.29",
     "ruff>=0.17",
+    "datamodel-code-generator>=0.116.0",
 ]
 
 [tool.ruff]
@@ -30,6 +31,12 @@ select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
 # RUF001~003 会把中文注释里的全角标点报成「歧义字符」——
 # 但 AGENTS.md §8 明确要求「注释用中文，与文档语言一致」，故关闭这三项。
 ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# 生成物（`scripts/generate-models.py` 的产物）：schema 的 `description` 是**逐字**搬进产物的，
+# 单行长度必然超过 100 —— 而 E501 **不可自动修复**（ruff 不会去拆字符串字面量）。
+# 只豁免「行太长」这一条：**其余 lint 规则照常生效**（生成物也要被 F / B / SIM / RUF 管着）。
+"services/pipeline/src/pipeline/generated/*.py" = ["E501"]
 
 [tool.ruff.format]
 quote-style = "double"
