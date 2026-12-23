@@ -253,7 +253,27 @@ export interface Skeleton {
    * @minItems 19
    * @maxItems 19
    */
-  joint_names: never[];
+  joint_names: [
+    "hips",
+    "spine",
+    "chest",
+    "neck",
+    "head",
+    "l_shoulder",
+    "l_elbow",
+    "l_wrist",
+    "r_shoulder",
+    "r_elbow",
+    "r_wrist",
+    "l_hip",
+    "l_knee",
+    "l_ankle",
+    "l_toe",
+    "r_hip",
+    "r_knee",
+    "r_ankle",
+    "r_toe"
+  ];
   /**
    * 每个关节的角色。19 个关节必须全部给出，不能省略。
    */

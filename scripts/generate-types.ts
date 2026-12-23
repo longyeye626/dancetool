@@ -55,6 +55,41 @@ function toDefinitions(node: JsonValue): JsonValue {
   return out;
 }
 
+/**
+ * 把 2020-12 的 `prefixItems`（+ `items: false`）**机械**改写成 draft-07 的**元组**形式 `items: [...]`。
+ *
+ * ⚠️ **为什么必须改**（审计 V1 · P2）：`json-schema-to-typescript` v16 **不认 2020-12 的
+ *   `prefixItems`** → 它只看到 `items: false`，按「**不许有元素**」处理 → 产出 `never[]`。
+ *   而 `never[]` 是**不可用**的类型：TS 里**连一个合法的 `Skeleton` 都构造不出来**
+ *   （任何 `string[]` 都不满足 `never[]`）→ T05 的解析器与 T07 的 fixture 生成器只能 `as never[]` 强转
+ *   → **类型从「帮助」变成「误导」**；而且 R5 的「**19 关节、顺序固定**」（`AGENTS.md` §3.2 的第一约束）
+ *   被**整个丢掉**。⚠️ 而**没有任何门禁能抓它**：禁 any ✓ / tsc ✓（`never[]` 是合法 TS）/
+ *   门禁 ④ ✓（产物确实忠实复现了生成器的输出）→ **静默失真**。
+ * ⚠️ **不要改 schema 去迁就生成器**：schema 是**唯一真相源**，Python 侧（datamodel-code-generator 认
+ *   `prefixItems` ✓）与 ajv 都按 **2020-12** 读它 —— 降级 schema 只会把正确的写法变成方言。
+ *   → **只改生成器**：契约零变化 → `AGENTS.md` §11 的红线顺序**不触发** ✓。
+ *
+ * 改写后：产物是**恰好 19 个字面量的元组**（探针已验证 ✓，`any` 计数 0 ✓）——
+ * 这正是「19 关节、顺序固定」在静态类型里**最强的表达**。
+ */
+function toTuple(node: JsonValue): JsonValue {
+  if (Array.isArray(node)) return node.map(toTuple);
+  if (node === null || typeof node !== 'object') return node;
+  const out: { [key: string]: JsonValue } = {};
+  for (const [key, value] of Object.entries(node)) {
+    // `prefixItems` 由 `items` 接管（draft-07 的元组形式只有一个 `items`）。
+    if (key === 'prefixItems') continue;
+    // `items: false`（「不许有额外元素」）→ 元组本身已经表达了这个意思，直接丢掉。
+    if (key === 'items' && value === false) continue;
+    out[key] = toTuple(value);
+  }
+  const prefix = node['prefixItems'];
+  if (Array.isArray(prefix)) {
+    out['items'] = toTuple(prefix);
+  }
+  return out;
+}
+
 /** 生成物的文件头（**禁止手改**）。 */
 const BANNER = [
   '/* eslint-disable */',
@@ -73,7 +108,9 @@ const BANNER = [
  */
 async function main(): Promise<void> {
   const raw: JsonValue = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')) as JsonValue;
-  const transformed = toDefinitions(raw) as { [key: string]: JsonValue };
+  // 两道机械变换：`$defs` → `definitions`（draft-07 的键名）、`prefixItems` → 元组（draft-07 的元组形式）。
+  // ⚠️ **两道都不改字段、约束与语义** —— 只改**关键字的方言**，让生成器读得懂 2020-12 的写法。
+  const transformed = toTuple(toDefinitions(raw)) as { [key: string]: JsonValue };
 
   // 根类型名固定为 `Material`：json-schema-to-typescript 用 schema 的 `title` 命名根类型，
   // 而本项目的 title 带中文与括号（「DanceTool 素材包 v1（Material Package v1）」）→ 名字不可用。
