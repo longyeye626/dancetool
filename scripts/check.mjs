@@ -172,7 +172,7 @@ const GATE_REGISTRY = [
     title: 'vitest run（TS 单测）',
     state: '常开',
     steps: ['vitest'],
-    note: '测试文件数为 0 时记 skip 并打印原因；T05 首批测试落地后升级为 fail（审计 J5）。',
+    note: 'T05 首批测试已落地 → 测试文件数为 0 **记 fail**（审计 J5：测试被删光必须让门禁变红）。',
   },
   {
     no: '§12.1-4',
@@ -1046,7 +1046,8 @@ function stepNoExplicitAny() {
  *
  * ⚠️ 审计 J5：「测试文件数为 0」记为 **skip**（并打印原因），不记为「通过」——
  *    否则「测试被删光」不会让门禁变红。
- *    TODO（T05）：首批 TS 测试落地后，本步升级为 **fail**（并去掉 `--passWithNoTests`）。
+ *    **T05 首批测试落地后（2026-12-24）：本步升级为 fail** ——
+ *    测试文件数为 0 现在**直接判失败**（测试被删光 = 门禁变红），不再 skip。
  *
  * @returns {StepResult}
  */
@@ -1054,14 +1055,12 @@ function stepVitest() {
   const result = run('pnpm -r test', { quiet: true });
   if (!result.ok) return { status: 'fail', detail: 'TS 单测未通过（见上方输出）。' };
   const counts = [...result.output.matchAll(/Test Files\s+(\d+)/g)].map((m) => Number(m[1]));
-  const emptyPackages = (result.output.match(/No test files found/g) ?? []).length;
   const total = counts.reduce((sum, n) => sum + n, 0);
   if (total === 0) {
     return {
-      status: 'skip',
+      status: 'fail',
       detail:
-        `当前没有任何 TS 测试文件（${emptyPackages} 个包为空）—— 阶段 ① 尚未实现 core/player 单测；` +
-        'T05 首批测试落地后本步将升级为 fail。',
+        '当前没有任何 TS 测试文件 —— T05 首批测试已落地，**测试被删光必须让门禁变红**（审计 J5）。',
     };
   }
   return { status: 'pass', detail: `TS 单测通过（${total} 个测试文件）。` };
