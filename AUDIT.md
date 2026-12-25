@@ -1,16 +1,16 @@
-# DanceTool 审计报告（第二十四轮 · 2026-12-23 · W1 ~ W2 · **V1 ~ V3 的整改复审**）
+# DanceTool 审计报告（第二十五轮 · 2026-12-25 · X1 ~ X9 · **T05 的实施复审**）
 
-> **审计对象**：提交 `a6b8eee`（2026-12-23，`fix: 第二十三轮审计整改 V1 ~ V3（生成器补 prefixItems 元组变换 + 运行期校验交给 ajv）`）—— **6 个文件**（**0 个新增**）：
-> `scripts/generate-types.ts`、`packages/material/src/core/material.types.ts`（重新生成）、`实施方案.md`、`后台工具实施计划.md`、`README.md`、`AUDIT.md`。
-> **审计基准**：*第二十三轮 AUDIT.md* 的 **V1 ~ V3**（1 个 P2 + 2 个 P3） + `AGENTS.md` **§4（共享层禁止事项）/ §11 / §3.5 / §7.2 / §8 / §9**
-> + `实施方案.md` §3.2 / §4.8（共享层禁止事项）/ §13.3 + `后台工具实施计划.md` §4.4 / 附录 B **T05** + `schema/material.schema.json`（唯一真相源）+ `scripts/check.mjs`
-> **审计日期**：2026-12-23
+> **审计对象**：提交 `c01e718`（2026-12-24，`feat: T05 落地 @material/core 解析器 + 首批 TS 单测（共享层依赖口径按 §11 三步同批落地）`）—— **15 个文件**（**0 个新增受控文件**、**+1646 −14**）：
+> `实施方案.md`（头部 + §4.8 + §13.8）、`AGENTS.md`（§4 + §12）、`后台工具实施计划.md`（头部实施记录 + §12.1 + 附录 B T05）、`packages/material/package.json`、`packages/material/src/core/{stride,errors,schema,track,parser,index}.ts`、`packages/material/test/{parse,hard-checks}.test.ts` + `test/helpers/base-package.ts`、`scripts/check.mjs`、`pnpm-lock.yaml`。
+> **审计基准**：*第二十四轮 AUDIT.md* 的 **W1 ~ W2**（2 个 P3；**W2 已由项目作者裁为方案 A'**） + `AGENTS.md` **§3.1 / §3.2 / §3.3 / §3.4 / §3.5 / §4 / §8 / §9 / §11 / §12** + `实施方案.md` **§3.2（12 条硬校验）/ §4.2 / §4.8 / §13.8** + `后台工具实施计划.md` **§4.4 / §12.1 / 附录 B T05** + `schema/material.schema.json`（唯一真相源）+ `scripts/check.mjs`
+> **审计日期**：2026-12-25
 > **状态**：*本轮只写入本文件*（**未修改任何项目代码 / schema / 文档**；探针与临时改动已全部还原，§1.8 有实测）。
 >
-> ⚠️ **实施方的整改执行记录（§0.7 ~ §0.12）原文保留** —— 本文件是**审计轨迹**，各轮的**发现与判定原文一律不改写**，只把**状态类**表述就地更新（审计 D5 确立的口径）。
+> ⚠️ **实施方的整改执行记录（§0.6 ~ §0.12）原文保留** —— 本文件是**审计轨迹**，各轮的**发现与判定原文一律不改写**，只把**状态类**表述就地更新（审计 D5 确立的口径）。
 > ⚠️ **第二十轮的发现原文（T1 ~ T3）也原文保留**，移入 **附录 A**（本轮**不删轨迹**）。
-> ⚠️ **本轮未推进 T05 及以后**（core / player 实现、fixture 本体均未开始）。
+> ⚠️ **本轮未推进 T06 及以后**（朝向原语 / player / fixture 本体均未开始）。
 > ⚠️ **本轮未执行任何整改** —— §5 的动作**待批准**。
+> ⚠️ **本轮问题编号沿用未用字母 `X`**（第二十四轮用 `W`；全仓扫描确认 `X1 ~ X9` **未被占用**）。
 
 ---
 
@@ -18,64 +18,109 @@
 
 ### 0.1 一句话结论 + **施工指令**
 
-> 🚀 **施工指令：可以开启 T05** —— **V1 ~ V3 三条全部闭环**，且 V1 的修法**正是审计建议的那一道**（生成器加 `prefixItems` → 元组的机械变换，**契约零变化**）。
+> 🚀 **施工指令：T05「有条件通过」→ T06 可以开工。**
 >
-> **V1（P2）已闭环并经本轮独立实测**：产物的 `joint_names` 现在是**恰好 19 个字面量的元组**、顺序与 schema **逐项一致** ✓；
-> **正例探针**（合法的 19 关节顺序）→ **编译通过** ✓（**不再需要 `as never[]` 强转**）；
-> **反例探针**（前两个关节颠倒）→ **编译期报错** ✓（`Type '"spine"' is not assignable to type '"hips"'`）→
-> **R5 的「19 关节、顺序固定」第一次在 TS 类型里被表达出来** ✓；产物里 `any` = **0**、`never` = **0** ✓；
-> **Python 侧产物逐行未变** ✓（它本来就对 —— 本轮**没动它**，这正是「Python 侧本来就对、TS 侧不对」的对照）。
+> **本轮实测**（**不采信实施方自检**，全部自己跑）：
+> · 门禁 `node scripts/check.mjs` = **17 步 / 14 通过 / 3 跳过 / 0 失败**（退出码 **0**）✓；
+> · TS 单测 **2 个测试文件 / 29 例全绿** ✓（**我自己数的**）；
+> · **12 条硬校验逐条实测**：① ⑤ ⑥ ⑦ ⑧ ⑨ ⑩ ⑪ **各由「那一条」自己触发**（用 `HardCheckError.check` 字段判定，**排除「被别的检查先抛错」的恒真断言**）✓；② 降级 / ③ 公式 / ④ 许可 / ⑫ 警告 **四类分型判据全对**（② ④ ⑫ **不抛**、只记 warning）✓；
+> · **轨长校验四条路径全对**（`frame_count − start_index` / `.bin` 实际帧数 / `start_index` 缺省 0 / `start_index > frame_count`）✓；
+> · **未识别的 `schema_version` 抛明确错误**（含「字符串 `'1'`」与「字段缺失」两种）✓；
+> · **数据契约零变化**（`schema/material.schema.json` **不在改动清单里**；生成物**未重生成** —— 门禁 ④ 实测通过即证）✓；
+> · **未越界**（`facingIndex` / `flipFacing` / `recordFacingOverride` / `swapLeftRight` / `getFacingDiscrete` **零实现**；player / tool **仍是空壳**；**无 fixture 本体**）✓。
 >
-> **V2 / V3 也闭环**：V3 采纳**方案 A**（解析器**先 ajv 校验整包**，再做 §3.2 的 12 条硬校验），
-> 已**写进计划的 T05 条目**（含**为什么**、**代价**、**退路**）✓；两份清单**同批**补了**分层注** ✓（「本清单只管 schema 表达不了的那部分」）→
-> **V2 随之关闭**（「19 个关节必须全部给出」由 ajv 按 schema 的 `required` 兜住 ✓）。
+> **但有 4 个 P2 + 5 个 P3**，其中两条**直接落在 T05 的验收判据上**：
+> · **X1 / X2** —— **降级 ② 排在 ajv 之前**这个**必要例外**只登记在「实施记录」里，**没登记进两份权威清单**（方案 §3.2 / 计划 §4.4 仍写「ajv 先」）；它同时把 `downbeats: []`（**schema 判非法**）**静默修成合法**；
+> · **X4** —— T05 条目写的是「去掉**两个包**的 `--passWithNoTests`」，只做了 `packages/material`；**`tool-web` 仍带着** → J5 的洞在 tool-web 上原样留着；
+> · **X3** —— `README.md` **未同批同步**（§11 规则 5 点名了它）→ 「**下一棒：T05**」在本提交落地后**当场变错**。
 >
-> **本轮新发现 0 个 P0 / 0 个 P1 / 0 个 P2 / 2 个 P3**：
-> **W1**（生成器的新变换 `toTuple` 在「`prefixItems` 与非 `false` 的 `items` **同时存在**」时会**静默丢掉 `items` 的语义** —— 当前 schema **无此形状**、**无影响**，但这是「机械变换悄悄丢约束」的通用陷阱，建议**显式拒绝**而不是静默丢弃）；
-> **W2**（V3 的**方案 A 会让 ajv 成为共享层的运行期依赖** → 与 `AGENTS.md` §4 / `实施方案.md` §4.8 的「**只允许依赖 three + @material/core**」白名单口径**冲突待裁** —— 实施方记了**体积代价**，没提这条**红线口径**）。
->
-> **W2 不阻塞开工**（它是 T05 **任务规格里的一句话**，不是代码），但**必须在写解析器之前裁** ——
-> 裁错了，T05 的 ajv 那一层要**整层返工**。
-
-### 0.2 V1 ~ V3 的闭环核对（本轮独立实测，逐条）
-
-> 本轮**不采信实施方的自检**，对 V1 ~ V3 逐条重测。
-
-| # | 第二十三轮的要求 | 本轮独立实测 | 判定 |
-|---|---|---|---|
-| **V1** | 生成器加一道 `prefixItems` → draft-07 元组形式的机械变换；产物修成**恰好 19 个字面量的元组**；**不改 schema** | 变换函数已进 `scripts/generate-types.ts` ✓（只改 `prefixItems` / `items:false` 两处键，**其余键原样递归** ✓）；产物实测：`joint_names` = **19 个字面量** ✓、**顺序与 schema 的 19 关节逐项一致** ✓、`any` = **0** ✓、`never` = **0** ✓；**编译期正例**（合法顺序）→ **通过** ✓、**反例**（前两关节颠倒）→ **报错** ✓；`schema/material.schema.json` **未在改动清单里** ✓ → **契约零变化 → §11 不触发** ✓ | ✅ **闭环** |
-| **V2** | 随 V3 一起关闭（「19 个关节必须全部给出」由运行期的 schema 校验兜住） | T05 条目已写明「解析器**先 ajv 校验整包** → `joint_roles` 的 19 键全在**自动被兜住**」✓；**不单独改生成器**（理由写明：`required` + `additionalProperties` 是**静态类型的表达力边界**，不是生成器的错）✓ | ✅ **闭环** |
-| **V3** | 「运行期由谁校验『包满足 schema』」写进 T05 条目（**开工前定**），并把**代价与退路**一并写明 | 计划附录 B **T05** 已写：① **为什么**（类型两端都丢约束 → 运行期无人执行）② **怎么做**（ajv 整包 → 再 12 条；错误可定位）③ **代价**（ajv 进 `@material/material` 的**运行期依赖** → 产品端 bundle **+约 40 KB gzip**）④ **退路**（工具端全量 ajv + 产品端只跑 12 + ⑬ ⑭ → 清单 **12 → 14 条**）✓；两份清单（方案 §3.2 / 计划 §4.4）**同批**补了**分层注** ✓ → **验收通过**（但**代价那条引出一条新的红线口径问题** → **W2**） | ✅ **闭环**（带出 **W2**） |
-| **门禁链** | 17 步 | 本轮实测 **12 通过 / 4 跳过 / 1 失败**；唯一失败 = **pnpm store 操作锁的权限问题**（§1.4 注）→ 正常环境 **13 / 4 / 0** ✓；③ 生成 / ④ 生成物一致 / ⑥ scripts 类型检查**实测 [通过]** ✓ | ✅ **与记录一致** |
-| **未越界** | 不推进 T05 及以后 | `packages/material/src/core/` = `index.ts` + 生成物 ✓；`player/` 空壳 ✓；`fixtures/` 只有 README ✓；**Python 产物本轮未动** ✓ | ✅ **合规** |
-
-### 0.3 更早轮次的闭环状态（复核）
-
-| # | 结论 | 本轮实测 | 判定 |
-|---|---|---|---|
-| **V1 ~ V3**（第二十三轮） | 见 §0.2 | **3/3 闭环** ✓ | ✅ **闭环** |
-| **T04 实施** | 生成器 / 产物 / 门禁 / 依赖 / 确定性 | 本轮**回归重测无回退** ✓（§1.6）；门禁 ③ / ④ / ⑥ 仍 [通过] ✓ | ✅ **维持「有条件通过」→ 现已解除条件** |
-| **U1 ~ U3 / T1 ~ T3 / S1 ~ S5 / R1 ~ R5 / Q1 / P1 ~ P3 / O1 ~ O4 / N1 ~ N6** | 见 §4 台账 | 未回归 ✓ | ✅ **维持闭环** |
-
-### 0.4 本轮新发现汇总（**编号未用字母** —— 第二十四轮沿用 **W**）
-
-| 级别 | 数量 | 编号 |
-|---|---|---|
-| **P0** | **0** | ——（连续第十二轮无 P0） |
-| **P1** | **0** | ——（连续第十二轮无 P1） |
-| **P2** | **0** | ——（连续第三轮无 P2） |
-| **P3** | **2** | **W1**（生成器的新变换 `toTuple` 会**静默丢掉** `items` 的语义 —— 当前无影响，但机械变换应当**显式拒绝**而不是静默丢弃）、**W2**（V3 的方案 A 让 **ajv 成为共享层运行期依赖** → 与 `AGENTS.md` §4 / 实施方案 §4.8 的「**只允许依赖 three + @material/core**」白名单口径**冲突待裁**） |
-
-### 0.5 **施工指令：可以开启 T05**（W2 在写解析器之前必须裁）
+> **放行判定**
 
 | 项 | 判定 | 理由 |
 |---|---|---|
-| **V1 ~ V3** | ✅ **闭环** | §0.2 逐条实测 |
-| **T05** | 🚀 **可以开工** | ① **V1 已修** → T05 的解析器与 T07 的 fixture 生成器**有可用的类型**了（19 元组可写、无需强转）；② §3.2 的 12 条硬校验 + **五类分型判据**已在 T05 条目里 ✓；③ 门禁 ③ / ④ / ⑥ 已转 fail ✓（生成物被删会立刻红）✓ |
-| **W2** | 🚧 **必须在写解析器之前裁**（不阻塞开工） | 它是 **T05 任务规格里的一句话**（「ajv 进共享层」）；**裁错 → ajv 那一层整层返工**。裁法见 §2 的 W2 |
-| **W1** | ⏳ 顺手加个守卫（生成器遇到「`prefixItems` + 非 `false` 的 `items`」**抛错**而不是静默丢弃） | 当前 schema 无此形状 → **不阻塞**；但这是「机械变换悄悄丢约束」的通用陷阱，**加守卫的成本是一行** |
-| **T06 / T07 / T08 ~ T10** | ⏳ 按序 | T07 的 fixture 规格**已完整** ✓ |
-| **R1 ~ R21** | ✅ **一条未动** | 本轮未动红线**内容**；`AGENTS.md` **不在改动清单里** ✓ |
+| **T05** | 🚧 **有条件通过** | 8 项验收判据里 **6 项实测通过**、**2 项未达标**（X1 / X2 = 清单同步缺口；X4 = `--passWithNoTests` 只做一半）→ **这 3 条整改后转「通过」** |
+| **T06** | 🚀 **可以开工** | X1 ~ X9 **没有一条落在 T06 的依赖面上**（朝向原语与本轮的解析器 / 清单 / 台账问题**正交**）→ **不必等整改**；但派活时**先划掉 T06 条目里那个 `setRoot`**（**X9**：它已在 T05 落地 → 否则重复实现） |
+| **T07 ~ T10** | ⏳ 按序 | fixture 规格已完整 ✓ |
+| **R1 ~ R21** | ✅ **一条未动** | 本次只改了 §4 的**依赖口径**（§11 三步同批落地 ✓），红线**内容**未变；`schema` **未动** → 数据契约零变化 ✓ |
+
+### 0.2 闭环核对表（本轮独立实测，逐条）
+
+> 判据来源：`实施方案.md` §3.2（12 条）+ `后台工具实施计划.md` §4.4（同一份清单）+ 附录 B **T05** + `AGENTS.md` §3.3 / §3.4 / §3.5 / §4 / §11。
+> **探针方法**：在 `packages/material/test/` 下**临时**放一个探针文件（**本轮已删**，§1.8 有实测），用 `HardCheckError.check` 字段判断**到底是哪一条**抛的错 → 排除「被别的检查先抛错」的恒真断言（审计 S2 那一族）。
+
+#### 0.2.1 12 条硬校验 —— 逐条
+
+| # | 判据分型 | 本轮实测 | 判定 |
+|---|---|---|---|
+| **①** | 拒绝 | 把 `spine` 的 parent 改成 `head`（下标 4 > 1）→ 抛 `HardCheckError`，`check` = **「① joint_parents 合法性」** ✓（**不是**被别的检查先拦） | ✅ **实测通过** |
+| **②** | 降级 | 缺 `downbeats` → **不抛** ✓ + `warnings` 含 `downbeats_degraded` ✓ + 推定结果 = `[beats[0], beats[4]]` = `[0, 2]` ✓；`downbeats: 5`（形状不对）→ **交给 ajv 拒收** ✓ | ✅ **实测通过**（降级的**边界**见 **X2**） |
+| **③** | 公式 | `duration = frame_count ÷ fps`（**单一来源**）✓；旧口径第 2 / 3 级**未实现** ✓（符合 §3.2 ③「不要实现这两级，也不要为它们写单测用例」） | ✅ **实测通过** |
+| **④** | 许可 | `tracks: []` + `members: []` → **不抛** ✓ | ✅ **实测通过** |
+| **⑤** | 拒绝 | `beats[]` 倒序 → `check` = **「⑤ beats[] 升序」** ✓ | ✅ **实测通过**（「升序」的**严格性**见 **X5**） |
+| **⑥** | 拒绝 | `beat_end < beat_start` → `check` = **「⑥ …」** ✓ | ✅ **实测通过** |
+| **⑦** | 拒绝 | `facing_overrides[0].start > end` → `check` = **「⑦ …」** ✓ | ✅ **实测通过** |
+| **⑧** | 拒绝 | `choreo.duration = 999` → `check` = **「⑧ …」** ✓；**`choreo.duration` 缺省时不算违规** ✓（探针：删掉 `duration` → 不抛） | ✅ **实测通过** |
+| **⑨** | 拒绝 | `members` 里塞一个 `ghost` → `check` = **「⑨ …」** ✓ | ✅ **实测通过** |
+| **⑩** | 拒绝 | `beat_end = 99`（`beats[].length = 8`）→ `check` = **「⑩ …」** ✓；边界探针：`beat_end = length − 1` **放行** ✓、`beat_end = length` **报错** ✓ | ✅ **实测通过** |
+| **⑪** | 拒绝 | `facing_overrides[0].member_id = 'ghost'` → `check` = **「⑪ …」** ✓ | ✅ **实测通过** |
+| **⑫** | 警告 | `downbeats = [999]` → **不抛** ✓ + `warnings` 含 `downbeat_not_in_beats` ✓ | ✅ **实测通过** |
+
+#### 0.2.2 §11 三步 / 依赖 / 解析器顺序 / 轨长 / 契约 / 越界
+
+| 项 | 本轮实测 | 判定 |
+|---|---|---|
+| **§11 三步同批落地** | `实施方案.md` §4.8（第 1 步）✓ → `AGENTS.md` §4 + §12（第 2 步）✓ → `packages/material/package.json` + `src/core/*`（第 3 步）✓ —— **三者都在 `c01e718` 这一个提交里**（`git show --stat` 实测）✓；**口径块逐字一致**：我把两处文本抽出来做**逐字节比较** → **各 1106 字节、等长、逐行相同、`-ceq` 精确匹配** ✓ | ✅ **通过**（**同一提交内的编辑先后无法从 git 证明** —— 见 §6） |
+| **`ajv` 落在共享层 `dependencies`** | `packages/material/package.json` → `dependencies` = `{ajv ^8.20.0, ajv-formats ^3.0.1, three ^0.187.0}` ✓；**根 `package.json` 的 `devDependencies`（ajv / ajv-formats / json-schema-to-typescript）原样保留** ✓；锁文件由 pnpm 正常更新（`pnpm-lock.yaml` 里 `packages/material` 新增两条 `specifier` / `version`）✓ → **不是手改** ✓ | ✅ **通过** |
+| **解析器顺序** | 实测调用序 = **版本分派 → 降级 ② → ajv 整包 → 12 条硬校验 → 轨长校验**（`parser.ts:135-142`）✓ —— **但与两份清单写的「ajv 先」不一致** → **X1** | ⚠️ **有条件通过** |
+| **轨长校验** | ① `.bin` 少一帧 → **抛 `TrackDataError`**（消息含「轨长不符」）✓；② `start_index = 5` + `.bin` = **整片长度** → **抛错** ✓（正是「不能直接取 `.bin` 长度」那条）；③ `start_index` **缺省** → 视作 0，`.bin` 必须 = `frame_count` ✓；④ 字节数不是整帧 → **抛错** ✓；⑤ `start_index > frame_count` → **抛错**（轨长为负）✓ | ✅ **实测通过** |
+| **`frame_count` 缺失** | 探针：删掉 `choreo.frame_count` → **ajv 当场拒收**（`SchemaValidationError`）✓ → 轨长校验**不会被绕过**（§3.3 的「缺它 → 这条公式无从执行」已被堵住） | ✅ **通过** |
+| **未识别的 `schema_version`** | `2` → `UnsupportedSchemaVersionError` ✓；字符串 `'1'` → **同样按未识别处理** ✓；**字段缺失** → **同样抛明确错误** ✓（不是笼统的 `Invalid material`） | ✅ **通过** |
+| **数据契约零变化** | `git show --stat c01e718` → **`schema/material.schema.json` 不在改动清单里** ✓；门禁 ④「生成物与仓库一致」实测 **[通过]** ✓ → 生成物**未重生成** ✓ | ✅ **通过** |
+| **门禁翻转** | 「TS 单测」步：`skip`（测试文件数为 0）→ **`fail`** ✓；`packages/material` 的 `test` 脚本去掉 `--passWithNoTests` ✓；**但 `tool-web` 仍带着** → **X4** | ⚠️ **有条件通过** |
+| **门禁链整体** | 本轮实测 **17 步 = 14 通过 / 3 跳过 / 0 失败**（退出码 0）✓；3 个跳过项 = 视觉回归 / 跨宿主 parity / 线上渲染器校验，**与实施记录完全一致**、**无新增跳过** ✓；门禁 ⑬ 共享层红线 grep 扫 **8 个文件**（core 7 + player 1）→ **本轮新增的 5 个源文件全在扫描范围内** ✓ | ✅ **通过** |
+| **门禁登记一致性** | 登记表 **13 道（常开 7 / 条件启用 3 / 待落地 3）** 与计划 §12.1 **一致** ✓ —— **TS 单测步本来就是「常开」**（§12.1 的「1 ~ 5 + ④ + ⑬」），本轮改的是「0 文件时 skip→fail」的**行为**、**不是门禁状态** → **分类计数不需要变** ✓；但门禁 ⑤ 的状态标签**本身已过期** → **X8** | ⚠️ **基本一致** |
+| **未越界** | 全仓 grep：`facingIndex` / `facingToPoints` / `flipFacing` / `recordFacingOverride` / `swapLeftRight` / `getFacingDiscrete` / `FACING_8_LABELS` → **只出现在注释里**（`index.ts` 的「T06 待做」清单 + `track.ts` 的 `setFacing` 注释），**零实现** ✓；`packages/material/src/player/index.ts` 与 `tool/index.ts` **仍是空壳**（`export {};`）✓；**无 fixture 本体** ✓ | ✅ **通过** |
+| **T06+ 的 API 没有提前实现** | `setFacing` / `setRoot` / `setPosition` / `setConfidence` 是**视图的读写原语**（方案 §4.2 的 `FullTrackView` / `RootTrackView` 接口里本来就有）✓；`setFacing` **不自动登记覆盖记录** ✓（符合 §4.2 与 AGENTS.md §9）；`setRoot` **平移该帧全部关节**（不是只改 hips）、**Y 不动** ✓ | ✅ **通过**（`setRoot` 的**台账重复登记**见 **X9**） |
+
+### 0.3 实施方自检复核（T05 实施记录里的 9 条声明，逐条实测）
+
+| 实施方自检原文 | 本轮实测 | 判定 |
+|---|---|---|
+| 「门禁 `node scripts/check.mjs` = **14 通过 / 3 跳过 / 0 失败**，TS 单测 **2 个测试文件、29 例全绿**」 | **逐条复现** ✓：本轮实跑 → **17 步 / 14 通过 / 3 跳过 / 0 失败**（退出码 0）✓；`pnpm --filter @material/material test` → **Test Files 2 passed (2) / Tests 29 passed (29)** ✓ | ✅ **属实** |
+| 「`实施方案.md` §4.8 与 `AGENTS.md` §4 的口径块**逐字一致**（称已用脚本比对）」 | **复现** ✓：我用 PowerShell 抽出两处块（起止标记相同）→ **各 10 行、各 1106 字节、`Compare-Object` 逐行无差异、`-ceq` 精确匹配** ✓ —— **不是眼看** | ✅ **属实** |
+| 「12 条硬校验的反例用例**逐条存在**」 | **复现** ✓：`hard-checks.test.ts` 里 ① ⑤ ⑥ ⑦ ⑧ ⑨ ⑩ ⑪ 各有 **1 个 `toThrow`**、② ④ ⑫ 各有「**不抛**」断言、③ 无独立反例 —— **逐条对上** ✓；**更进一步**：我用**自己的**探针按 `check` 字段验证**每条由那一条触发**（§0.2.1）→ **无恒真断言** ✓ | ✅ **属实**（且**比自检更强**） |
+| 「降级 ②（`downbeats` 缺失→降级 + warning）**排在 ajv 之前**，其余必填字段由 ajv 拒收」 | **复现** ✓：`parser.ts:139-140` 的调用序确实是「先 `degradeDownbeats` 再 `validateAgainstSchema`」；探针：**删掉 `source` 后仍然被 ajv 拒收** ✓（降级只补 `downbeats`）—— **但这个顺序与两份清单写的「ajv 先」冲突** → **X1**；且它把 `downbeats: []` 也降级放行 → **X2** | ⚠️ **属实、但不完整** → **X1 / X2** |
+| 「`beats[]` 升序实现为**非递减**（只拒严格下降）」 | **复现** ✓：`parser.ts:286` 是 `if (current < previous)` → 只拒严格下降；探针：`[0, 0.5, 0.5, 1.5, …]` → **不抛** ✓ —— **但这个口径在两份清单里都没登记** → **X5** | ⚠️ **属实、但不完整** → **X5** |
+| 「轨道视图帧号 = **全局帧号**（轨内偏移 = frame − start_index），越界抛错不夹取」 | **复现** ✓：`track.ts` 的 `localFrame()` = `frame − startIndex`，越界抛 `TrackAccessError`；探针：`getFacing(frame_count)` 与 `getFacing(-1)` → **都抛「越界」** ✓；`start_index = 5` 时 `frameCount` = `frame_count − 5` ✓ | ✅ **属实** |
+| 「运行时的包类型叫 `V1`（生成物把包类型命名为 `Material`，运行时导出显式覆盖）」 | **复现** ✓：生成物里是 `export type Material = V1;`（`material.types.ts:14`）+ `export interface V1`；`index.ts:15` 先 `export * from './material.types.js'`、再**显式** `export { …, type Material, … } from './parser.js'` → **显式导出优先**（ES 语义）✓；**编译期无歧义** ✓（门禁 tsc [通过]） | ✅ **属实**（且与方案 §4.2 的运行时 `Material` **同名同义** ✓） |
+| 「`schema/material.schema.json` 以**相对路径**被 core **直接 import**（不生成第二份）」 | **复现** ✓：`schema.ts:19` = `import materialSchemaJson from '../../../../schema/material.schema.json'`；全仓 grep → **只有这一处**，**没有第二份副本** ✓ | ✅ **属实**（**代价**见 **X7**） |
+| 「共享层新增依赖 `ajv` + `ajv-formats`，根 `package.json` 的 devDependency **保留不删**」 | **复现** ✓：`packages/material/package.json` 的 `dependencies` 含 ajv + ajv-formats ✓；根 `package.json` 的 `devDependencies` **ajv / ajv-formats / json-schema-to-typescript` 三项原样在** ✓；**`ajv-formats` 不是无用依赖** —— `schema.ts:14/32` 真的 `import addFormats` 并 `addFormats(ajv)`（schema 里有 `format: uri` / `format: date` → 不加就**不校验 format**）✓ | ✅ **属实** |
+
+### 0.4 本轮新发现汇总（**编号未用字母** —— 第二十五轮沿用 **X**）
+
+| 级别 | 数量 | 编号 |
+|---|---|---|
+| **P0** | **0** | ——（连续第十三轮无 P0） |
+| **P1** | **0** | ——（连续第十三轮无 P1） |
+| **P2** | **4** | **X1**（降级 ② 排在 ajv 之前这个**必要例外**没登记进两份权威清单 —— 照清单实现会让 ② 的降级**永不触发**）、**X2**（`downbeats: []` 被**静默修成合法** → 解析器比 schema 更宽容，绕过「唯一真相源」）、**X3**（`README.md` **未同批同步** → §11 规则 5 未履行，「下一棒：T05」当场变错）、**X4**（「去掉**两个包**的 `--passWithNoTests`」**只做了一半** → J5 的洞在 `tool-web` 上原样留着） |
+| **P3** | **5** | **X5**（⑤「升序」实现成「非递减」，口径**未登记** → 重复拍时间能过解析）、**X6**（ajv + schema JSON 会随 `@material/core` 进**产品端** bundle，且 ajv 在**模块加载时**编译 schema）、**X7**（schema JSON 以**相对路径** import → 打包边界依赖仓目录；**代价已登记**，但没有门禁守）、**X8**（门禁 ⑤ 的登记状态「条件启用」**已过期** —— T03 遗留，**预存漂移**）、**X9**（计划附录 B 的 **T06 条目仍列着 `setRoot`** → 台账重复登记） |
+
+### 0.5 **施工指令：T05「有条件通过」→ T06 可以开工**
+
+| 项 | 判定 | 理由 |
+|---|---|---|
+| **12 条硬校验** | ✅ **8/8 实测通过** | §0.2.1 逐条（含「哪一条抛的错」的判定） |
+| **轨长校验** | ✅ **通过** | §0.2.2 五条路径 |
+| **§11 三步 + 口径块逐字一致** | ✅ **通过** | 逐字节比较 |
+| **数据契约零变化** | ✅ **通过** | schema 未动 + 生成物未重生成 |
+| **未越界** | ✅ **通过** | T06+ API 零实现；player / tool 空壳；无 fixture |
+| **T05 的两个验收点** | 🚧 **未达标** | **X4**（两个包只做了一个）+ **X1 / X2**（清单没同步）→ 整改后 T05 转「通过」 |
+| **T05** | 🚧 **有条件通过** | 条件 = **X1 / X2 / X3 / X4** 整改（同批，不改契约） |
+| **T06** | 🚀 **可以开工** | X1 ~ X9 **无一条落在 T06 依赖面上**；但派活时**先划掉 `setRoot`**（**X9**） |
+| **T07 ~ T10** | ⏳ 按序 | fixture 规格已完整 ✓ |
+| **R1 ~ R21** | ✅ **一条未动** | 只改了 §4 的依赖口径；schema 未动 |
+
+---
 
 ### 0.6 实施方自检复核（第二十三轮 §0.12 的自检断言，逐条实测）
 
@@ -293,279 +338,392 @@ schema 形状校验（门禁 ⑤ 同款）: 通过
 
 ## 1. 本轮独立复核 —— 确认没问题的部分（可复现）
 
-### 1.1 变更范围核对：**6 个文件、0 新增、0 依赖变化**
+### 1.1 变更范围核对：**15 个文件、0 新增受控文件、契约零变化**
 
 ~~~
-$ git show a6b8eee --stat
- AUDIT.md                                           | 682 ++++++++++++++---------
- README.md                                          |  11 +-
- packages/material/src/core/material.types.ts       |  22 +-
- scripts/generate-types.ts                          |  39 +-
- 后台工具实施计划.md                                |  48 ++
- 实施方案.md                                         |  19 +
- 6 files changed, 537 insertions(+), 284 deletions(-)
-$ git diff --name-status 1ed2266 HEAD | grep -c '^A'
-0                            ← 本轮**零新增文件**（生成物已存在，只是重新生成）
-$ git ls-files | Measure-Object | Select-Object -ExpandProperty Count
-39                            ← 与上一轮一致
+$ git show --stat c01e718
+ AGENTS.md                                    |  22 ++
+ packages/material/package.json               |   4 +-
+ packages/material/src/core/errors.ts         |  97 +++++
+ packages/material/src/core/index.ts          |  23 +-
+ packages/material/src/core/parser.ts         | 434 +++++++++++++
+ packages/material/src/core/schema.ts         |  35 ++
+ packages/material/src/core/stride.ts         |  54 ++++
+ packages/material/src/core/track.ts          | 275 +++++++++++++
+ packages/material/test/hard-checks.test.ts   | 181 +++++
+ packages/material/test/helpers/base-package.ts | 210 +++++++++++++
+ packages/material/test/parse.test.ts         | 194 ++++++++++
+ pnpm-lock.yaml                               |   6 +
+ scripts/check.mjs                           |  11 +-
+ 后台工具实施计划.md                            |  69 ++-
+ 实施方案.md                                     |  45 ++-
+ 15 files changed, 1646 insertions(+), 14 deletions(-)
 ~~~
 
-| 变更 | 内容 | 是否越线 | 判定 |
-|---|---|---|---|
-| `scripts/generate-types.ts` | 加一道 `toTuple()` 机械变换 + 详细注释（写明**为什么**） | ❌ 只改生成器 | ✅ 合规 ✓ |
-| `packages/material/src/core/material.types.ts` | **重新生成**：`joint_names` 由 `never[]` → **19 元组字面量** | ❌ 生成物 | ✅ 合规 ✓（**门禁 ④ 保证 == 重新生成的结果** ✓） |
-| `实施方案.md` / `后台工具实施计划.md` | 头部 + §3.2 / §4.4 的**分层注** + 附录 B **T05** 条目 + §13.3 记录 | ❌ 文档 | ✅ 合规 ✓ |
-| `README.md` | 「下一棒」→ **T05** ✓；「最新轮次」→ 第二十三轮 ✓ | ❌ 指针类 | ✅ 合规 ✓ |
-| `AUDIT.md` | §0.12 整改执行记录 + 状态列就地更新 | ❌ 状态类 | ✅ 合规 ✓ |
-| **`schema/material.schema.json`** | **不在改动清单里** ✓ | — | ✅ **契约零变化 → §11 不触发** ✓ |
-| **`AGENTS.md`** | **不在改动清单里** ✓ | — | ✅ **红线一条未动** ✓ |
-| **依赖 / 锁文件** | **未动** ✓ | — | ✅ **无新增依赖** ✓ |
+→ **`schema/material.schema.json` 不在清单里** ✓ → **数据契约零变化** ✓；
+→ **`packages/material/fixtures/` 无新增** ✓（fixture 本体属 T07）；
+→ **`packages/material/src/player/index.ts` / `tool/index.ts` 未动** ✓（仍是空壳）；
+→ **`README.md` 不在清单里** → **X3**。
 
-### 1.2 V1 的**变换与产物**复核
-
-**变换函数**（`scripts/generate-types.ts`）：
-
-~~~
-function toTuple(node: JsonValue): JsonValue {
-  if (Array.isArray(node)) return node.map(toTuple);
-  if (node === null || typeof node !== 'object') return node;
-  const out: { [key: string]: JsonValue } = {};
-  for (const [key, value] of Object.entries(node)) {
-    if (key === 'prefixItems') continue;                                  // 由 items 接管
-    if (key === 'items' && value === false) continue;                     // 元组本身已表达
-    out[key] = toTuple(value);                                           // 其余键原样递归
-  }
-  const prefix = node['prefixItems'];
-  if (Array.isArray(prefix)) out['items'] = toTuple(prefix);              // 元组形式
-  return out;
-}
-~~~
-
-→ **只动两个键**，其余键（含 `description` / `required` / `enum` / `const`）**原样递归** ✓；
-→ 变换的**顺序**正确：`toTuple(toDefinitions(raw))`（先换方言、再换元组）✓。
-
-**产物实测**：
-
-~~~
-joint_names: [ "hips", "spine", "chest", "neck", "head", "l_shoulder", "l_elbow", "l_wrist",
-                "r_shoulder", "r_elbow", "r_wrist", "l_hip", "l_knee", "l_ankle", "l_toe",
-                "r_hip", "r_knee", "r_ankle", "r_toe" ];
-
-  字面量个数 = 19 （应为 19） ✓
-  顺序与 schema 的 19 关节完全一致 = ✓
-  产物里 any 命中 = 0
-  产物里 never 命中 = 0
-~~~
-
-### 1.3 **编译期**正例 / 反例探针（本轮独立写，独立跑）
-
-> 做法：把产物里的 `JointName` 与 `Skeleton` 两段**原样**取出，在**系统临时目录**里写一个探针文件，
-> 用项目自己的 `tsc`（`packages/material/node_modules/.bin/tsc.cmd`）跑 `--noEmit --strict`。**仓库内零新增** ✓
-
-~~~
-=== TS 编译期探针（临时目录，不碰仓库）===
-  [编译通过] 正例：合法的 19 关节顺序
-  [编译失败] 反例：前两个关节颠倒  ->  dt-skel-probe.ts(76,86): error TS2322:
-                Type '"spine"' is not assignable to type '"hips"'.
-~~~
-
-→ **R5 的「19 关节、顺序固定」第一次在 TS 类型里被表达出来** ✓（与实施方自检**逐字一致** ✓）。
-
-### 1.4 门禁链实测：**17 步**（**12 通过 / 4 跳过 / 1 失败**；唯一失败是**环境权限**）
+### 1.2 门禁链实测：**17 步 = 14 通过 / 3 跳过 / 0 失败**（退出码 0）
 
 ~~~
 $ node scripts/check.mjs
---- 环境准备 ---            [通过]   --- 锁文件未漂移 ---      [失败] ← 见下方环境注记
---- 生成类型 / 模型 ---     [通过]   --- 生成物与仓库一致 ---   [通过]
---- TS 类型检查（TS 包）--- [通过]   --- TS 类型检查（scripts/）--- [通过]
---- TS 禁 any 扫描 ---      [通过]   --- TS 单测 ---            [跳过]
---- Python 格式 / 静态检查 / 单测 ---  [通过] × 3
---- CI 门禁 ① / ② / ③ ---  [跳过] × 3
---- CI 门禁 ⑤ 文档示例可校验 ---  [通过]
---- 门禁 ⑬ 共享层红线 grep ---       [通过]
---- 门禁清单完整性自检 ---            [通过]
-=== 汇总：12 通过 / 4 跳过 / 1 失败 →（正常环境 13 / 4 / 0）===
+--- TS 单测 ---
+[通过] TS 单测通过（2 个测试文件）。
+--- CI 门禁 ⑤ 文档示例可校验 ---
+[通过] 实施方案.md §3.2 的示例 package.json 通过 schema 校验。
+--- 门禁 ⑬ 共享层红线 grep ---
+[通过] 共享层未出现红线禁止项（扫描 8 个文件：packages/material/src/core、packages/material/src/player）。
+--- 门禁清单完整性自检 ---
+[通过] 门禁登记表完整：13 道（常开 7 / 条件启用 3 / 待落地 3），与计划 §12.1 一致。
+=== 汇总：14 通过 / 3 跳过 / 0 失败 ===
 ~~~
 
-> ⚠️ **环境注记（不是发现，先看原始输出再下结论）**：本沙箱里 `%LOCALAPPDATA%` 不可写 →
-> pnpm 的 store 操作锁打不开 → 第 ② 步失败。**这不是锁文件漂移**（原始输出：
-> `Error: ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK … 拒绝访问 (os error 5)` —— 该步把原始输出一并带出，审计 **K3** 的整改成果 ✓）。
-> 把 `UV_CACHE_DIR` 指向可写目录后其余步骤**全绿** → 正常环境即 **13 通过 / 4 跳过 / 0 失败** ✓。
+→ 3 个跳过项 = **视觉回归 / 跨宿主 parity / 线上渲染器校验**，**与实施记录完全相同**、**无新增跳过** ✓；
+→ 门禁 ⑬ 扫描范围 **8 个文件**（core 7 + player 1）→ **本轮新增的 5 个源文件全部在范围内** ✓
+（`SHARED_LAYER_DIRS = ['packages/material/src/core', 'packages/material/src/player']`，先剥注释再匹配 ✓）。
 
-### 1.5 V3 的**规格落地**复核（T05 条目 + 两份清单的分层注）
+### 1.3 TS 单测实测：**2 个文件 / 29 例全绿**（实施方「29 例」属实）
 
-| 应写明的四件事 | 实际 | 判定 |
+~~~
+$ pnpm --filter @material/material test
+ Test Files  2 passed (2)
+      Tests  29 passed (29)
+~~~
+
+### 1.4 「恒真断言」排查：用 `check` 字段判定「**是哪一条**抛的错」（本轮自写探针）
+
+> 实施方的用例断言 `toThrow(HardCheckError)` + `toThrow(/⑤/)` —— **正则能排除一部分误判，但同号约束仍可能互相掩盖**。
+> 本轮用**独立探针**取 `err.check`（如「⑤ beats[] 升序」）**逐条比对** → **8 条拒绝型约束各由自己触发** ✓。
+
+| 探针 | 改坏的地方 | 抛出的 `check` | 判定 |
+|---|---|---|---|
+| A-① | `joint_parents.spine = 'head'`（下标 4 > 1） | ① joint_parents 合法性 | ✅ |
+| A-⑤ | `beats.beats.reverse()` | ⑤ beats[] 升序 | ✅ |
+| A-⑥ | `beat_start = 3, beat_end = 1` | ⑥ eight_counts 拍序号闭区间 | ✅ |
+| A-⑦ | `override.start = 5, end = 1` | ⑦ facing_overrides 区间 | ✅ |
+| A-⑧ | `choreo.duration = 999` | ⑧ duration 与 frame_count ÷ fps 一致 | ✅ |
+| A-⑨ | `members.push({member_id:'ghost'})` | ⑨ members 对应轨道 | ✅ |
+| A-⑩ | `beat_end = 99`（`beats[].length = 8`） | ⑩ eight_counts 拍序号在 beats[] 范围内 | ✅ |
+| A-⑪ | `override.member_id = 'ghost'` | ⑪ facing_overrides 指向真实成员 | ✅ |
+
+→ **无一条被别的检查先拦** ✓；**四类非拒绝型判据**（② 降级 / ④ 许可 / ⑫ 警告 / ③ 公式）实测**不抛**、只出 warning ✓（§0.2.1）。
+
+### 1.5 轨长校验：六条路径实测
+
+| 探针 | 场景 | 实测 |
 |---|---|---|
-| **① 为什么**（类型两端都丢约束 → 运行期无人执行） | T05 条目原文：「schema 表达得了的约束 … **在生成的类型里表达不了** → 只靠 TS 类型，**运行期无人执行**（**类型是给编译器看的，schema 是给运行时看的**；V1 / V2 就是这条的实证）」 | ✅ |
-| **② 怎么做**（ajv 整包 → 再 12 条；错误可定位） | 同上：「**先用 ajv 校验整包** … 再做 §3.2 的 **12 条**硬校验；错误信息必须**可定位**」 | ✅ |
-| **③ 代价** | 「ajv 从根 devDependency 变成 **`@material/material` 的运行期依赖**（共享层要在浏览器里跑）→ 产品端 bundle 多约 40 KB（gzip）」—— ⚠️ **只记了体积**，**没记共享层的依赖白名单** → **W2** | ⚠️ **不完整** |
-| **④ 退路** | 「若日后体积不可接受 → 改为『工具端全量 ajv + 产品端只跑 12 + ⑬ ⑭ 两条』的分工（届时须把 `allOf` 条件与「19 键全在」补进 §3.2 的清单，清单 **12 → 14 条**）」 | ✅ |
+| D-1 | `.bin` 少一帧 | **抛 `TrackDataError`**（消息含「轨长不符」+ 期望帧数 + 实际字节数）✓ |
+| D-2 | `start_index = 5`，`.bin` 给**整片**长度 | **抛错** ✓（正是「不能直接取 `.bin` 长度」那条） |
+| D-3 | `start_index` **缺省** | 视作 **0**；`.bin` = `frame_count` → 通过 ✓；少一帧 → 抛错 ✓ |
+| D-4 | 字节数不是整帧（+2 字节） | **抛错** ✓ |
+| D-5 | `start_index > frame_count` | **抛错**（轨长为负）✓ |
+| D-6 | 删掉 `choreo.frame_count` | **ajv 当场拒收** ✓ → 参照长度不会被绕过 |
 
-**两份清单的分层注**（方案 §3.2 与计划 §4.4 **同批**）：
-
-~~~
-📌 **本清单只管「schema 表达不了」的那部分** —— **schema 表达得了的约束由 ajv 的整包校验兜住**
-   （审计 V3 的**方案 A**：解析器**先 ajv 校验整包**，再跑本清单的 12 条）→
-   **两层合起来才是完整的运行期校验**（「类型是给编译器看的，schema 是给运行时看的」——
-   生成的类型**两端都会丢约束**：TS 侧丢 `prefixItems`（V1）、两端都丢 `allOf` 与
-   「`required` + `additionalProperties`」的组合（V2））。详见附录 B **T05**。
-~~~
-
-→ **两份逐字一致** ✓（同批、同内容、各自指向对方与 T05）✓
-
-### 1.6 回归重测：**前面的所有成果无回退**
+### 1.6 口径块逐字一致：**机械比对**（不是眼看）
 
 ~~~
-  [通过] §3.2 示例过 schema
-  [通过] v1-minimal / v1-no-formation / v1-empty （只写表里有的字段）
-  [ 被拒 ✓ ] beats=[]
-  [ 被拒 ✓ ] joint_names 顺序颠倒 / 少一个 / 多一个 （Python 侧）
+AGENTS.md block lines: 10
+实施方案.md block lines: 10
+byte lengths: AGENTS=1106  plan=1106
+=== IDENTICAL (line-by-line) ===
+CASE-SENSITIVE EXACT MATCH
 ~~~
 
-### 1.7 未越界核对
+→ §11 规则 5 的第 1、2 步**内容一致** ✓（抽取方式：两处都用同一起止标记 —— 「白名单口径（2026-12-24 裁决 …」到「…数据契约零变化…」）。
 
-~~~
-$ git diff --name-status 1ed2266 HEAD | grep -c '^A'   → 0     （零新增文件）
-$ Get-ChildItem packages/material/src/core → index.ts + material.types.ts（生成物）
-$ Get-ChildItem packages/material/src/player → index.ts（空壳，未动 ✓）
-$ Get-ChildItem packages/material/fixtures → README.md（未造 fixture ✓）
-$ git show a6b8eee --stat -- services/pipeline/src/pipeline/generated/  → （空）
-     ↑ Python 产物**本轮未动** ✓（它本来就对 → 不动才是对的）
-~~~
+### 1.7 依赖与锁文件：`ajv` 落在**共享层 `dependencies`**，锁文件**非手改**
 
-→ **未写解析器 / 未造 fixture / 未推进 T05 及以后** ✓
+| 位置 | 实测 |
+|---|---|
+| `packages/material/package.json` | `dependencies` = `ajv ^8.20.0` + `ajv-formats ^3.0.1` + `three ^0.187.0` ✓（**运行期依赖**） |
+| 根 `package.json` | `devDependencies` = ajv / ajv-formats / json-schema-to-typescript → **原样保留** ✓（门禁 ⑤ 用它） |
+| `pnpm-lock.yaml` | `packages/material` 下新增 ajv / ajv-formats 的 `specifier` + `version`（8.20.0 / 3.0.1(ajv@8.20.0)）✓ → **包管理器生成，非手改** ✓ |
+| `ajv-formats` 是否**无用依赖** | **不是**：`schema.ts:14/32` 真的 `import addFormats` 并 `addFormats(ajv)`；schema 里有 `format: uri` / `format: date` → **不加就完全不校验 format** ✓ |
+| **ajv 8.20 的 `exports`** | 该版本**没有 `exports` 映射** → `ajv/dist/2020.js` 与 `ajv-formats` 的默认导入在**原生 Node ESM** 下也可用（本轮 `node --input-type=module` 实测：两个 default **都是 function**、`addFormats` 调用成功、**26 个 format** 注册）✓ |
 
 ### 1.8 探针复原 + 本轮边界
 
 ~~~
 $ git status --porcelain -uall
  M AUDIT.md                            ← 本轮只写这一个文件
-$ git ls-files | Measure-Object | Select-Object -ExpandProperty Count → 39   ← 未新增任何受控文件 ✓
+$ git ls-files | Measure-Object | Select-Object -ExpandProperty Count → 47   ← 未新增任何受控文件 ✓
 ~~~
 
-→ 编译期探针（Node 写临时 `.ts` + 调项目自带的 `tsc`）与形状探针都在**系统临时目录**，仓库内零新增 ✓；
-**未改动任何项目代码 / schema / 文档** ✓
+→ 探针文件（`packages/material/test/audit25-probe.test.ts`，**22 例**）已**回收站移除**（`mavis-trash`）→ **仓库内零新增** ✓；
+→ **未改动任何项目代码 / schema / 文档** ✓（本轮只写 `AUDIT.md`）。
 
 ---
 
 ## 2. 本轮新发现（逐条）
 
-### W1 〔P3〕新加的 `toTuple()` 会**静默丢掉** `items` 的语义（当前无影响，但机械变换应当**显式拒绝**）
+### X1 〔P2〕「降级 ② 排在 ajv 之前」这个**必要例外**没有登记进**两份权威清单** → 照清单实现会让 ② 的降级**永不触发**
 
-**位置**：`scripts/generate-types.ts` 的 `toTuple()`
+**位置**：① `实施方案.md` §3.2「解析器的硬校验」② `后台工具实施计划.md` §4.4「解析器的硬校验」③ 实现 `packages/material/src/core/parser.ts:139-140` ④ 例外只登记在 `后台工具实施计划.md:564`（T05 实施记录 §C-1）
 
-**事实**：该变换把 `prefixItems` 写进 `out['items']`（**覆盖**），而循环里若存在**非 `false`** 的 `items`，
-它**先被原样复制**、**随后被覆盖** → **「额外元素」的约束消失**。探针实测：
+**触发条件**：任何人**按两份清单的字面顺序**重新实现 / 复核解析器（即「ajv 整包校验 → 12 条硬校验」）。
+
+**可观察影响**：**② 的「缺 `downbeats` 时降级而不是报错」永不触发** —— schema 的 `beats` 块 `required` 含 `downbeats`，且 `downbeats` 有 `minItems: 1` → **缺 `downbeats` 的老素材会被 ajv 当场拒掉**（正是第十九轮 S4 收紧时写下的那句话的反面）→ 老素材的降级路径形同虚设；而两份清单**自称「与方案 §3.2 的清单逐条一一对应（① ~ ⑫，顺序与编号都相同）」** → **清单与实现不是同一件事**。
+
+**证据（探针实测）**
+
+| 探针 | 事实 | 判定 |
+|---|---|---|
+| B1 | 删掉 `beats.downbeats` 的包 → `validateMaterialSchema(raw) === false` | **确认**：不先降级就**必然被 ajv 拒掉** → 降级**必须**排在 ajv 之前 |
+| B2 | 降级后的包 → `validateMaterialSchema(degraded) === true` | **确认**：降级**不会**造出一个 schema 非法的包 ✓（这一半没问题） |
+| — | `parser.ts:139-140` = `degradeDownbeats(...)` → `validateAgainstSchema(...)` | **确认**：实现顺序与清单**不一致** |
+| — | `实施方案.md` §3.2 分层注：「**解析器先 ajv 校验整包，再跑本清单的 12 条**」；`后台工具实施计划.md` §4.4 同样措辞 + 「**与方案 §3.2 的清单逐条一一对应**」 | **确认**：两份清单**都没写这个例外** |
+
+**为什么值得提**
+
+1. **实现的取舍本身是对的** —— 探针 B1 证明「ajv 先」会让 ② 变成死代码；实施方在 T05 实施记录 §C-1 **明确写下了这个决定和理由** ✓（这点做得好）。
+2. **但它只登记在「实施记录」里，没登记进「清单」本身** —— 而两份清单被 §3.2 / §4.4 自己定义为「**实现者的工作单**」，方案 §13.8 又白纸黑字写「§3.2『解析器的硬校验』—— **不改**（12 条的编号、顺序、判据分型全部照旧）」→ **清单说的顺序 ≠ 代码的顺序**，且**两处都没改**。
+3. **这正是本项目反复付费的那一类**：几层各说各话、都不报错（审计 S4 的原话：「**schema 放行了一个『按自己约束必然非法』的包** —— 正是本项目最贵的那类洞」）。本轮是它的**镜像**：**清单放行了一个『按自己顺序实现、② 必然失效』的实现**。
+4. **§11 规则 5 的义务**：两份清单都引用了数据契约与红线 → 改了实现顺序就**必须在同一次变更里同步**（本轮**没有**）。
+
+**建议**（**两处各加一句**，不改任何字段、不改契约）：
 
 ~~~
-=== 变换函数的潜在坑：prefixItems + items:{...} 同时存在 ===
-  输入: prefixItems=[a,b] + items={type:string}
-  输出: {"type":"array","items":[{"const":"a"},{"const":"b"}]}
-  → items 的「额外元素」约束是否还在 = **被丢掉 ✗**
+在 实施方案.md §3.2 与 后台工具实施计划.md §4.4 的分层注里补一句：
+
+  ⚠️ **② 的降级是「唯一」排在 ajv 之前的处理** —— 否则「缺 downbeats」的包会被 ajv
+     当场拒掉，② 的「降级而不是报错」口径**永不触发**。它**只补 beats.downbeats**；
+     其余必填字段一律由 ajv 拒收。
 ~~~
 
-**为什么值得提**：
-
-1. **当前 schema 里没有这种形状** → **今天没有任何影响** ✓（`joint_names` 是 `prefixItems` + `items: false`，两者正好配套）；
-2. **但这是「机械变换悄悄丢约束」的通用陷阱** —— 而 **V1 恰恰就是「机械变换丢约束」造成的 P2**
-   （那次丢的是 `prefixItems` 本身，这次会丢 `items` 的兜底约束）。**同一个坑，第二次出现**；
-3. 形状一旦出现（将来有人在 schema 里写「前 N 项固定 + 其余按某 schema」），
-   → 生成物会**静默**丢掉「其余」的约束 → **又是一次没人抓的失真**（门禁 ④ 照样绿 ✓）。
-
-**建议**（**一行守卫**，本轮不阻塞）：在 `toTuple()` 里**显式拒绝**这种形状，而不是静默丢弃 ——
-
-~~~
-if (Array.isArray(node['prefixItems']) && node['items'] !== undefined && node['items'] !== false) {
-  throw new Error('toTuple：prefixItems 与 items 同时存在（2020-12 的「前 N 项 + 其余」）—— ' +
-                  'draft-07 的元组形式表达不了，请改用 allOf 或拆成两个字段');
-}
-~~~
-
-→ **宁可让生成器报错**（当场可见），也不要**静默产出弱一等的类型**（与本项目「宁可明确报错，也不要悄悄补数据」的口径同款 ✓）。
+（**同批**把 `后台工具实施计划.md:564` 的登记**抄进清单**，使「登记」与「清单」同处。）
 
 ---
 
-### W2 〔P3〕V3 的**方案 A** 会让 **ajv 成为共享层的运行期依赖** → 与「只允许依赖 three + @material/core」的**白名单口径冲突待裁**
+### X2 〔P2〕`beats.downbeats: []`（**空数组**）被**静默修成合法** → 解析器比 schema 更宽容，绕过了「唯一真相源」
 
-**位置**：① `AGENTS.md` **§4 共享层禁止事项**（第 **242** 行）② `实施方案.md` **§4.8 共享层禁止事项（红线）**（第 **1382** 行）③ 计划附录 B **T05**（本轮新增的 ajv 条目）④ `packages/material/package.json`（当前 `dependencies` 只有 `three`）
+**位置**：`packages/material/src/core/parser.ts:196-197`（`degradeDownbeats`）vs `schema/material.schema.json` 的 `beats.downbeats`（`minItems: 1`）
 
-**原文（红线）**：
+**触发条件**：包里的 `beats.downbeats` **存在但为空数组**（`[]`）。
 
-~~~
-AGENTS.md §4（共享层禁止事项）
-    ❌ 依赖 UI 框架或状态管理库（只允许依赖 three + @material/core）
+**可观察影响**：schema 明写 `downbeats` **至少 1 项**（「连 0 帧的空素材也要给出一个下拍」）→ **该包按 schema 是非法的**；但解析器把它**补成「下标 % 4 == 0」并放行**（只记 warning）→ **一个 schema 判非法的包被静默改成合法**，随后进入渲染链路 —— **「schema 是唯一真相源」在这一条上被绕过**，而且**不报错**。
 
-实施方案.md §4.8 共享层禁止事项（红线）
-    ❌ 依赖 UI 框架 / 状态管理库（只允许依赖 three + @material/core）
-~~~
+**证据（探针实测）**
 
-**而 V3 的方案 A 写的是**（计划附录 B T05，本轮新增）：
+| 探针 | 事实 |
+|---|---|
+| B3 | `downbeats: []` 的包 → `validateMaterialSchema(withEmpty) === false`（**schema 拒收**） |
+| B3 | 同一个包 → 解析器 **不抛**（`checkOf(withEmpty) === 'NO_THROW'`）→ **解析器比 schema 宽容** |
+| B1 / B2 | 缺 `downbeats`（**字段缺失**）→ 降级放行 ✓（**这个是对的**，§3.2 ② 明确要「缺时降级」） |
+| — | `parser.ts:196-197`：`if (downbeats !== undefined && !Array.isArray(downbeats)) return pkg;` / `if (Array.isArray(downbeats) && downbeats.length > 0) return pkg;` → **空数组落进降级分支** |
+| — | `实施方案.md` §3.2 ② 原文：「解析到历史素材里**缺 downbeats** 时**降级**而不是报错」→ **「缺」≠「空」**；schema：`"downbeats": { "type": "array", "minItems": 1, … }` |
 
-~~~
-⚠️ **代价**：ajv 从根 devDependency 变成 **`@material/material` 的运行期依赖**
-  （共享层要在浏览器里跑）→ 产品端 bundle 多约 40 KB（gzip）。
-~~~
+**为什么值得提**
 
-**事实**：`@material/material` 当前的 `dependencies` **只有 `three`** ✓（与白名单一致）；
-方案 A 会把 **`ajv` 加进这个列表** → 共享层的依赖集合**从 {three} 变成 {three, ajv}**。
+1. **口径比清单宽了一格**：清单只授权「**缺** downbeats 时降级」；实现把「**空**」也一并降级了 —— **扩大授权范围**没登记。
+2. **它让 schema 与解析器**对同一个包**给出**相反的判断**（schema：非法；解析器：合法）—— 与 S4 那次的形状完全相同，只是方向反过来。
+3. **危害有限但不为零**：`downbeats: []` 是「写入了但没写全」的形状；降级会**猜**出强拍位置（每 4 拍一个）→ 8 拍成组的锚点可能是**猜的**，而 ⑫ 的存在意义正是「检查写入侧有没有吸附对」→ **降级把「写入侧写错」这件事盖住了**（只留一条 warning）。
 
-**为什么值得提**：
+**建议**（二选一，**写死**即可）：
 
-1. **实施方记了「代价」，但只记了体积那一半**：T05 条目里写明了 **+40 KB gzip** 与**退路**，
-   **没有**把这件事与 §4 / §4.8 的**白名单口径**连起来 —— 而那两处都写着「**红线**」。
-2. **口径本身有歧义，但必须裁**：
-   - 窄读：「禁止的是 **UI 框架 / 状态管理库**」→ ajv **既不是** UI 框架**也不是**状态管理库 → **不违规**；
-   - 宽读：括号里的「**只允许依赖 three + @material/core**」是一条**白名单** → ajv **不在名单里** → **违规**。
-   → **两种读法都讲得通，而本项目处理歧义的老办法是「写死口径」**（`AGENTS.md` §3.4 规则 2、审计 D5 的「口径要写死」）。
-3. **裁错的代价不小**：若宽读成立 → T05 的 ajv 那一层**整层返工**（ajv 得移到宿主侧 → 清单 12 → 14 条 →
-   共享层要自己实现 `allOf` 条件与「19 键全在」）；若窄读成立 → 一行说明即可。
-4. **它卡在「写解析器之前」**：T05 的第一条任务就是「先 ajv 全包校验」——
-   **这一步要不要写进共享层，正是要裁的那件事**。
+- **A（推荐）**：把降级**限定为「字段缺失」** —— `parser.ts:197` 改成「非空数组 → 放行；**空数组 → 交给 ajv 拒收**」（与 schema 一致）；
+- **B**：保留现状，但把「**空数组也降级**」**写进** 方案 §3.2 ② + 计划 §4.4 ② + schema 的 `downbeats` description（让 schema 与实现**说同一句话**）。
 
-**建议**（二选一，**都在 T05 开工前**落定）：
-
-- **A'（推荐）**：**先裁口径，再选方案**。在 `AGENTS.md` §4 / `实施方案.md` §4.8 的白名单处补一句：
-  「**校验器（JSON Schema 校验）不算 UI 框架 / 状态管理库**；共享层**允许**依赖 `ajv`（仅用于解析期校验，不读时钟、不发网络）」
-  —— **把它写进红线**，而不是让它停在「两种读法都讲得通」；
-  （若走这条，§11 的红线顺序要照办：**方案 → 红线 → 代码**）。
-- **B'（保守）**：**ajv 不进共享层** —— 改成 T05 条目里已写好的**退路**：
-  工具端（tool-web / 管线）**整包 ajv 校验**，共享层只跑 12 条 + 补 ⑬ ⑭ 两条 →
-  **清单 12 → 14 条**（`track` 的 `allOf` 条件 + 「19 键全在」）。
-  → 共享层依赖集合**保持 {three}** ✓，代价是清单变长、且**产品端拿不到 ajv 的兜底**（V3 的初衷打折）。
-
-> 📌 **判据（补充）**：**「代价」要记全** —— 体积、依赖、口径、性能**都是代价**。
-> 本轮实施方的「代价」记了**体积**与**退路** ✓（很好），只是**漏了「这条会不会碰红线」**——
-> 而「碰红线」恰恰是**代价里最贵的那一种**（要改红线就得走 §11）。
-> → **判据（补充 2）**：**实施方引入的任何新依赖，都要对一遍「共享层依赖白名单」**（§4 / §4.8）——
-> 这一条本项目**从来没显式写过**，而它正好是**共享层**（唯一会被产品端打包的那一层）最该有的检查。
 ---
 
-## 3. 跨文件状态（实测，2026-12-23）
+### X3 〔P2〕`README.md` **未同批同步**（AGENTS.md §11 规则 5）→ 「**下一棒：T05**」在本提交落地后**当场变错**
+
+**位置**：`README.md`（第 90 行「下一棒」、第 98 行「最新轮次」、第 125 行「当前状态」）—— **不在 `c01e718` 的改动清单里**
+
+**触发条件**：任何人读 `README.md` 判断项目当前进度 / 决定下一棒做什么。
+
+**可观察影响**
+
+| README 现存文字 | 本提交后的事实 | 性质 |
+|---|---|---|
+| 「**下一棒：T05**（@material/core：stride 常量 / `parseV1` / `serialize` + 首批单测）」 | **T05 已在本提交落地** | **本提交新造成的过期**（提交前这句是**准确**的） |
+| 「最新：**第二十三轮** · T04 实施审计 + V1 ~ V3 新发现」 | 已是第二十四轮（本轮后为第二十五轮） | **预存漂移**（T04 遗留） |
+| 「fixture 本体、类型 / 模型生成器与素材**均未开始**（T04 / T07 / T11 起）」 | T04 已于 2026-12-23 落地 | **预存漂移**（T03 / T04 遗留） |
+
+**证据**
+
+- `git show 8467f40:README.md` → 第 90 行确有「**下一棒：T05**」✓（**提交前准确**）；
+- `git show --stat c01e718` → **`README.md` 不在改动清单里** ✓；
+- `AGENTS.md` §11 规则 5：「**除本文件与 `实施方案.md` 外，任何引用红线 / 数据契约的文档（含 `后台工具实施计划.md`、`README.md`）必须在同一次变更中同步**」→ **README 被点名**，而它确实引用了：门禁分类计数、共享层的 ajv 依赖位置、**当前任务进度**；
+- 本轮**改了红线**（§4 的依赖口径）→ §11 的同步义务**触发**。
+
+**为什么值得提**
+
+1. **「下一棒」是全仓最容易被照抄的一句** —— 它直接决定下一棒做什么。T05 已落地而 README 还指着 T05 → **要么重复做 T05，要么跳过 T06**。
+2. **本项目对「文档不同步」有明确先例**（Q1「契约变更没同步到两份清单」= P3、T1「第三份必填字段清单副本没跟上」= P3）→ **本条按先例可判 P3**；本轮判 **P2** 的理由是：它同时**踩了 §11 规则 5 这条红线**（README 被**点名**），且是**本提交新造成**的过期（不是继承来的）。**判据与证据不变，读者可按先例取 P3。**
+3. **README 里那句「门禁 ⑤ 的校验器 = 根 `package.json` 的 `ajv` / `ajv-formats`」** 现在**更要小心**：ajv 现在**同时**在共享层的 `dependencies` 里 —— 这句仍然成立（门禁 ⑤ 用的确实是根包），但读者会以为 ajv 只在根包 → **建议同批补一句**「共享层另有一份运行期依赖（见 `packages/material/package.json`）」。
+
+**建议**（**同批，一分钟的事**）：README 三处 —— 「下一棒：T05」→「下一棒：T06（朝向原语）…（T05 已于 2026-12-24 落地）」；「最新轮次」→「第二十五轮」；「当前状态」段把 T04 / T05 改成**已落地**。
+
+---
+
+### X4 〔P2〕T05 条目写的是「去掉**两个包**的 `--passWithNoTests`」—— **只做了一半**，J5 的洞在 `tool-web` 上原样留着
+
+**位置**：① 计划附录 B **T05**（`后台工具实施计划.md:2134`：「首批 TS 测试落地后：去掉**两个包**的 `--passWithNoTests`」）② `tool-web/package.json:12`（**仍带着**）③ `packages/material/package.json`（已改 ✓）④ `scripts/check.mjs` 的 `stepVitest()`
+
+**触发条件**：`tool-web` 将来有了测试之后，有人**把那些测试删光**。
+
+**可观察影响**：`tool-web` 的 `test` 脚本仍是 `vitest run --passWithNoTests` → **0 个测试文件时退出码 0（静默通过）**；而门禁的「测试文件数为 0 → fail」判据是**跨包求和**（`total = Σ "Test Files N"`）→ **只要 `packages/material` 还有测试，`tool-web` 的测试被删光不会让门禁变红** → **J5（「测试被删光必须让门禁变红」）在 tool-web 上原样留着**。
+
+**证据（本轮实测）**
+
+~~~
+$ pnpm -r test
+$ vitest run                                  ← packages/material
+ Test Files  3 passed (3)                       （含本轮临时探针；正式提交态为 2）
+$ vitest run --passWithNoTests                ← tool-web
+No test files found, exiting with code 0        ← 静默通过，退出码 0
+~~~
+
+- `tool-web/package.json:12` = `"test": "vitest run --passWithNoTests"` ✓（**未改**）；
+- `tool-web` **是 workspace 成员**（`pnpm-workspace.yaml` 含 `"tool-web"`）✓ → `pnpm -r test` **真的会跑到它**；
+- `scripts/check.mjs` 的 `stepVitest()`：`const total = counts.reduce((sum, n) => sum + n, 0);` → **求和**，不是「每包都非空」；
+- 本轮**同时**把 `const emptyPackages = …` 那行**删掉了** → 门禁**不再报告「几个包是空的」**（可观测性轻微回退：现在只能看到总数）。
+
+**为什么值得提**
+
+1. **T05 的验收判据是实施方自己写的**（「去掉两个包的 `--passWithNoTests`」），实施方在 **T05 实施记录的落点表**里把它**悄悄收窄成了一个包**（「`packages/material/package.json` | … `test` 脚本去掉 `--passWithNoTests`」）—— **落点表与条目不一致**。
+2. **这正是 J5 那一族的形状**：J5 的原话是「`--passWithNoTests` 使『测试被删光』**不会**让门禁变红」→ **去掉一个包的，洞就留在另一个包上**。
+3. **判定它「只做了一半」而不是「做错了」**：门禁**当前是红的正确形态**（material 的测试被删 → material 的 vitest 退出码非 0 → 门禁红 ✓）→ **不是门禁失效，是覆盖面没做完**。
+
+**建议**（**一行**）：把 `tool-web/package.json` 的 `test` 改成 `"vitest run"`（**现在它 0 个测试 → 会退出非 0 → 门禁立刻红**）。⚠️ 若不想让它现在就红，就**把判据从「总数为 0」改成「每个包的测试文件数都为 0」**（`scripts/check.mjs` 的 `stepVitest()`），并**把 `emptyPackages` 那行加回来**（打印「几个包为空」）—— 这样**两个包都空**才红，**任一包被清空**也红。
+
+---
+
+### X5 〔P3〕⑤ `beats[]`「**升序**」实现成「**非递减**」（重复拍时间放行）—— 口径**未登记**
+
+**位置**：`packages/material/src/core/parser.ts:286`（`if (current < previous)`）vs 方案 §3.2 ⑤ / 计划 §4.4 ⑤ / schema 的 `beats.description`
+
+**触发条件**：`beats[]` 出现**重复**的拍时间（如 `[0, 0.5, 0.5, 1.5, …]`）。
+
+**可观察影响**：解析器**放行** → **两个拍序号映射到同一时间** → §3.2 ⑥ 的 `end = beats[beat_end + 1]` 语义下，某个 8 拍组可能出现**零长度区间**（`start == end`）→ 教学端出现**空的 8 拍段**；D6 不变式「拍序号 = `beats[]` 下标，**一一对应**」被破坏（**不报错**）。
+
+**证据（探针实测）**
+
+| 项 | 内容 |
+|---|---|
+| 探针 C1 | `beats = [0, 0.5, 0.5, 1.5, 2, 2.5, 3, 3.5]` → 解析器 **不抛** → **确认**（当前实现 = 非递减） |
+| 实现 | `parser.ts:286` 只在 `current < previous` 时报错；错误文案自称「拍时间必须**非递减**」 |
+| 清单 | 方案 §3.2 ⑤「`beats[]` 必须**升序**（非升序即报错）」；计划 §4.4 ⑤ 同；schema：`"desc": "…**升序**…（非升序即报错）"` |
+| 登记 | 全仓 grep「非递减」→ **只有 `parser.ts:290` 的错误文案**一处 → **口径没进任何清单** |
+
+**为什么值得提**：实施方**自己**在自检里写了「`beats[]` 升序实现为**非递减**」—— 这是**诚实**的，但**只说了没说清** → 代码按一种读法走，两份清单按另一种读法写，**第三种读法（重复拍时间算不算「非升序」）没人裁**。本项目的老办法是「**口径写死**」（AGENTS.md §3.4 规则 2）。
+
+**建议**（二选一，**都要落进两份清单 + 补一条反例**）：
+
+- **A**：实现改成**严格升序**（`current <= previous` 即报错）—— 与「升序」的字面读法一致，且重复拍时间**确实是**数据损坏；
+- **B**：保留「非递减」，把措辞改成「**非递减**（允许重复拍时间）」并写进 方案 §3.2 ⑤ + 计划 §4.4 ⑤ + schema 的 `beats` description，**同时补一条反例单测**（重复拍时间 → 放行）。
+
+---
+
+### X6 〔P3〕`ajv` + schema JSON 会随 `@material/core` 一起进**产品端** bundle，且 ajv 在**模块加载时**编译 schema（⚠️ 本条按「假设」记账，产品端尚不存在）
+
+**位置**：① `packages/material/src/core/index.ts:18`（`export * from './schema.js'`）② `packages/material/src/core/schema.ts:35`（`export const validateMaterialSchema = ajv.compile(materialSchemaJson);` —— **模块作用域**）③ `packages/material/src/core/parser.ts:27`
+
+**触发条件**：产品端（阶段 ⑨）import `@material/core` —— 而 `@material/player` **必然**要 import core（R10：共享渲染器消费数据契约）。
+
+**可观察影响**
+
+1. **ajv 进移动优先产品的 bundle** —— 计划附录 B T05 自己写的代价：「产品端 bundle 多约 **40 KB（gzip）**」；而 `index.ts` 的**无条件** `export * from './schema.js'` 让**每个**消费者都带上它（**player 从不校验任何包**）。
+2. **冷启动多付一次 schema 编译** —— `ajv.compile` 在**模块作用域**执行 → **import 即编译**（不是第一次校验时）；player 永远用不到它。
+3. **没有任何门禁量它** —— 门禁链 17 步里**没有**「产品端 bundle 体积」或「冷启动耗时」这一项（阶段 ⑨ 之前也量不了）。
+
+**证据 / 状态**：代码事实**已确认**（上面三处行号）；**体积与耗时本轮无法实测** —— `web/package.json` **不存在**（门禁 ② 的 skip 原因就是「产品端尚未实现」）→ **本条按「假设」记账，不按「确认」**。
+
+**建议**（**不阻塞**，但要在 T08 / T09 之前定）：把 schema 校验拆成**独立子路径导出**（如 `@material/core/validate`），`player` 只 import 不含 schema 的那部分；并在阶段 ⑨ 之前把「**产品端 bundle 体积上限**」写进门禁（现在一条都没有）—— 否则「+40 KB」这个代价**没有任何东西在看着它**。
+
+---
+
+### X7 〔P3〕`schema/material.schema.json` 以**相对路径**被 core 直接 import → 打包边界依赖**仓目录结构**（代价**已登记**，但**没有门禁守**）
+
+**位置**：`packages/material/src/core/schema.ts:19` —— `import materialSchemaJson from '../../../../schema/material.schema.json';`
+
+**触发条件**：任何**在仓外**消费 `@material/core` 的场景。
+
+**可观察影响**
+
+1. import 路径**逃出包根**（`packages/material/src/core` → 仓根）→ 包**不能独立分发**（目前靠 `private: true` 兜住 ✓）；
+2. **Node 原生 ESM** 导入 JSON 需要 import attribute → **纯 Node** 消费者会 `ERR_IMPORT_ATTRIBUTE_MISSING`（**Vite / vitest 无碍** → **本轮的测试测不出来**）；
+3. 本包**没有 build 脚本**（`exports` 直指 `./src/core/index.ts`）→ **打包边界完全由消费者的 bundler 决定**，而**没有任何门禁守这条边界**。
+
+**证据**：`schema.ts:19` ✓；`packages/material/package.json`（**无 `build` 脚本**，`exports` 直指源码）✓；**已登记**：计划 T05 实施记录 + `schema.ts` 自己的注释（「代价：包对仓库目录结构有依赖（`@material/material` 是 `private: true` 的工作区包，不发布）」）✓ → **不是越界**。
+
+**级别说明**：本条**不是违规**（代价已登记），记 P3 的理由是「**登记了代价 ≠ 守住了边界**」—— 没有任何测试或门禁会在消费者解析不了时叫醒。
+
+---
+
+### X8 〔P3〕门禁 ⑤ 的登记状态「条件启用」**已过期**（T03 遗留 · **预存漂移**，非本提交引入）
+
+**位置**：`scripts/check.mjs:229-231`（`state: '条件启用'` + note「schema 定稿前无法校验…**T03 落地后自动转常开**」）+ 计划 §12.1 的「**条件启用 3 道**（② parity / ③ 线上渲染器校验 / **⑤ 文档示例可校验** —— 依赖满足时自动转常开）」
+
+**触发条件**：读门禁登记表 / 计划 §12.1 的分类计数。
+
+**可观察影响**：门禁 ⑤ **实际每次都跑且能红**（本轮实测 **[通过]**），但登记表仍标「条件启用」→ 分类计数「**常开 7 / 条件启用 3 / 待落地 3**」**少算了一道常开**（应为 8 / 2 / 3）；两份文件**互相一致** → 门禁自检**不会报**（自检只校验 id 集合 / 状态枚举 / 常开门禁有实现步骤 / 各门禁写清转常开条件 —— **不校验「状态」与「实际行为」是否相符**）。
+
+**证据**：`scripts/check.mjs:229-231` ✓；门禁输出「CI 门禁 ⑤ 文档示例可校验 — **[通过]**」✓；**README 第 32 行写的反而是对的**（「门禁 ⑤「文档示例可校验」随之**自动转常开并通过**」）→ 反而证明 check.mjs 的标签是旧的 ✓。
+
+**性质**：**预存漂移**（T03 于 2026-12-17 落地时留下的），**不是本提交引入** → 本轮**不计入对实施方的追责**，但既然本轮已经动过这张表（改了 TS 单测步的 note），**顺手改掉成本最低**。
+
+**建议**：把 `scripts/check.mjs` 门禁 ⑤ 的 `state` 改成 `'常开'`，note 改成「schema 已于 2026-12-17 定稿 → **每次都跑**」；**同批**把计划 §12.1 的分类计数改成 **常开 8 / 条件启用 2 / 待落地 3**（两处**必须同批**，否则自检的「与计划 §12.1 一致」这句会变成假话）。
+
+---
+
+### X9 〔P3〕计划附录 B 的 **T06 条目仍列着 `setRoot`** → 台账**重复登记**（照单派活会重复实现）
+
+**位置**：`后台工具实施计划.md:2154-2155`（T06 条目：「facingIndex… + **setRoot** / flipFacing / recordFacingOverride / swapLeftRight」）vs 同一文件 T05 实施记录的落点表（`track.ts` 行：「`setRoot` **平移该帧全部关节**（Y 不动）」）+ 实现 `packages/material/src/core/track.ts:234`（`FullTrack.setRoot`）/ `:269`（`RootTrack.setRoot`）
+
+**触发条件**：按附录 B 给 T06 派活。
+
+**可观察影响**：T06 的验收清单里**仍写着 `setRoot`** → 照着做会**重复实现一遍** `setRoot`（或误以为没做而重写）→ 多一次改动机会，且新实现可能与 T05 的**分叉**（两份 `setRoot` 语义不一致 = 又一处「几层各说各话」）。
+
+**说明（为什么不判更重）**：`setRoot` **出现在 T06 不构成越界** —— 方案 §4.2 的 `FullTrackView` / `RootTrackView` 接口里**本来就有** `setRoot`（它是**视图接口**的一部分，不是朝向原语）→ T05 顺带落地是合理的，**且已写进 T05 实施记录** ✓。问题**只在台账重复登记**。
+
+**建议**：把 T06 条目里的 `setRoot` **划掉**（改成「setRoot ✅ 已随 T05 落地」），只留 `facingIndex` / `flipFacing` / `recordFacingOverride` / `swapLeftRight`。
+
+---
+
+## 3. 跨文件状态（实测，2026-12-25）
 
 | 文档 / 目录 | 状态 | 残留 |
 |---|---|---|
-| `scripts/generate-types.ts` | ✅ **加了 `toTuple()`** | 变换与注释**到位** ✓；⚠️ 「`prefixItems` + 非 `false` 的 `items`」会**静默丢约束** → **W1** |
-| `packages/material/src/core/material.types.ts` | ✅ **重新生成** | `joint_names` = **19 元组字面量** ✓、顺序正确 ✓、`any` = 0 ✓、`never` = 0 ✓；**编译期正反例均已实测** ✓ |
-| `services/pipeline/src/pipeline/generated/material_models.py` | ✅ **本轮未动**（正确：它本来就对） | 保真度 15 条探针全部保持 ✓ |
-| `schema/material.schema.json` | ✅ **未动** | **契约零变化** → §11 不触发 ✓ |
-| `AGENTS.md` | ✅ **未动** | 红线一条未动 ✓；⚠️ 但 §4 的**依赖白名单**与 V3 的方案 A **有冲突待裁** → **W2** |
-| `实施方案.md` / `后台工具实施计划.md` | ✅ **已同步** | 两份清单**同批**补了**分层注** ✓（逐字一致）；附录 B **T05** 写入了 ajv 的**为什么 / 怎么做 / 代价 / 退路** ✓；⚠️ **代价只记了体积** → **W2** |
-| `README.md` | ✅ **指针已更新** | 「下一棒」→ **T05** ✓；「最新轮次」→ 第二十三轮 ✓（本轮落地后**将**过期 → §5 第 3 条） |
-| `AUDIT.md` | ✅ **本轮已重写为第二十四轮** | 第二十轮判定原文（**附录 A**）与实施方 §0.7 ~ §0.12 **逐字保留** ✓；本轮新增 W1 ~ W2（§2 / §4.0） |
-| **门禁链** | ✅ **17 步**（正常环境 **13 / 4 / 0**） | 本轮实测 **12 / 4 / 1**（唯一失败 = pnpm store 操作锁的**权限**问题，§1.4 注） |
-| `packages/material/src/player/` · `fixtures/` | ✅ **未推进 T05+** | player 空壳 ✓；fixture 未造 ✓ |
+| `packages/material/src/core/parser.ts` | ✅ **12 条硬校验 + 轨长 + 版本分派全落地** | ⚠️ **降级 ② 的顺序例外没进两份清单** → **X1**；**空数组也降级** → **X2**；**⑤ 非递减**口径未登记 → **X5** |
+| `packages/material/src/core/track.ts` | ✅ **视图语义正确** | `setRoot` **平移全部关节**、Y 不动 ✓；越界**抛错**不夹取 ✓；帧号 = 全局帧号 ✓ → 无残留（台账重复 → **X9**） |
+| `packages/material/src/core/schema.ts` | ✅ **直接 import 唯一真相源**（**无第二份副本** ✓） | 相对路径**逃出包根** → **X7**；**模块加载即编译 schema** → **X6** |
+| `packages/material/src/core/stride.ts` | ✅ **偏移常量集中一处**（19 / 77 / 3 全从这里取 ✓） | 无 |
+| `packages/material/src/core/index.ts` | ✅ **运行时 `Material` 显式覆盖**生成物的同名类型 | `export * from './schema.js'` **无条件** → **X6** |
+| `packages/material/test/*` | ✅ **29 例全绿**；① ~ ⑫ **反例逐条存在**（分型正确 ✓） | **没有**「重复拍时间」的用例 → **X5** |
+| `packages/material/package.json` | ✅ `ajv` / `ajv-formats` 进 **`dependencies`** ✓ | `test` 脚本已去掉 `--passWithNoTests` ✓ |
+| **`tool-web/package.json`** | ❌ **仍带 `--passWithNoTests`** | **X4** |
+| `pnpm-lock.yaml` | ✅ **包管理器生成**（非手改 ✓） | 无 |
+| `scripts/check.mjs` | ✅ 「TS 单测」步 **skip → fail** ✓ | 门禁 ⑤ 状态标签过期 → **X8**；`emptyPackages` 计数被删（可观测性轻微回退）→ **X4** |
+| `schema/material.schema.json` | ✅ **未动** | **契约零变化** ✓ → 生成物**未重生成** ✓ |
+| `AGENTS.md` | ✅ **§4 白名单口径块 + §12 变更记录**（§11 第 2 步 ✓） | §12 的四要素按**本文件既有体例**齐备（日期 / 裁决内容 / 表格里的「为什么原决策不再适用」/ 影响面由「新内容」列承载 ✓） |
+| `实施方案.md` | ✅ **§4.8 口径块**（§11 第 1 步 ✓）+ §13.8 变更记录 | ⚠️ **§3.2 的清单**仍写「ajv 先」→ **X1**；**§4.2 未改**（运行时 `Material` 与 §4.2 同名同义 ✓，不冲突） |
+| `后台工具实施计划.md` | ✅ 头部 T05 实施记录 + §12.1 + 附录 B T05 已勾选 | ⚠️ **§4.4 的清单**仍写「ajv 先」→ **X1**；**T06 条目仍列 `setRoot`** → **X9** |
+| `README.md` | ❌ **未同批同步** | 「下一棒：T05」**当场变错** → **X3** |
+| `AUDIT.md` | ✅ **本轮已重写为第二十五轮** | 第二十轮判定原文（**附录 A**）与实施方 §0.6 ~ §0.12 **逐字保留** ✓；本轮新增 X1 ~ X9（§2 / §4.0） |
+| **门禁链** | ✅ **17 步**（**14 通过 / 3 跳过 / 0 失败**，退出码 0） | 3 个跳过项 = 视觉回归 / parity / 线上渲染器校验（与实施记录**完全一致** ✓） |
+| `packages/material/src/player/` · `tool/` · `fixtures/` | ✅ **未推进 T06+** | player / tool **空壳** ✓；**无 fixture 本体** ✓ |
 
 **仍然待办**
 
 | # | 事项 | 阻塞性 | 级别 |
 |---|---|---|---|
-| 1 | **W2**（ajv 进共享层 vs §4 / §4.8 的「只允许依赖 three + @material/core」白名单 → **裁口径**） | **写解析器之前**（不阻塞开工） | P3 |
-| 2 | **W1**（`toTuple()` 遇到「`prefixItems` + 非 `false` 的 `items`」应**抛错**而不是静默丢弃） | 不阻塞；顺手加守卫 | P3 |
-| 3 | **README 的「最新轮次」指针** → 第二十四轮 | 不阻塞 | P3 |
-| 4 | **T05**（@material/core：解析器 + 首批单测） | 🚀 **可以开工**（§0.5）；§3.2 的 12 条硬校验 + **五类分型判据**已在 T05 条目里 ✓ | — |
-| 5 | **T06 / T07 / T08 ~ T10** | ⏳ 按序 | — |
-| 6 | §13.3-E（8 点编号口径**复核**） | 不阻塞开工；**发布前**做 | — |
-| 7 | `tracks[].end_index`（H19 的 v2 备选） | 不阻塞；已登记在方案 §12「待定」 | — |
+| 1 | **X1**（降级 ② 的顺序例外**登记进两份权威清单**） | 不阻塞 T06；**T05 转「通过」前要做** | P2 |
+| 2 | **X2**（`downbeats: []` 的降级边界**二选一写死**） | 同上 | P2 |
+| 3 | **X3**（**README 同批同步**三处） | 同上 | P2 |
+| 4 | **X4**（`tool-web` 的 `--passWithNoTests` **去掉**；或把门禁判据改成「**每包**都非空」） | 同上 | P2 |
+| 5 | **X5**（⑤「升序 / 非递减」**口径写死** + 补一条反例） | 不阻塞 | P3 |
+| 6 | **X6**（ajv / schema 的**产品端 bundle 与冷启动**代价 —— T08 / T09 之前定拆分方案） | 不阻塞；**阶段 ⑨ 之前**必须有度量 | P3 |
+| 7 | **X7**（schema 的**打包边界** —— 建议加一条「消费者能解析」的守门） | 不阻塞 | P3 |
+| 8 | **X8**（门禁 ⑤ 的**状态标签** + §12.1 计数**同批**改） | 不阻塞 | P3 |
+| 9 | **X9**（T06 条目**划掉 `setRoot`**） | 不阻塞；**派 T06 活之前**改 | P3 |
+| 10 | ~~**W1 / W2**~~ | ✅ **W2 已裁**（方案 A'，本提交落地）；**W1 仍待整改**（生成器 `toTuple` 守卫，一行） | P3 |
+| 11 | **T06**（朝向原语） | 🚀 **可以开工**（本轮不放行条件） | — |
+| 12 | **T07 ~ T10** | ⏳ 按序 | — |
+| 13 | §13.3-E（8 点编号口径**复核**） | 不阻塞开工；**发布前**做 | — |
+| 14 | `tracks[].end_index`（H19 的 v2 备选） | 不阻塞；已登记在方案 §12「待定」 | — |
 
 ---
 
@@ -574,7 +732,29 @@ AGENTS.md §4（共享层禁止事项）
 > 各轮的**状态类**表述随整改推进会过期，已就地覆盖（见文首说明）。
 > 下表保留**各轮的发现与判定**，逐条给出当前状态 —— **未做失真改写**。
 
-### 4.0 第二十四轮：W1 ~ W2 —— **本轮新增**（V1 ~ V3 的整改复审）
+### 4.0 第二十五轮：X1 ~ X9 —— **本轮新增**（T05 的实施复审）
+
+| # | 结论 | 级别 | 状态 |
+|---|---|---|---|
+| **X1** | 「**降级 ② 排在 ajv 之前**」这个**必要例外**只登记在 T05 实施记录里，**没登记进两份权威清单**（方案 §3.2 / 计划 §4.4 仍写「ajv 先」）→ 照清单实现，② 的降级**永不触发**（schema 的 `downbeats` 必填 + `minItems: 1` → 缺它的老素材被 ajv 当场拒掉）；探针 B1 / B2 实测：降级**必须**在前、降级后的包**仍过 ajv** ✓ | P2 | ⏳ **待整改**（两份清单各加一句；**不改契约**） |
+| **X2** | `beats.downbeats: []`（**空数组**）也被**静默修成合法** → **解析器比 schema 宽容**（schema 判非法、解析器放行）→ 绕过「唯一真相源」；清单只授权「**缺** downbeats 时降级」 | P2 | ⏳ **待整改**（二选一写死：只降级「缺失」／或把「空数组也降级」写进清单 + schema） |
+| **X3** | `README.md` **未同批同步**（§11 规则 5 点名了它）→「**下一棒：T05**」在本提交落地后**当场变错**（提交前是**准确**的）；另两处过期是 T03 / T04 遗留 | P2 | ⏳ **待整改**（三处指针，同批） |
+| **X4** | T05 条目写「去掉**两个包**的 `--passWithNoTests`」—— **只做了 `packages/material`**；**`tool-web` 仍带着** → 实测 `No test files found, exiting with code 0` → **J5 的洞在 tool-web 上原样留着**（门禁判据是**跨包求和**） | P2 | ⏳ **待整改**（一行：去掉 `--passWithNoTests`；或门禁判据改成「每包都非空」） |
+| **X5** | ⑤ `beats[]`「**升序**」实现成「**非递减**」（重复拍时间**放行**）→ 两个拍序号映射到同一时间 → 8 拍组可能**零长度**、D6「一一对应」被破坏（**不报错**）；口径**未进任何清单** | P3 | ⏳ **待整改**（二选一写死 + 补一条反例） |
+| **X6** | `index.ts` **无条件** `export * from './schema.js'` + `ajv.compile` 在**模块作用域** → ajv + schema JSON 会随 `@material/core` 进**产品端** bundle，且 **import 即编译**（player 从不校验）→ 与 AGENTS.md §7.3「移动端体验 > 桌面端功能」相抵；**无任何门禁量它** | P3 | ⏳ **待整改**（T08 / T09 之前定拆分 + 阶段 ⑨ 前加体积门禁）；⚠️ **产品端尚不存在 → 体积与耗时按「假设」记账** |
+| **X7** | `schema/material.schema.json` 以**相对路径** import（**逃出包根**）→ 包不能独立分发、纯 Node ESM 消费者会 `ERR_IMPORT_ATTRIBUTE_MISSING`、本包**无 build 脚本** → **打包边界无人守**（代价**已登记**，但**登记 ≠ 守住**） | P3 | ⏳ **待整改**（建议加一条「消费者能解析」的守门） |
+| **X8** | 门禁 ⑤ 的登记状态「条件启用」**已过期**（T03 于 2026-12-17 落地，它**每次都在跑且能红**）→ 分类计数「常开 7 / 条件启用 3」**少算一道常开**；两份文件互相一致 → 自检**不报错**（自检不校验「状态 vs 实际行为」） | P3 | ⏳ **待整改**（**预存漂移，非本提交引入**；check.mjs 与 §12.1 **同批**改） |
+| **X9** | 计划附录 B 的 **T06 条目仍列着 `setRoot`**（T05 记录已声明它落地）→ 照单派活会**重复实现**；**不构成越界**（方案 §4.2 的视图接口里本来就有 `setRoot`） | P3 | ⏳ **待整改**（派 T06 活前**划掉**） |
+
+> 值得留档：**本轮是第一次审「解析器实现」**（前几轮审的是规格与生成器）。判据与审文档时**又不同**：
+> · **文档的缺陷** = 「说法与事实不符」；
+> · **实现的缺陷** = 「**清单与实现的顺序 / 边界对不上，而所有门禁都绿**」。
+> → **X1 / X2 是同一族的两个面**：本项目反复付费的那一类是「**几层各说各话、都不报错**」（S4 的原话）——
+>   上一次是「**schema 放行了一个按自己约束必然非法的包**」，这一次是「**清单放行了一个按自己顺序实现、② 必然失效的解析器**」。
+> → **判据（合并）**：**清单里的「顺序」与「边界」和实现同样是要交付的契约** —— 只登记「做了什么」不够，
+>   必须登记「**在什么顺序下、什么范围内做**」（X1 = 顺序；X2 / X5 = 范围）。
+>
+### 4.1 第二十四轮：W1 ~ W2 —— **本轮新增**（V1 ~ V3 的整改复审）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -586,7 +766,7 @@ AGENTS.md §4（共享层禁止事项）
 > - 第二十四轮：「**机械变换也会丢约束** —— 变换必须**显式拒绝**它表达不了的形状，而不是静默降级」。
 > → **判据（合并）**：**凡是把「更严格的表达」降级成「更弱的表达」的地方（类型、变换、方言），都必须当场报错** ——
 > 静默降级是本项目反复付费的那一类（V1 就是它的一次实证）。
-### 4.1 第二十三轮：V1 ~ V3 —— **✅ 已闭环**（2026-12-23 整改，见 §0.12；**第二十四轮复核见 §0.2**，逐条通过；**T04 的「有条件通过」据此解除** ✓）
+### 4.2 第二十三轮：V1 ~ V3 —— **✅ 已闭环**（2026-12-23 整改，见 §0.12；**第二十四轮复核见 §0.2**，逐条通过；**T04 的「有条件通过」据此解除** ✓）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -600,7 +780,7 @@ AGENTS.md §4（共享层禁止事项）
 > 这两者之间有一条缝，而**没有任何一道门禁站在那条缝上**（V1 就掉进去了）。
 > → **判据（补充 2）**：**静态类型必然丢约束**（TS 丢 `prefixItems`，两端都丢 `allOf` 与 `required`+`additionalProperties` 的组合）→
 > **类型不是校验**；必须有**第三道「运行期按 schema 校验」**，否则约束只是文档（V3）。
-### 4.2 第二十二轮：U1 ~ U3 —— **✅ 已闭环**（2026-12-23 整改，见 §0.11；**第二十三轮复核见 §0.2**，逐条通过）
+### 4.3 第二十二轮：U1 ~ U3 —— **✅ 已闭环**（2026-12-23 整改，见 §0.11；**第二十三轮复核见 §0.2**，逐条通过）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -613,7 +793,7 @@ AGENTS.md §4（共享层禁止事项）
 > **没有一条改变字段、改变解析器契约或影响生成物** → **不阻塞 T04**。
 > → **判据（补充）**：**整改本身也可能引入新的「差一点」**（指针写错、替代载体没落点、自检措辞压过头）——
 > 因此**每轮整改之后仍然要审**，且**要分清「核心闭环」与「边缘残留」**：前者放行，后者记账。
-### 4.3 第二十一轮：**无新内容** —— ✅ **已完成**（2026-12-23；本轮**有**新提交 `1ed2266`，该轮结论已被第二十二轮取代）
+### 4.4 第二十一轮：**无新内容** —— ✅ **已完成**（2026-12-23；本轮**有**新提交 `1ed2266`，该轮结论已被第二十二轮取代）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -623,7 +803,7 @@ AGENTS.md §4（共享层禁止事项）
 > 否则下一轮翻到台账会看到「第二十轮提了三条、实施方说改完了」，却**找不到改在哪**。
 > → **判据（补充）**：**审计轮必须写明「审的是什么」** ——
 > 「本轮无新提交 / 无文件改动」与「审了某个提交」是**同样有效**的审计对象，**都要落进台账**。
-### 4.4 第二十轮：T1 ~ T3 —— **✅ 已闭环**（2026-12-23 整改，见 §0.11；**第二十二轮复核见 §0.2**，逐条通过）
+### 4.5 第二十轮：T1 ~ T3 —— **✅ 已闭环**（2026-12-23 整改，见 §0.11；**第二十二轮复核见 §0.2**，逐条通过）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -639,7 +819,7 @@ AGENTS.md §4（共享层禁止事项）
 > ① **改契约时，把它的每一份副本都点一遍名**（不是「三处里改了两处」）；
 > ② **在某一节里新增一条款时，把它**紧邻**的旧条目一起读一遍 —— 矛盾往往只隔几行**；
 > ③ **把一个决定写死时，检查它是不是只写了一半**（「落什么值」≠「怎么选出来」）。
-### 4.5 第十九轮：S1 ~ S5 —— **✅ 已闭环**（2026-12-22 整改，见 §0.10；本轮复核见 §0.2）
+### 4.6 第十九轮：S1 ~ S5 —— **✅ 已闭环**（2026-12-22 整改，见 §0.10；本轮复核见 §0.2）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -655,7 +835,7 @@ AGENTS.md §4（共享层禁止事项）
 > **三轮探针都替规格补了规格没写的必填字段，于是三轮都绿** ——
 > 这正是 `AGENTS.md` §9 那条「用同一个式子自证是**恒真断言**，永远不会红」的**升级版**（不是自证，是**替被测对象补全**）。
 > → **判据（补充）**：断言的输入必须**只来自规格本身**；**凡是「探针替被测对象补了什么」，那条断言就不算数**。
-### 4.6 第十八轮：R1 ~ R5 —— **✅ 已闭环**（2026-12-22 整改，见 §0.9；本轮复核见 §0.2）
+### 4.7 第十八轮：R1 ~ R5 —— **✅ 已闭环**（2026-12-22 整改，见 §0.9；本轮复核见 §0.2）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -670,7 +850,7 @@ AGENTS.md §4（共享层禁止事项）
 > 只治 R1 → 下次照样能造出坏包；只治 R2 → **方案自己的示例会被新校验判非法**，门禁 ⑤ 当场变红。
 > → 这对「**先有判据还是先有样本**」的次序问题，是本项目第一次给出**必须成对处理**的实例。
 
-### 4.7 第十七轮：Q1 —— **✅ 已闭环**（2026-12-22 整改，见 §0.8）
+### 4.8 第十七轮：Q1 —— **✅ 已闭环**（2026-12-22 整改，见 §0.8）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -685,7 +865,7 @@ AGENTS.md §4（共享层禁止事项）
 > 📌 **第十八轮补一句**：本轮 R2 ~ R5 说明**「清单补齐 ≠ 清单正确」** —— 补齐之后**必须再问一次「这份清单是不是全部」**。
 > （R2 漏**约束** / R3 漏**验收** / R5 漏**条目**，三条都是这一句的实例，且都发生在「清单已补齐之后」。）
 
-### 4.8 第十六轮：P1 ~ P3 —— **主体闭环，跨文档同步留一处缺口（Q1）**
+### 4.9 第十六轮：P1 ~ P3 —— **主体闭环，跨文档同步留一处缺口（Q1）**
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -693,7 +873,7 @@ AGENTS.md §4（共享层禁止事项）
 | **P2** | 日期只校验形状不校验日历 | P3 | ✅ **闭环**（实测含闰年：非闰年 2 月 29 日被拒、闰年 2 月 29 日通过 ✓） |
 | **P3** | 一批「JSON Schema 表达不了的约束」没登记给解析器；`choreo.frame_count` 非必填 → 轨长校验无从执行 | P3 | ⚠️ **主体闭环**（§11 流程完整 ✓；缺 frame_count 被拒 ✓；5 条约束已进 schema 的 description ✓）—— **两份实现清单未同步 → Q1**（已闭环）；**登记本身不全 → R2**（本轮新增） |
 
-### 4.9 第十五轮：O1 ~ O4 —— **✅ 4/4 闭环**（2026-12-17 整改，2026-12-18 复核）
+### 4.10 第十五轮：O1 ~ O4 —— **✅ 4/4 闭环**（2026-12-17 整改，2026-12-18 复核）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -702,7 +882,7 @@ AGENTS.md §4（共享层禁止事项）
 | **O3** | 模板插值的**行号取模板起始行** | P3 | ✅ **闭环**（指向插值所在行 ✓） |
 | **O4** | 规格 §3.1 引用必填清单的序号 | P3 | ✅ **闭环**（序号式引用清零 ✓） |
 
-### 4.10 第十四轮：N1 ~ N6 —— **✅ 6/6 闭环**（N1 已由 S1 完全闭环）
+### 4.11 第十四轮：N1 ~ N6 —— **✅ 6/6 闭环**（N1 已由 S1 完全闭环）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -713,7 +893,7 @@ AGENTS.md §4（共享层禁止事项）
 | **N5** | 规格里 `license_evidence` 指向不存在的文件 | P3 | ✅ **闭环** ✓ |
 | **N6** | `facing_overrides` 区间开闭语义没写明 | P3 | ✅ **闭环**（schema 已写「秒 + end 开区间」✓） |
 
-### 4.11 第十三轮：M1 ~ M7 —— **M1 / M2 / M3 / M5 / M6 已闭环；M4 / M7 已登记**
+### 4.12 第十三轮：M1 ~ M7 —— **M1 / M2 / M3 / M5 / M6 已闭环；M4 / M7 已登记**
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -725,7 +905,7 @@ AGENTS.md §4（共享层禁止事项）
 | **M6** | `enum` / `namespace` / 参数属性过不了第 ⑥ 步 | P3 | ✅ **闭环** ✓ |
 | **M7** | 「文件被删 → ③ / ④ / ⑥ 一起退回 skip 而门禁照样全绿」 | P3 | ⏳ **已登记在附录 B T04** |
 
-### 4.12 第十二轮：L1 ~ L6 —— **✅ 6/6 闭环**
+### 4.13 第十二轮：L1 ~ L6 —— **✅ 6/6 闭环**
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -736,7 +916,7 @@ AGENTS.md §4（共享层禁止事项）
 | **L5** | `README.md` 的「最新轮次」指针过期 | P3 | ✅ **闭环** ✓ |
 | **L6** | `scripts/` 下的 TS 无人做类型检查 | P3 | ✅ **闭环** ✓ |
 
-### 4.13 第十一轮：K1 ~ K4 —— **✅ 4/4 闭环**
+### 4.14 第十一轮：K1 ~ K4 —— **✅ 4/4 闭环**
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -745,7 +925,7 @@ AGENTS.md §4（共享层禁止事项）
 | **K3** | 锁文件步失败时丢输出 | P3 | ✅ **闭环** ✓ |
 | **K4** | T01 没有任何提交 → 两道门禁半开 | P3 | ✅ **闭环** ✓ |
 
-### 4.14 第十轮：J1 ~ J8 —— **8/8 闭环**
+### 4.15 第十轮：J1 ~ J8 —— **8/8 闭环**
 
 | # | 第十轮结论 | 级别 | 状态 |
 |---|---|---|---|
@@ -758,20 +938,20 @@ AGENTS.md §4（共享层禁止事项）
 | **J7** | uv sync 缺 `--locked` | P3 | ✅ **闭环** ✓ |
 | **J8** | `node scripts/generate-types.ts` 有 Node 版本隐含前提 | P3 | ✅ **闭环** ✓ |
 
-### 4.15 第九轮：H20 ~ H25 —— **6/6 闭环**
+### 4.16 第九轮：H20 ~ H25 —— **6/6 闭环**
 
 > 逐条验证见第九轮 §0.2。**H20** 与 **H8** 同形状（「指针修好了，被指端没修」）；
 > **H22** 是治理逻辑的缺口（**变更记录里的落点必须真的存在**）；
 > ⚠️ **同类证据已出现八次**（第九轮 H25 立的分工线至今仍有效，但**需要靠人记** —— **P1** 与 **Q1** 又是两次同族，
 > 本轮 **R1 / R2** 是第三次：*同一处「读者会照着做」的清单，漏的层级一次比一次深*）。
 
-### 4.16 第八轮 / 第七轮 / 第六轮 —— 全部闭环
+### 4.17 第八轮 / 第七轮 / 第六轮 —— 全部闭环
 
 > 第八轮 H14 ~ H19 **6/6** ✓（H19 的「v1 不支持中途退场」是一个真正的收缩 ✓）；
 > 第七轮 H1 ~ H13 **13/13** ✓；
 > 第六轮 G1 ~ G6 **6/6** ✓、F1 ~ F9 **9/9** ✓（G4「版本串别写死」已复发七次：H9 / H20 / J6 / M1 / O4 / **P1** / **本轮的 README 指针**）。
 
-### 4.17 更早的轮次（第一 ~ 五轮）
+### 4.18 更早的轮次（第一 ~ 五轮）
 
 发现与整改落点已分别归档在「实施方案.md」§13.1（第二轮 A/B/C）、§13.4（第三轮 L1~L8 / D 系列）、§13.5（第四轮 E 系列）、§13.6（第五轮 F 系列），以及 `AGENTS.md` §12 变更记录 ——
 **本轮未复核这些轮次的每一项**，只在本轮涉及的范围（§0.2 / §0.3 / §1）内做了交叉验证。
@@ -792,53 +972,66 @@ AGENTS.md §4（共享层禁止事项）
 
 ## 5. 建议的最小动作清单（**全部待批准 · 本轮未执行**）
 
-> **2 条 P3。都不阻塞 T05 开工**；W2 要在**写解析器之前**裁。
+> **4 条 P2 + 5 条 P3**。**没有一条阻塞 T06** —— 但 **X1 / X2 / X3 / X4** 是 **T05 转「通过」的前置条件**。
+> **全部不改数据契约**（`schema/material.schema.json` **不动**、生成物**不重生成**）→ **不触发 §11 的红线顺序**。
 
 | 序 | 动作 | 改哪里 | 对应 | 级别 | 时机 |
 |---|---|---|---|---|---|
-| 1 | **W2**：**先裁「共享层能不能依赖 ajv」** —— ① **A'（推荐）**：在 `AGENTS.md` §4 / `实施方案.md` §4.8 的白名单处补一句「**校验器不算 UI 框架 / 状态管理库**；共享层**允许**依赖 `ajv`（仅用于解析期校验，不读时钟、不发网络）」→ **写进红线**（§11 顺序：方案 → 红线 → 代码）；② **B'（保守）**：ajv 不进共享层，走 T05 条目里已写好的**退路**（工具端整包 ajv + 共享层只跑 12 + ⑬ ⑭ → 清单 **12 → 14 条**） | `AGENTS.md` §4 + `实施方案.md` §4.8（或计划附录 B **T05** 的方案选择） | **W2** | P3 | **写解析器之前**（不阻塞开工） |
-| 2 | **W1**：给 `toTuple()` 加一道守卫 —— 遇到「`prefixItems` 与**非 `false`** 的 `items` 同时存在」**抛错**（并说明 draft-07 的元组形式表达不了 2020-12 的「前 N 项 + 其余」）→ **宁可当场报错，也不要静默产出弱一等的类型** | `scripts/generate-types.ts` | **W1** | P3 | 顺手（一行） |
-| 3 | **README 的「最新轮次」指针**：`第二十三轮` → `第二十四轮`（本轮**未改**：审计轮只写 `AUDIT.md` —— **落地前记得改**） | `README.md` | 指针类 | P3 | 与第 1 ~ 2 条同批 |
-| 4 | ~~**V1 ~ V3**~~ —— ✅ **已于 2026-12-23 整改**（§0.12；本轮复核 §0.2 逐条通过） | — | — | — | — |
+| 1 | **X1**：两份清单各加一句「**② 的降级是唯一排在 ajv 之前的处理**（否则 ② 永不触发）；它**只补 `beats.downbeats`**，其余必填字段一律由 ajv 拒收」 | `实施方案.md` §3.2 + `后台工具实施计划.md` §4.4 | **X1** | P2 | **T05 转「通过」前** |
+| 2 | **X2**：降级边界二选一 —— **A（推荐）**：只降级「**字段缺失**」，`downbeats: []` 交给 ajv 拒收；**B**：保留现状，把「空数组也降级」写进两份清单 + schema 的 `downbeats` description | `packages/material/src/core/parser.ts:196-197`（或三份文档） | **X2** | P2 | 同上 |
+| 3 | **X3**：README 三处同批改 —— 「下一棒：T05」→「下一棒：T06…」；「最新：第二十三轮」→「第二十五轮」；「当前状态」段把 T04 / T05 改成**已落地** | `README.md` | **X3** | P2 | 同上 |
+| 4 | **X4**：`tool-web/package.json` 的 `test` 去掉 `--passWithNoTests`（**一行**）；**或**把 `stepVitest()` 的判据从「总数为 0」改成「**每包**都非空」，并把 `emptyPackages` 那行**加回来**（打印几个包为空） | `tool-web/package.json`（或 `scripts/check.mjs`） | **X4** | P2 | 同上 |
+| 5 | **X5**：⑤ 的口径二选一写死（严格升序 / 非递减），**同批**补一条「重复拍时间」的反例单测 | 方案 §3.2 ⑤ + 计划 §4.4 ⑤ + schema 的 `beats` description + 单测 | **X5** | P3 | 顺手 |
+| 6 | **X6**：把 schema 校验拆成**独立子路径导出**（`@material/core/validate`），player 不带 ajv；并在阶段 ⑨ 之前把「产品端 bundle 体积」写进门禁 | `packages/material/src/core/index.ts` + `package.json` 的 `exports` + `scripts/check.mjs` | **X6** | P3 | **T08 / T09 之前**定方案 |
+| 7 | **X7**：加一条「**消费者能解析 `@material/core`**」的守门（最小版：一个导入 `@material/core` 的冒烟测试） | `scripts/check.mjs` / 新增测试 | **X7** | P3 | 不阻塞 |
+| 8 | **X8**：门禁 ⑤ 的 `state` 改「常开」+ note 改写；**同批**把计划 §12.1 的分类计数改成 **常开 8 / 条件启用 2 / 待落地 3**（两处必须同批，否则自检那句「与计划 §12.1 一致」变成假话） | `scripts/check.mjs` + `后台工具实施计划.md` §12.1 | **X8** | P3 | 顺手 |
+| 9 | **X9**：T06 条目里**划掉 `setRoot`**（已随 T05 落地） | `后台工具实施计划.md` 附录 B T06 | **X9** | P3 | **派 T06 活之前** |
+| 10 | ~~**W2**~~ —— ✅ **已裁**（方案 A'，本提交落地）；**W1** 仍待整改（`toTuple()` 遇「`prefixItems` + 非 `false` 的 `items`」应**抛错**而不是静默丢弃） | `scripts/generate-types.ts` | **W1** | P3 | 顺手（一行） |
+| 11 | ~~**X1 ~ X9 全部整改后**~~ → **T05 由「有条件通过」转「通过」** | — | — | — | — |
 
 ---
 
 ## 6. 本轮**未**审计的范围（明确划界）
 
-> 按用户指示「审计完成后及时暂停，不要擅自推进项目进度，不要新增代码和项目文件」，本轮**只审 V1 ~ V3 的整改**，并明确以下内容**未审、未动**：
+> 本轮**只审 T05 的这次实施**（提交 `c01e718`），以下内容**未审、未推进**：
 
 | 项 | 状态 |
 |---|---|
-| **T05 ~ T30**（core / player / tool 实现、管线、工具端、导出、发布） | ❌ **未开工**，本轮**未审、未推进** |
-| **`packages/material/fixtures/` 的 fixture 本体**（T07） | ❌ **未开始**（只有规格 ✓） |
-| **生成物里每一条 description 的措辞** | ⚠️ 只核对了「与 schema 逐字一致」✓；**未逐条复核措辞质量** |
-| **TS 产物的其余每个字段的类型保真度** | ⚠️ 逐字段核对了 `required` / `enum` ✓ + `joint_names` 的编译期正反例 ✓；**未穷举**每个字段的**类型层**保真度 |
-| **Python 产物的其余每个字段** | ⚠️ 15 条探针 ✓；**未穷举**每个字段 |
-| **两个生成器的全部配置项** | ⚠️ 只审了**用到的**部分 ✓；**未逐项审**工具的全部行为 |
-| **`AGENTS.md` §4 / `实施方案.md` §4.8 的红线文本** | ⚠️ 只核对了「**依赖白名单**那一句**与 V3 方案 A 的关系**」✓；**未整体复核**这两节的其余条目 |
-| **第一 ~ 二十三轮的逐条复核** | ❌ **未复核**（仅交叉验证，见 §0.3） |
+| **T06 ~ T30**（朝向原语 / player / tool / 管线 / 素材库 / 导出 / 发布） | ❌ **未开工**，本轮**未审、未推进** |
+| **共享层依赖白名单的「口径」本身选得好不好** | ⚠️ **未审** —— 本轮只核对「口径**已写死**」且「两处**逐字一致**」✓；**不评价** A' 这个裁决本身 |
+| **§11 三步在**同一提交内的编辑先后** | ⚠️ **无法从 git 证明** —— git 只记录**最终快照**；本轮只能验证「三者**同批**落地」+「两处口径块**逐字一致**」✓ |
+| **产品端 bundle 体积 / 冷启动耗时** | ⚠️ **无法实测**（`web/package.json` 不存在）→ **X6 按「假设」记账** |
+| **纯 Node ESM 消费 `@material/core`** | ⚠️ **未实测**（无消费者）→ 只做了**静态**核对（`exports` 映射 / import 形态） |
+| **`packages/material/fixtures/` 的 fixture 本体** | ❌ **未开始**（T07；规格已完整 ✓） |
+| **共享层红线 §4 的其余条目** | ⚠️ 只核对**依赖白名单**那一句 ✓；**未整体复核**这两节的其余条目 |
+| **第一 ~ 二十四轮的逐条复核** | ❌ **未复核**（仅交叉验证，见 §0.2） |
 | **项目代码 / schema / 文档** | ❌ **未改动** —— 本轮只写了 `AUDIT.md`（§1.8 实测） |
 
 ---
 
-## 7. T05 开工前的检查清单（**给实施方** · 🚀 **可以开工**）
+## 7. T06 开工前的检查清单（**给实施方** · 🚀 **可以开工**）
 
 | # | 事项 | 关联 |
 |---|---|---|
-| 1 | 🚧 **W2 先裁**（共享层能不能依赖 ajv）：**裁错 → ajv 那一层整层返工**。不裁也能先做 stride / TrackView 等与校验无关的部分 | **W2**（本轮） |
-| 2 | 🚧 **T05 的首批单测必须含 §3.2 的 ① ~ ⑫ 的反例**（**按五类分型**：拒绝型 8 条各一个 `toThrow`；降级型 ② / 许可型 ④ / 警告型 ⑫ 断言「**不抛**」；公式型 ③ 无独立反例）—— 判据已在附录 B T05 条目里 ✓ | 第十九 / 二十轮 |
-| 3 | **往返等价**（`parse → serialize` 必须等价，浮点精度不引入漂移）→ CI 必测项 ✓（计划 §4.4） | 第十轮 / 计划 §4.4 |
-| 4 | **类型已经可用了** ✓：`joint_names` 是 19 元组字面量 → 写 fixture / 解析器**不需要 `as never[]` 强转** ✓；**关节顺序颠倒会在编译期报错** ✓（本轮实测）→ R5 的不变式在类型层有守门人 ✓ | **V1**（本轮闭环） |
-| 5 | **门禁 ③ / ④ / ⑥ 已转 fail** ✓ —— 生成脚本 / 产物被删或改名**不得再静默跳过**；改动 schema 后**必须重新生成并提交产物** ✓ | **M7**（第二十三轮落地） |
-| 6 | **`@material/core` 是共享层**：不得出现 fetch / localStorage / Math.random / performance.now / Date.now，不得读时钟 ✓（门禁 ⑬ 已扫 3 个文件 ✓）—— **若走方案 A，ajv 只在解析期用一次**，不读时钟、不发网络 ✓ 不违反 §4 的其余条目 | `AGENTS.md` §4 |
-| 7 | ~~**S1 ~ S5 / T1 ~ T3 / U1 ~ U3 / V1 ~ V3**~~ —— ✅ 全部闭环（§0.2 逐条复核） | 第十九 ~ 二十三轮 |
+| 1 | 🚀 **可以开工** —— X1 ~ X9 **无一条落在 T06 的依赖面上**；但**派活前先划掉 T06 条目里的 `setRoot`**（已随 T05 落地 → 否则重复实现） | **X9** |
+| 2 | 🚧 **T06 的 8 个边界必须写进单测**（**度域**算）：`+22.5° → 1 点` / `-22.5° → 2 点` / `+67.5° → 8 点` / `-67.5° → 3 点` / `+112.5° → 7 点` / `-112.5° → 4 点` / `+157.5° → 6 点` / `-157.5° → 5 点` | 计划 §4.4 |
+| 3 | ⚠️ **区间参数一律 `startFrame` / `endFrame`（帧）**，落包才换算成秒；**帧→秒只在一处换算** | 计划 §4.4 / 第十轮 H4 |
+| 4 | ⚠️ **`swapLeftRight` 必须「交换 l_/r_ 槽位值 + `facing += π`」**（不是「交换 + X 取反」）→ 交换后**不登记**覆盖记录 | 计划 §4.4 / AGENTS.md §9 |
+| 5 | ⚠️ **`setFacing` 是逐帧原语、不登记**；`flipFacing` / `recordFacingOverride` **由 core 登记**（职责在 core，不在 UI） | 计划 §4.4 / 方案 §4.2 |
+| 6 | 🚧 **T05 的两个验收点先补齐**（X1 / X2 清单同步、X4 `--passWithNoTests`）—— **与 T06 并行做**，不占 T06 的依赖 | **X1 / X2 / X4** |
+| 7 | 🚧 **README 的「下一棒」在 T06 开工当天就要改**（X3）—— 否则第二次出现「指针指错棒」 | **X3** |
+| 8 | ✅ **类型已经可用**：`joint_names` 是 **19 元组字面量** → 写 fixture / 解析器**不需要 `as never[]` 强转** ✓ | **V1**（第二十三轮闭环） |
+| 9 | ✅ **门禁 ③ / ④ / ⑥ 已转 fail** ✓；**门禁 ⑬ 已扫到本轮新增的 5 个源文件** ✓ | **M7** / **J5** |
+| 10 | ✅ **数据契约零变化**（schema 未动、生成物未重生成）→ **v1 字段集仍可调**（§3.4 规则 2）→ 若 T06 之后要改契约，**现在改仍免费** | **AGENTS.md** §3.4 / §12 |
+| 11 | ⏳ **W1** —— 顺手加一行守卫（`toTuple()` 遇「`prefixItems` + 非 `false` 的 `items`」**抛错**而不是静默丢弃） | **W1**（第二十四轮） |
 
 ---
+
 ## 附录 A：第二十轮的发现原文（T1 ~ T3 · 2026-12-22 · **原文保留** · **已于 2026-12-23 闭环**）
 
 > 📌 **本附录是第二十轮（52331c7 之后的审计轮）的原文，逐字保留**（审计轨迹不删）。
 > **状态**：T1 ~ T3 已于 2026-12-23 整改（1ed2266），**三条全部闭环**；本轮复核见 **§0.2**。
-> 本轮（第二十一轮）的复核结论见 **§2**；状态见 **§4.1**。
+> 本轮（第二十一轮）的复核结论见 **§2**；状态见 **§4.4**（第二十一轮；台账编号随本轮顺延）。
 
 ### T1 〔P3〕S4 的收紧在**第三份「必填字段清单」副本**上没落下 —— §11 规则 5 只完成 2/3
 
