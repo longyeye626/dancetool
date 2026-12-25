@@ -1,3 +1,53 @@
+# DanceTool 审计报告（第三十轮 · 2026-12-26 · AC1 ~ AC7 · **整改批次（Z1 / Z2 / AA1 ~ AA5 / AB1 ~ AB6）的复审**）
+
+> ✅ **本轮结论：✅ 通过，允许进入下一棒：T08**
+>
+> —— **整改批次 ✅ 通过**：第二十九轮 §7D.1 的 **9 条**（**Z1 / Z2 / AA1 / AB1 ~ AB6**）**逐条实测全部闭环**
+>   （**每一条都造了探针**，其中 **4 条另造了反向探针**证明「修复真的在起作用」）；
+>   实施方一并落地的 **AA2 / AA4 / AA5** 也**真闭环**；**AA3** 的**实质**闭环、留 **AC2** 一处注释矛盾（P3）。
+> —— **本轮新发现 7 条，全部 P3（AC1 ~ AC7），0 个 P0 / P1 / P2** → **不阻塞 T08**（落点见 **§5E**，均**不阻塞**下一棒）。
+> —— **实施方「9 条全部闭环」的声明：成立**（逐条差异核对见 **§0.32**；**0 条过度声称**、**0 条未闭环**、**2 条有 P3 残留**）。
+>
+> 📌 **本轮结论段全文见附录 E** · **判据核对表见 §0.31** · **实施方声明核对见 §0.32** · **新发现见 §2E（AC1 ~ AC7）**
+> · **跨文件状态见 §3E** · **落点台账见 §4.0E** · **最小动作清单见 §5E** · **未审范围见 §6E** · **T08 边界建议见 §7F**。
+>
+> ⚠️ **第二十五 ~ 第二十九轮的头部与全部发现原文一律保留**（§0.2 ~ §0.30 / §2 / §2A / §2B / §2C / §2D / §3 ~ §3D /
+> §4 ~ §4.0D / §5 ~ §5D / §6 ~ §6D / §7 ~ §7E / 附录 A / 附录 B / 附录 C / 附录 D），**只更新状态类表述**。
+> ⚠️ **本轮问题编号沿用未用字母段 `AC`**（第二十五轮 `X` / 第二十六轮 `Y` / 第二十七轮 `Z` /
+> 第二十八轮 `AA` / 第二十九轮 `AB`；**全仓扫描确认 `AC1 ~ AC7` 未被占用** —— `git grep -nE '\bAC[0-9]'` 全仓命中 **0** 处）。
+>
+> **审计对象**：提交 `0fe31d5`（2026-12-26，`fix: 整改批次（Z1 / Z2 / AA1~AA5 / AB1~AB6）—— 读包路径收窄 + 类型不再过度承诺 + 行尾钉死`）
+> —— **24 个文件 / +2053 −138**（父提交 = `e2fe407` 第二十九轮审计报告）：
+> 仓根 **`.gitattributes`**（**新**）、`packages/material/src/core/schema-limits.ts`（**新** 136 行）、
+> `packages/material/src/core/read.ts`（+488，**新增 `narrowV1`**）、`packages/material/src/core/runtime.ts`（+86，**新增 `ReadPackage`**）、
+> `packages/material/src/core/model.ts`（+56，**改成显式导出清单**）、`packages/material/src/core/facing.ts`（+65，**新增 `snapFacingToSectorCenter`**）、
+> `packages/material/test/read-narrowing.test.ts`（**新** 408 行）、`packages/material/test/schema-limits.test.ts`（**新** 155 行）、
+> `packages/material/test/fixtures.test.ts`（+209）、`packages/material/test/facing.test.ts`（+114）、
+> `packages/material/test/helpers/base-package.ts`（+4）、`packages/material/fixtures/make-fixtures.ts`（+104，**`deriveHipHeight` + `liftPose`**）、
+> 4 个 fixture 的 `fixture-meta.json`（`generator` `@1` → `@2`）、`scripts/check.mjs`（+65，**门禁 ⑭ 的 CommonJS 硬规则**）、
+> `scripts/gate-baseline.json`、`实施方案.md`（+57）、`后台工具实施计划.md`（+97）、`README.md`、`packages/material/fixtures/README.md`、`AUDIT.md`。
+> **审计基准**：第二十九轮 **§7D.1（9 条）+ §7D.2（12 条验收判据）** + `AGENTS.md` **§3.1 / §3.3 / §3.4 / §3.5 / §4 / §7.2 / §9 / §11**
+> + `实施方案.md` **§3.2 / §4.2** + `后台工具实施计划.md` **§4.4 / §12.1** + `packages/material/fixtures/README.md` **§5.4 / §6 / §11**
+> + `schema/material.schema.json`（唯一真相源）+ `scripts/check.mjs`。
+> **审计日期**：2026-12-26
+> **状态**：*本轮只写入本文件* 与**因审计动作而过期的指针**（`后台工具实施计划.md` 头部一句 + `README.md` 的「下一棒」一行）；
+> **未修改任何实现代码 / schema / 规格正文 / fixture 二进制 / `.gitattributes`**；探针与临时改动**已全部还原**（`git status` 干净），见 §3E。
+>
+> 🔎 **本轮的一句话**：**这批改的是最危险的东西，而它站得住** —— 我**自己 clone 了两次**（一次带 `.gitattributes`、一次把它删掉做反向探针）：
+> 带 `.gitattributes` 的全新 clone **门禁 19 步 = 16 通过 / 3 跳过 / 0 失败**、**TS 单测 8 文件 / 183 例 + 1 文件 / 7 例全绿**；
+> **删掉 `.gitattributes` 后跑一次生成器 → 工作树立刻又脏成 8 个假 M**（AB1 的原始症状原样复现）→ **这条修复真的在起作用，不是「恰好绿」**；
+> **Z1 的 30 个非法值我逐条灌进读包路径 → 30/30 被拒（错误类型 + 字段路径）**，**两层口径对照 52 例只有 1 处分叉**（且是**已登记**的那一处）；
+> **`Material.pkg` 的类型确实不再是 `V1`**（`const x: V1 = m.pkg` → **TS2375 编译失败**）；
+> **`schema-limits.ts` 的「镜像」我逐项篡改 schema 反测 → 9 种篡改里 7 种当场变红、2 种不红**（→ **AC1**）；
+> **AA1 我把吸附改成恒等 → 2 条用例当场变红**；**AB2 我把 `dsin` 的折叠分支写反 → 2 条变红且其中一条直接点名病根**；
+> **AB5 我从 `.bin` 逐帧复算 → 每帧最低脚恒 = 0、髋高恒 = 0.95（推导值）**，且 **5 个 `.bin` blob 与 `d9152b4` 逐字节相同**。
+> **本轮的问题只有 7 条 P3**，其中最值得记的是 **AC1**（镜像的**两处**判据没被契约测试守住 → 镜像在**那两处**退化成「手抄的第二份真相源」）与 **AC6**
+> （`.gitattributes` 只覆盖 fixture → **跑一次门禁后工作树仍然不干净**，与刚写死的「状态判据」自相矛盾）。
+
+---
+
+⚠️ **以下为第二十九轮的头部 · 原文保留**
+
 # DanceTool 审计报告（第二十九轮 · 2026-12-26 · AB1 ~ AB6 · **T07 实施（4 个 fixture + 确定性生成器）的复审**）
 
 > ✅ **本轮结论：✅ 通过，允许进入下一棒：整改批次（清 Z1 / Z2 / AA1 + AB1 ~ AB6）—— 整改批次通过后进入 T08**
@@ -853,6 +903,84 @@ schema 形状校验（门禁 ⑤ 同款）: 通过
 | **数据契约零变化** | schema / 生成物 / `AGENTS.md` **0 行 diff**；`schema_version` 未递增 | ✅ **真达标** |
 | **镜像守门 ① 未实现**（属 T10），只交付数据 + 数据级手性守门 | 如实登记；`fixtures/README.md` §5.2 与 `实施方案.md` §9.2.1 都写了时序澄清 | ✅ **如实登记**（不是过度声称） |
 | 「`core/material.types.ts` 的 `release_date` 类型是 `Date`（生成器把 `format: date` 映射成 `Date`），运行期值实为字符串」= 待登记缺陷 | 生成物里 `Date` 是 **`string` 的别名** → 类型与运行期**一致** → **踩不到坑** | ⚠️ **过度声称** → **AB4**（登记为「非缺陷」即可） |
+
+### 0.31 第三十轮**判据核对表**（第二十九轮 §7D.1 的 9 条 + §7D.2 的 12 条验收判据 · **逐条实测**，不采信实施方的「✅ 全部闭环」标记）
+
+> **方法**：**每一条都自己造探针**；**4 条另造「反向探针」**（把修复拆掉 → 确认判据会红 → 证明这条修复**真的在起作用**，不是「恰好绿」）。
+> **探针全部落在 `workspace/`（已 gitignore）**：两个 clone（`audit30-clone` / `audit30-nogitattr`）+ 5 个临时测试文件，**收尾前已删除**。
+
+#### 0.31.1 §7D.1 的 **9 条**（逐条 · 含反向探针）
+
+| # | 编号 | 实测方法 | 观察 | 判定 |
+|---|---|---|---|---|
+| 1 | **Z1**（P2） | 自写**独立探针**（不复用实施方的用例表）：把 §0.20 的 **B 组 31 项** + **我自加的 14 项**逐个灌进 `readMaterial`（每个用例独立深拷贝） | **B1 ~ B11、B13 ~ B31（30 项）全部抛 `PackageShapeError` 且报出精确字段路径**（例：B8 → `/choreo/tracks[0]/skeleton/joint_names[0]`）；**B12 放行**（= 登记的「不保证」）；**自加的 14 项也全部被拒**（含 `formation_events[].type` 非法、root 轨带骨架、`joint_parents.hips` 指向 `head`、`members[].member_id` 孤立 → 后者由硬校验 ⑨ 拦） | **✅ 闭环** |
+| 2 | **Z1**（类型层） | 编译期探针：`const x: V1 = m.pkg`（无 `@ts-expect-error`） | **TS2375** `Type 'ReadPackage' is not assignable to type 'V1'`；传给 `takesV1(m.pkg)` → **TS2379**；而**加上** `@ts-expect-error` 后 `tsc --noEmit` **退出码 0** → 指令**被消费**（= 断言**非恒真**） | **✅ 闭环** |
+| 3 | **Z1**（两层口径） | **52 例**对照表：同一份变异包分别喂 `parseMaterial`（ajv 导入路径）与 `readMaterial`（读包路径） | **只有 1 处分叉**：**嵌套未知字段**（`song.zzz`）→ ajv 拒 / read 放行 —— **正是已登记的「不保证」**；**没有任何一例「read 更严」**（= 实施方对 B12 的处置逻辑**站得住**：读包路径没有比导入路径严 → 没有两层分叉） | **✅ 闭环** |
+| 4 | **Z2**（P2） | **反向探针**：往**运行期可达**的模块（`read.ts` / `stride.ts` / `errors.ts`）注入 **7 种形态**，逐次跑 `node scripts/check.mjs` | `require('ajv')` → **红**（点名文件）；`require('node:path')` → **红**；`createRequire(import.meta.url)('ajv')` → **红**；`createRequire` 存进变量再调 → **红**；**动态 `import('ajv')`** → **红**（走 ajv 包检查，消息不同）；`const s='ajv'; await import(s)` → **绿**（→ **AC4**）；`const r = require; r('ajv')` → **绿**（但 ESM 里 `require` **未定义** → 运行期**直接崩**，自防御） | **✅ 闭环**（§7D.2 第 3 条判据全绿）+ **AC4 残留（P3）** |
+| 5 | **AA1**（P2） | **反向探针**：把 `snapFacingToSectorCenter` 改成恒等（不吸附） | `facing.test.ts` **2 条当场变红**（8/8 边界那条 + 离边界足够远那条）；8 个边界角在 float32 下**全部命中**；「不吸附则 4/8 翻面」的对照用例也**在场** | **✅ 闭环** |
+| 6 | **AB1**（P1） | **自己 clone 两次**：① 带 `.gitattributes` 的全新 clone → `node scripts/check.mjs` → **19 步 = 16 通过 / 3 跳过 / 0 失败**（退出码 0），TS 单测 **8 文件 / 183 例 + 1 文件 / 7 例**全绿；② **删掉 `.gitattributes` 后再 clone** → 跑一次生成器 → 工作树**又脏成 8 个假 M** | `git ls-files --eol`：fixture 的 JSON = **`i/lf w/lf attr/text eol=lf`**、`.bin` = **`i/-text w/-text attr/-text`**（**attr 列不是 `unspecified`**）；手工把某个 fixture 的 JSON 改成 **CRLF** → 单测**仍绿**（183 例）；跑生成器后 `git status --porcelain` **空** + `git diff --exit-code` **0**（两条幂等判据都过） | **✅ 闭环** |
+| 7 | **AB2**（P3） | **反向探针**：把 `dsin` 的折叠分支写反（`a = PI - a` → `a = PI + a`） | `fixtures.test.ts` **2 条变红**，其中一条**直接点名病根**（「折叠不变式：dsin(π − a) ≡ dsin(a)」），另一条是字节一致；特征点表 + 归约/折叠不变式**在场** | **✅ 闭环** |
+| 8 | **AB3**（P3） | 自写探针调 `coveredFrameRanges` | 读侧原语**在 core** 且**从 `core/model` 导出**；`[44, 45)` → **帧 44 在内、帧 45 不在外**（半开） | **✅ 闭环** |
+| 9 | **AB4**（P3） | 读台账 | T07 记录里该条**已划掉**并写明「`Date` 是 `string` 的别名 → 类型与运行期一致 → 无风险」 | **✅ 闭环** |
+| 10 | **AB5**（P3） | **自己从 `.bin` 逐帧复算**（不读生成器的报告） | 3 条 full 轨**每帧最低脚恒 = 0.000000**、**髋高恒 = 0.95**（= `-min(局部脚 y)`，推导值）；**5 个 `.bin` blob 与 `d9152b4` 逐字节相同**（`git rev-parse` 比对）；4 个 `fixture-meta.json` 的 `generator` = **`make-fixtures.ts@2`** | **✅ 闭环** |
+| 11 | **AB6**（P3） | 读计划 T10 条目 | 条目里出现**「颜色（解剖学左右）+ 几何（非对称特征）双证据」**原文，且写明「**不得只依赖几何**」 | **✅ 闭环** |
+
+#### 0.31.2 实施方**一并落地**的四条（AA2 / AA3 / AA4 / AA5）
+
+| # | 编号 | 实测方法 | 观察 | 判定 |
+|---|---|---|---|---|
+| 12 | **AA2** | 读文档 | `实施方案.md` §3.2 与计划 §4.4 **都**登记了「读包后 `annotations` 恒存在 → 导出**原样带出**（含空的 `facing_overrides`）」 | **✅ 闭环** |
+| 13 | **AA3** | **枚举** `core/model` 的实际导出面（`Object.keys(model)` = **31 个**）+ 与 `实施方案.md` §4.2 的清单**逐名比对** | §4.2 的清单**与实际一致**（含 `normalizeFacing`）；但 **`core/model.ts` 自己的注释**把 `normalizeFacing` 列为「内部管线零件，不导出」而导出清单里**有它**（→ **AC2**） | **🚧 有条件**（实质闭环，注释矛盾 P3） |
+| 14 | **AA4** | 探针断言 `core/model` 的导出名里**没有** `FullTrack` / `RootTrack` / `TrackContext` / `checkFacingFrameRange` / `appendFacingOverride` / `narrowV1` / `runHardChecks` / `buildTracks` / `finalizeMaterial` | **全部拿不到**（外部**无法自造轨道**、**无法把登记口指到包外**） | **✅ 闭环** |
+| 15 | **AA5** | 读用例 | `flipFacing(5,5)` / `recordFacingOverride(5,5)` **均抛 `TrackAccessError`**，且包内**没有**多出那条「什么都不覆盖」的记录 | **✅ 闭环** |
+
+#### 0.31.3 §7D.2 的 **12 条验收判据** + 契约 / 门禁 / 依赖
+
+| # | 判据 | 实测 | 判定 |
+|---|---|---|---|
+| 16 | **契约零变化** | `git diff e2fe407..0fe31d5 -- schema/material.schema.json AGENTS.md` = **0 行**；两个生成物**未手改**（diff 为空）；`schema_version` **未递增**（schema 的 `required` 与描述原样） | **✅** |
+| 17 | **Z1** 30 个非法值 | **30/30 被拒**（见 §0.31.1 第 1 行）+ 类型不再是 `V1` | **✅** |
+| 18 | **Z2** | 门禁 ⑭ 对 `require()` 风格**实测能红**（并**点名文件**） | **✅** |
+| 19 | **AA1** | float32 路径用例**在场**，8 个边界**全部命中**，附「不吸附则 4/8 翻面」对照 | **✅** |
+| 20 | **AB1** | 全新检出 → 单测**全绿**；跑生成器 → `git status --porcelain` **空** **且** `git diff --exit-code` **0**；Windows 检出态（`core.autocrlf=true`）结论一致 | **✅**（+ **AC6** 残留） |
+| 21 | **AB2** | 把 `dsin` 折叠分支写反 → 单测**红**且**点名病根** | **✅** |
+| 22 | **AB3** | 读侧区间实现存在且**半开**；core 导出面清单**同步** | **✅** |
+| 23 | **AB4** | 台账该条**已划掉** | **✅** |
+| 24 | **AB5** | 髋高**由脚推导**；4 个 fixture **已重生成**；`generator` **已递增**（`@2`）；接地断言**仍绿**；**`.bin` 逐字节未变** | **✅** |
+| 25 | **AB6** | T10 条目里出现「颜色 + 几何」双证据判据原文 | **✅** |
+| 26 | **门禁与基线** | 全新 clone：`node scripts/check.mjs` = **16 通过 / 3 跳过 / 0 失败**（退出码 **0**），每条 skip **都打印了原因**；`scripts/gate-baseline.json` = **8 文件 / 183 例 + 1 文件 / 7 例** = **实测一致** | **✅** |
+| 27 | **回归** | 已入库 fixture 的不变式⑧ / 接地 / 手性 / 覆盖区间断言**仍全绿**（我从 `.bin` 独立复算：接地每帧恒 0、`l_*` 在 +X 侧、唯一不变式⑧ 违例区间 = 已登记的覆盖区间） | **✅** |
+| 28 | **门禁登记表** | 门禁 ⑲ **实读** `后台工具实施计划.md` §12.1 → **15 道**（常开 10 / 条件启用 2 / 待落地 3），与 `GATE_REGISTRY` **一致**；**未增未删** | **✅** |
+| 29 | **门禁 ⑬** | 共享层红线 grep **扫描 14 个文件**（core 13 + player 1）→ **新增的 `schema-limits.ts` / `read.ts` 都在内** → **通过**；两者**均无** `Math.random` / `fetch` / `localStorage` / `performance.now` | **✅** |
+| 30 | **依赖口径（AGENTS.md §4）** | `core/model` 的**运行期可达集 = 8 个模块**（`model` / `material.types` / `stride` / `errors` / `track` / `facing` / `read` / `schema-limits`）→ **不含 ajv / schema JSON**；`schema-limits.ts` **只 import 类型**；依赖集合仍是 **`{three, ajv}`**（`ajv-formats` 随 ajv 一并引入，仅在 `core/validate` 一侧） | **✅** |
+
+### 0.32 实施方「**9 条全部闭环**」声明 vs 本轮实测（**真闭环 / 过度声称**）
+
+> 实施方原话（提交信息）：「**第二十九轮审计 §7D 的 12 条发现全部落地**」+ 任务书转述的「**9 条未闭环发现全部清掉**」。
+> 口径差异说明：§7D.1 的清单是 **9 行**（Z1 / Z2 / AA1 / AB1 ~ AB6），而实施方**一并落地**了 §7D.1 之外的 **AA2 / AA3 / AA4 / AA5**（共 **13 条**）→ 本表**逐条覆盖 13 条**。
+
+| 实施方声明 | 实测结论 | 差异 |
+|---|---|---|
+| **Z1**：30 条拒收 + 类型不再是 `V1` + B12 登记为不保证 | **✅ 真闭环** | 无。**30/30** 实测被拒；`tsc` **TS2375**；B12 的 ajv 对照**证实两层一致**（ajv 也放行） |
+| **Z2**：门禁 ⑭ 认识 `require()` / `createRequire()` + 硬规则 | **✅ 真闭环**（主判据） | **AC4（P3）残留**：`await import(<非字面量>)` 仍能绕过 → **不是** §7D.2 第 3 条的判据，但**记为新发现** |
+| **AA1**：写入侧原语 + 口径写死 + float32 用例 | **✅ 真闭环** | 无。**反向探针**（改成恒等）→ **2 条当场变红** |
+| **AA2**：落包口径登记 | **✅ 真闭环** | 无 |
+| **AA3**：导出面改显式清单 + §4.2 同步 | **✅ 真闭环（实质）** | **AC2（P3）**：`core/model.ts` **自己的注释**与导出清单**自相矛盾**（`normalizeFacing`） |
+| **AA4**：`TrackContext` / 轨道构造器不导出 | **✅ 真闭环** | 无。**外部确实拿不到** |
+| **AA5**：`start >= end` 即拒 | **✅ 真闭环** | 无 |
+| **AB1**：`.gitattributes` + 行尾无关指纹 + 幂等两条判据 | **✅ 真闭环** | **AC6（P3）残留**：`.gitattributes` **只覆盖 fixture** → 跑一次门禁后**生成物**仍产生**假 M** → 与刚写死的「状态判据」矛盾 |
+| **AB2**：特征点表 + 归约/折叠不变式 | **✅ 真闭环** | 无。**反向探针** → **2 条变红**且点名病根 |
+| **AB3**：读侧原语 `coveredFrameRanges` | **✅ 真闭环** | 无。**帧 44 在内 / 帧 45 不在外** |
+| **AB4**：台账划掉 | **✅ 真闭环** | 无 |
+| **AB5**：髋高改推导 + 重生成 + `generator@2` | **✅ 真闭环** | 无。**`.bin` 逐字节未变**、逐帧复算通过 |
+| **AB6**：T10 条目写死「颜色 + 几何」 | **✅ 真闭环** | 无 |
+| **门禁 19 步 = 16 / 3 / 0** | **✅ 属实**（全新 clone 实测） | 无 |
+| **TS 单测 9 文件 / 190 例** | **✅ 属实**（8/183 + 1/7 = 9 文件 / 190 例） | 无 |
+| **数据契约零变化** | **✅ 属实**（schema / AGENTS.md diff = **0 行**，生成物未手改，`schema_version` 未递增） | 无 |
+
+> 📌 **核对结论**：实施方「**9 条全部闭环**」的声明 **成立** —— **0 条过度声称、0 条未闭环**；
+> **2 条有 P3 级残留**（**AC4** / **AC6**），**另有 4 条 P3 新发现**（**AC1 / AC2 / AC3 / AC5 / AC7**）——
+> **全部是「口径登记 / 注释一致 / 断言密度」类**，**不产生错误数据、不报错**，**不阻塞 T08**。
 
 ## 1. 第二十五轮独立复核 —— 确认没问题的部分（可复现 · **原文保留**）
 
@@ -1722,6 +1850,158 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 · `后台工具实施计划.md` 的 **T10 条目**：把镜像守门 ① 的判据写死为「**颜色（解剖学左右）+ 几何（非对称特征）双证据**」，并写明「**不得只依赖几何**」；
 · 或：给 `v1-minimal` 增加一个**非对称姿态**变体（例如一臂抬起）→ **会重生成 fixture**（同 AB5 的基线重做注意事项）+ `generator` 版本号递增；**本轮不建议**（§7.1 的「静态站立」是规格明文）。
 
+## 2E. 第三十轮新发现（逐条 · **AC1 ~ AC7** · 2026-12-26）
+
+> ⚠️ **本节只写本轮新发现**；第二十五 ~ 第二十九轮（X / Y / Z / AA / AB）的**发现原文一律保留**，只更新**状态类**表述。
+> 📌 **本轮 0 个 P0 / 0 个 P1 / 0 个 P2**（连续第十五轮无 P0、第十四轮无 P1、第十三轮无 P2）→ **不阻塞 T08**。
+
+| 级别 | 数量 | 编号 |
+|---|---|---|
+| **P0** | **0** | ——（连续第十五轮无 P0） |
+| **P1** | **0** | ——（连续第十四轮无 P1） |
+| **P2** | **0** | ——（连续第十三轮无 P2） |
+| **P3** | **7** | **AC1**（`schema-limits.ts` 这个「schema 的镜像」有**两处判据没被契约测试守住** → 镜像在**那两处**退化成「手抄的第二份真相源」）、**AC2**（`core/model.ts` 的**注释**与**自己的导出清单**自相矛盾）、**AC3**（读包路径的 **URI 判据比 ajv 松**（空格 / 非 ASCII 主机名）→ **口径差未登记**）、**AC4**（门禁 ⑭ 的 CommonJS 硬规则**漏掉「动态 import 的说明符不是字面量」**这一形态）、**AC5**（「**不保证**」的三块在 `read-narrowing.test.ts` 里**断言是空的** → 那个承诺**没有任何断言在守**）、**AC6**（`.gitattributes` **只覆盖 fixture** → **跑一次门禁后工作树仍然不干净**，与刚写死的「状态判据」自相矛盾）、**AC7**（「读包路径保证的子集」表**漏登记**实现里**更严**的一条：`beats.beats[]` 必须**非空**） |
+
+### AC1 〔P3〕`schema-limits.ts` 这个「schema 的镜像」有**两处判据没被契约测试守住** → 镜像在**那两处**退化成「**手抄的第二份真相源**」
+
+**触发条件**：改 `schema/material.schema.json` 的 **`$defs.formation_event.properties.type.enum`**（加一个事件类型）或 **`$defs.derived.properties`**（加 / 删一个派生资产）→ **契约测试不红** → 读包路径按**旧判据**判 → 与导入路径（ajv 按**新** schema 判）**各说各话，且都不报错**。
+
+**观察（实测 · 我逐项篡改 schema 反测）**：在**全新 clone** 里把 schema 改了 **9 种**，逐次跑 `packages/material/test/schema-limits.test.ts`：
+
+| 篡改 | 契约测试 | 篡改 | 契约测试 |
+|---|---|---|---|
+| `song.version_type.enum` 加一项 | **🔴 红** | `joint_names.prefixItems` 交换前两项 | **🔴 红** |
+| `v1.properties.id.pattern` 改写 | **🔴 红** | `joint_roles.additionalProperties.enum` 加一项 | **🔴 红** |
+| `choreo.fps.maximum` 改 999 | **🔴 红** | `track.root_format.const` 改写 | **🔴 红** |
+| `v1.properties` 加一个顶层键 | **🔴 红** | **`formation_event.properties.type.enum` 加一项** | **🟢 绿（漏）** |
+| | | **`derived.properties` 加一个键** | **🟢 绿（漏）** |
+
+→ **7/9 被守住，2/9 漏**。根因（静态可查）：
+· `packages/material/src/core/schema-limits.ts:69` 导出了 `FORMATION_EVENT_TYPES = ['formation_change']` —— **全仓 grep 只有这一处出现**（**导出了但没人用**）；
+· 真正被读包路径用的是 **`packages/material/src/core/read.ts:681` 的内联字面量** `requireEnum(event['type'], `${path}/type`, ['formation_change'])`；
+· `packages/material/src/core/read.ts:711` 同样用**内联字面量** `['landscape_video','portrait_video','formation_image','cover']` 列举 `derived` 的键；
+· `packages/material/test/schema-limits.test.ts` 的 import 列表里**没有** `FORMATION_EVENT_TYPES`，也**没有** `derived` 的键集合 → **契约测试压根不查这两处**。
+
+**影响**：**当前数据没错**（两处与 schema 现值一致）→ **不产生错误数据、不报错**；但这正是本项目反复处罚的形状（「**几层各说各话、都不报错**」）：
+· schema 给 `formation_event.type` 加一个类型 → **读包路径会误拒**一个 **schema 合法**的包（**响亮的错**，但与导入路径分叉）；
+· schema 从 `derived` 删掉一个键 → **读包路径仍按旧键校验**（**静默**）；
+· schema 给 `derived` 加一个键 → **读包路径不校验它**（落到「嵌套未知字段不保证」那一格，**已登记**，但**分叉**仍在）。
+
+**证据**：本轮篡改矩阵（9 种 → 7 红 2 绿）；`git grep -n 'FORMATION_EVENT_TYPES'` **全仓 1 处命中**（定义处）；`read.ts:681` / `read.ts:711` 的内联字面量；`schema-limits.test.ts` 的 import 列表。
+
+**整改落点**：
+· `packages/material/src/core/read.ts:681` → 改用 `FORMATION_EVENT_TYPES`（删掉内联字面量）；
+· `packages/material/src/core/read.ts:711` → `derived` 的键集合提到 `core/schema-limits.ts`（新增 `DERIVED_ASSET_KEYS`，并在注释里指回 schema 的 `$defs.derived.properties`）；
+· `packages/material/test/schema-limits.test.ts` → **把这两条加进契约断言**（枚举逐项比对 + 键集合逐项比对）→ **schema 一改，当场变红**。
+
+### AC2 〔P3〕`core/model.ts` 的**注释**与**它自己的导出清单**自相矛盾（`normalizeFacing` 被同时写成「不导出」和「已导出」）
+
+**触发条件**：读 `packages/material/src/core/model.ts` 的文件头注释（想知道「哪些是内部件」）→ 注释说 `normalizeFacing` **不导出** → 下一个人据此以为 `core/model` 没导它，或据此**再加一个同名导出** → **两处各说各话**。
+
+**观察（实测）**：`core/model.ts:19-20` 的注释：
+
+    · 朝向原语：只导**公共 API**（`normalizeFacing` / `checkFacingFrameRange` / `appendFacingOverride`
+      是**内部管线零件**，不导出）；
+
+而**同一个文件**的导出清单（`core/model.ts:44-58`）里**有** `normalizeFacing`（第 54 行）。我的探针枚举了实际导出面（**31 个名字**）：
+**`normalizeFacing` 在其中**，而 `checkFacingFrameRange` / `appendFacingOverride` **不在**（这两个与注释一致）。
+
+**影响**：**无功能影响**（`normalizeFacing` 本身是合理的公共 API，`实施方案.md` §4.2 的清单**也列了它** → **§4.2 与实际一致**，只有 `model.ts` 的**注释**过期）；但它是 **AA3 同族**（「清单与实际导出面各说各话」）的**残留** —— 本批刚把导出面改成**显式清单**，清单旁边的说明文字**当场就与清单不一致** → 下一个人照注释改代码，会把一个**公共 API 当内部件删掉**（或反过来）。
+
+**证据**：`core/model.ts:19-20`（注释）vs `core/model.ts:44-58`（导出清单）；本轮探针的 31 个导出名清单（§0.31.2 第 13 行）。
+
+**整改落点**：`packages/material/src/core/model.ts:19-20` —— 把 `normalizeFacing` 从「内部管线零件，不导出」那一句里**移出**（它**是**公共 API，§4.2 已登记），只留 `checkFacingFrameRange` / `appendFacingOverride` 两个；**或者**从导出清单里删掉它 —— 二选一，但**注释与清单必须一致**。
+
+### AC3 〔P3〕读包路径的 **URI 判据比 ajv 松**（WHATWG `new URL` 接受空格并百分号编码、接受非 ASCII 主机名）→ **口径差未登记**
+
+**触发条件**：`source.url`（或 `song.official_url`）里带**空格**或**非 ASCII 主机名**（IDN）→ **ajv 拒 / 读包路径放行** → 两层**分叉**（读包路径更松）→ 而 `实施方案.md` §3.2 的「读包路径保证的子集」表把这一行写成「可解析的**绝对 URI**」，**读起来像是与 schema 同口径**。
+
+**观察（实测 · 5 个 URI 变体，两层对照）**：
+
+| `source.url` 取值 | ajv 导入路径 | 读包路径 |
+|---|---|---|
+| `"https://example.com/a b"`（**含空格**） | **拒**（SchemaValidationError） | **放行**（WHATWG `new URL` → `https://example.com/a%20b`） |
+| `"https://例え.テスト/"`（**非 ASCII 主机名**） | **拒**（ajv-formats 的 `uri` 正则只认 ASCII） | **放行**（`new URL` 接受） |
+| `"not a uri"` | 拒 | 拒（PackageShapeError） |
+| `"//evil.example/x"` | 拒 | 拒 |
+| `"foo:bar"` | 放行 | 放行 |
+
+**影响**：**不产生错误数据**（读包路径**更松**，不是更严 → 不会误拒合法包）；但：
+· **「schema 是唯一真相源」的口径在 URI 这一格上**对不上**（两层判定不同）；
+· `source.url` 是**权属记录**（`AGENTS.md` §5.4「今天不记两年后补不上」）→ 一个**带空格**的 URL 会**静默**进入产品端；
+· 该口径差**没有登记**在「读包路径保证的子集」表里 → 下一个实现者可能**照表收紧**（→ 变成比 ajv 更严 → **分叉**）或**照表放行**（→ 继续不一致）。
+
+**证据**：本轮 5 个 URI 变体的两层对照（§0.31.2 之后的 URI 边界实测）；`packages/material/src/core/read.ts` 的 `requireUri`（用 `new URL(text)` 纯解析，不发网络）；`实施方案.md` §3.2 的「读包路径保证的子集」表「`source.url` / `song.official_url`」那一行。
+
+**整改落点（二选一）**：
+· **登记**：在 `实施方案.md` §3.2 的表里把那一行改成「**可解析的绝对 URI（WHATWG `new URL` 口径 —— 比 schema 的 `format: uri` 略松：接受空格与非 ASCII 主机名）**」；
+· **收紧**：`read.ts` 的 `requireUri` 改成与 ajv-formats 同口径（拒绝空白字符 + 只接受 ASCII 主机名）→ 但**要确认不会比 ajv 更严**（否则又是分叉）。
+
+### AC4 〔P3〕门禁 ⑭ 的 CommonJS 硬规则**漏掉「动态 import 的说明符不是字面量」**这一形态
+
+**触发条件**：在 `core/model` 的**运行期可达**模块里写 `const spec = 'ajv'; const mod = await import(spec);` → **门禁 ⑭ 绿**（实测）→ 「`core/model` 的可达集不含 ajv」这条保证**仍可被绕过** → ajv 进移动端 bundle（**X6 的收益当场归零**），而**门禁照样绿**。
+
+**观察（实测 · 7 种形态）**：`require('ajv')` / `require('node:path')` / `createRequire(...)(...)` / `createRequire` 存变量再调 / **动态 `import('ajv')`** → **全部红**；
+**`const s = 'ajv'; await import(s)` → 🟢 绿**；`const r = require; r('ajv')` → 🟢 绿（但 ESM 里 `require` **未定义** → 运行期**直接崩**，自防御，不算洞）。
+
+**影响**：**与 Z2 同族**，但**触发面窄得多**（要写成「非字面量说明符的动态 import」）→ **不阻塞**；不过实施方自己的论证（「本仓是纯 ESM，这两种写法**没有合法用途**」）**同样适用于动态 import** → 补一条禁令成本极低。
+
+**证据**：本轮 7 形态矩阵（§0.31.1 第 4 行）；`scripts/check.mjs` 的 `collectModuleDependencies` 只用 `/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g` 匹配**字面量**说明符；`findCommonJsLoaders` 只查 `require` / `createRequire`。
+
+**整改落点**：`scripts/check.mjs` 的 `findCommonJsLoaders`（或 ① 的 ajv 检查）**加一条**：可达模块里禁止「**动态 import 且说明符不是字符串字面量**」（正则 `/\bimport\s*\(\s*(?!['"])/`）。
+
+### AC5 〔P3〕「**不保证**」的三块在 `read-narrowing.test.ts` 里**断言是空的** → 那个承诺**没有任何断言在守**
+
+**触发条件**：将来有人给读包路径**加上** `annotations.sections` 的校验（或者反过来：把它**删掉**、让读包路径开始**拒收**脏的 `sections`）→ **测试全绿** → 「不保证」这条**承诺**（它同时是**类型承诺**：`ReadAnnotations.sections` 是 `unknown`）**无人看守**。
+
+**观察**：`packages/material/test/read-narrowing.test.ts` 的「不保证」用例只断言了
+
+    expect(material.annotations?.sections).toBeUndefined();
+    expect(material.annotations?.point_part).toBeUndefined();
+    expect(material.annotations?.cues).toBeUndefined();
+
+—— 这是「**基包里本来就没有这三块**」，**不是**「这三块**乱填也不校验**」；**没有任何一条断言**注入脏值再验证**仍被放行**。
+
+**影响**：**当前行为是对的**（我实测：读包路径对 `sections` / `point_part` / `cues` **确实不校验**）→ **不产生错误数据**；但这三条**正是「不保证」登记的**全部内容**，而它们**没有测试在守** → 一条「**登记了 ≠ 会被做 ≠ 会被验**」的缝（本项目的核心教训）。
+
+**证据**：`packages/material/test/read-narrowing.test.ts` 的「读包路径**不保证**教学标注」用例（本轮实读）；我的探针实测读包路径**放行**任意 `sections` 值。
+
+**整改落点**：`packages/material/test/read-narrowing.test.ts` → 加**三条许可型断言**：往 `annotations.sections` / `point_part` / `cues` 各注入一个**类型完全错误**的值（如 `sections: 12345`）→ 断言 `readMaterial` **仍不抛错**、且 `material.annotations?.sections` **原样透传**（= 「不校验」的承诺被守住）。
+
+### AC6 〔P3〕`.gitattributes` **只覆盖 fixture** → **跑一次门禁后工作树仍然不干净**，与刚写死的「状态判据」自相矛盾
+
+**触发条件**：Windows + `core.autocrlf=true`（本机实测）→ 全新 clone → 跑 `node scripts/check.mjs`（门禁的「生成类型 / 模型」步会**重新生成** `packages/material/src/core/material.types.ts`）→ 生成器写 **LF**，而检出态是 **CRLF** → `git status --porcelain` 报 **` M packages/material/src/core/material.types.ts`**（**假 M**）。
+
+**观察（实测 · 全新 clone）**：
+1. 跑完门禁 → `git status --porcelain` = **` M packages/material/src/core/material.types.ts`**（**非空**）；
+2. `git diff --exit-code` = **0**、`git hash-object` **==** 索引 blob（**内容逐字节一致**）→ **确认是「假 M」**，与 AB1 修掉的那 8 个**同一种病**；
+3. `git update-index --refresh` → 该文件报 `needs update`；
+4. `git ls-files --eol` → **`i/lf w/lf attr/`** —— **没有属性覆盖它**（`.gitattributes` 只写了 `*.bin binary` 与 `packages/material/fixtures/**/*.json text eol=lf`）；
+5. 而 `packages/material/fixtures/README.md` **§5.4 刚写死**的「状态判据」是：「同一命令跑完后 `git status --porcelain` **为空**（工作树不脏）」——**那条判据按仓内口径**（跑门禁之后）**不成立**。
+
+**影响**：**不产生错误数据**（内容没变、`git diff` 为空、门禁照常绿）；但：
+· **「工作树必须干净」这条最容易被 CI 用的口径，在 Windows 上仍然给出假红** → 团队的本能反应（再生成一次并提交 / 把这一步跳过）**正是 AB1 点名的那个坑**，只是换了个文件；
+· **AB1 的落点只写到了 fixture**（「跑生成器 → 工作树仍干净」），而**门禁自己会生成另一个文件** → **修复面比病症面小**。
+
+**证据**：本轮全新 clone 的门禁前后 `git status --porcelain` 对比（§3E）；`git ls-files --eol packages/material/src/core/material.types.ts` = `i/lf w/lf attr/`；`packages/material/fixtures/README.md:216-217`（两条幂等判据原文）；根 `.gitattributes`（14 行，只覆盖 `*.bin` 与 fixture 的 JSON）。
+
+**整改落点**：
+· 根 `.gitattributes` **加一行**：`packages/material/src/core/material.types.ts text eol=lf`（**生成物与 fixture 同理**：检出态 = 生成器产出 → 假 M 消失）；
+· 或：把 `packages/material/fixtures/README.md` §5.4 的「状态判据」**限定到 fixture 路径**（`git status --porcelain -- packages/material/fixtures`）并**另写一条**门禁步（「跑生成器 → fixture 路径的工作树仍干净」，AB1 原本的落点，**目前仍挂在 T10**）。
+
+### AC7 〔P3〕「读包路径保证的子集」表**漏登记**实现里**更严**的一条：`beats.beats[]` 必须**非空**
+
+**触发条件**：照 `实施方案.md` §3.2 的「读包路径保证的子集」表**另写一个读包路径**（或照表**评审**一个实现）→ 表里 `beats.beats[]` 那一行只写「每项 `≥ 0`」→ **空网格**这条**漏掉** → 一个 `beats: []` 的包**被读进来** → 下游算节拍映射时**除零 / NaN**，且**不报错**。
+
+**观察（实测）**：实现里 `read.ts:531-535` **明确拒收**空拍网格（`/beats/beats` → 「拍网格不能为空」）；而 **§3.2 的表**该行只写「每项 `≥ 0`」→ **表比实现松**。
+（**两层一致性没问题**：schema 的 `beats.beats` 有 `minItems: 1` → ajv 也拒 → 我的对照表里 `X10 beats空` 一项 **ajv 拒 / read 拒** ✓。）
+
+**影响**：**当前实现没有洞**（比表严）；但本项目的规矩是「**文档说的比实现严 = 假话；实现比文档松 = 洞**」——这里是**文档比实现松** → **照表实现就会漏** → 与 `AGENTS.md` §3.5 的「`beats.beats[]` 与 `beats.downbeats[]` 各至少 1 项」（审计 S4）**也不同口径**。
+
+**证据**：`packages/material/src/core/read.ts:531-535`（实现的拒收）；`实施方案.md` §3.2「读包路径保证的子集」表的 `beats.beats[]` 那一行；`AGENTS.md` §3.5 的必填表；本轮 ajv/read 两层对照（`X10` 两层都拒）。
+
+**整改落点**：`实施方案.md` §3.2「读包路径保证的子集」表 → `beats.beats[]` / `downbeats[]` 那一行改成「**每项 `≥ 0`；且数组**非空**（`minItems: 1`，审计 S4）**」。
+
 ## 3. 跨文件状态（实测，2026-12-25 · 第二十五轮）
 
 | 文档 / 目录 | 状态 | 残留 |
@@ -1859,6 +2139,28 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 | **门禁（收尾复跑）** | **检出态**（CRLF）：`node scripts/check.mjs` → **15 通过 / 3 跳过 / 1 失败**（失败步 = 「TS 单测」，因 AB1）；**生成态**（LF）：**16 / 3 / 0**、退出码 **0** ✓ —— **两个状态都实测过** |
 | **未推进** | **T08 及以后全部未开始**（player / `renderAt` / 视觉基线 / 镜像守门 ① / 导出 / 产品端）—— 与实施方的记录一致 ✓ |
 
+## 3E. 跨文件状态（实测 · 2026-12-26 · **第三十轮**）
+
+| 项 | 实测 |
+|---|---|
+| **提交范围** | `git show --stat 0fe31d5` → **24 个文件 / +2053 −138**（父提交 = `e2fe407`）✓ |
+| **契约零变化** | `git diff e2fe407..0fe31d5 -- schema/material.schema.json AGENTS.md` → **0 行** ✓；两个生成物（`material.types.ts` / `material_models.py`）**未出现在改动清单里**（未手改）✓；`schema_version` 仍为 1 ✓ |
+| **红线未动** | `AGENTS.md` **不在**改动清单里 → **R1 ~ R21 一条未动** ✓（§11 的三步**不触发**） |
+| **依赖口径（AGENTS.md §4）** | `packages/material/package.json` 的 `dependencies` = `{ajv, ajv-formats, three}` ✓（`ajv-formats` 随 `ajv` 一并引入，**只在 `core/validate` 一侧**）；**`core/model` 的运行期可达集 = 8 个模块**（`model` / `material.types` / `stride` / `errors` / `track` / `facing` / `read` / `schema-limits`）→ **0 个 ajv / 0 个 schema JSON** ✓；`schema-limits.ts` **只 import 类型** ✓；`runtime.ts` 只被**类型导出**引用 → **不进入运行期图**（因此注入 `require()` 到它**不会**触发门禁 ⑭ 的硬规则 —— 这是**正确**的：它被 `verbatimModuleSyntax` 整条擦除） |
+| **门禁（全新 clone）** | `node scripts/check.mjs` → **19 步 = 16 通过 / 3 跳过 / 0 失败**，退出码 **0** ✓；3 个跳过项**都打印了原因**（① 视觉回归 / ② 跨宿主 parity / ③ 线上渲染器校验）✓ |
+| **门禁（CRLF 检出态）** | 同一 clone（`core.autocrlf=true` → 检出态 CRLF，但 fixture JSON 被 `.gitattributes` 钉成 LF）→ **同样 16 / 3 / 0** ✓ |
+| **门禁登记表** | 门禁 ⑲ **实读** `后台工具实施计划.md` §12.1 → **15 道**（常开 10 / 条件启用 2 / 待落地 3）= `GATE_REGISTRY` ✓ **未增未删** |
+| **门禁 ⑬** | 共享层红线 grep **扫 14 个文件**（core 13 + player 1）→ **新增的 `schema-limits.ts` / `read.ts` 都在内** → 通过 ✓（两者均无 `Math.random` / `fetch` / `localStorage` / `performance.now`） |
+| **门禁 ⑭（反向实测）** | 注入 `require('ajv')` / `require('node:path')` / `createRequire(...)(...)` / `createRequire` 存变量 / 动态 `import('ajv')` → **五种全红**（并**点名文件**）；`await import(<非字面量>)` → **绿**（→ **AC4**）；`const r = require` → 绿但 ESM 里 `require` **未定义** → 运行期**直接崩**（自防御） |
+| **单测** | `@material/material` **8 文件 / 183 例**、`tool-web` **1 文件 / 7 例** = **9 文件 / 190 例**，与 `scripts/gate-baseline.json` **逐项一致** ✓ |
+| **fixture 二进制** | **5 个 `.bin` 的 blob 与 `d9152b4` 逐字节相同**（`git rev-parse` 比对）✓；4 个 `fixture-meta.json` 的 `generator` = **`make-fixtures.ts@2`** ✓；**从 `.bin` 逐帧复算**：3 条 full 轨**每帧最低脚恒 = 0.000000**、**髋高恒 = 0.95** ✓ |
+| **行尾（AB1）** | `git ls-files --eol packages/material/fixtures` → fixture 的 JSON = **`i/lf w/lf attr/text eol=lf`**、`.bin` = **`i/-text w/-text attr/-text`**（**attr 列不是 `unspecified`** ✓）；手工把某个 fixture 的 JSON 改成 CRLF → 单测**仍绿**（183 例）✓；跑生成器 → `git status --porcelain` **空** + `git diff --exit-code` **0**（**两条幂等判据都过**）✓ |
+| **导出面** | `core/model` 的实际导出 = **31 个名字**（探针 `Object.keys`）；`FullTrack` / `RootTrack` / `TrackContext` / `checkFacingFrameRange` / `appendFacingOverride` / `narrowV1` / `runHardChecks` / `buildTracks` / `finalizeMaterial` **全部拿不到** ✓；`normalizeFacing` **在**（→ **AC2**） |
+| **探针与还原** | 探针共 **5 个临时测试文件 + 3 个 node 脚本**，全部落在 `workspace/audit30-clone` 与 `workspace/audit30-nogitattr`（**已 gitignore**）；**对源文件的所有临时改动都用 `git checkout --` 还原**；收尾 `git status --porcelain` **空**、`git diff --exit-code` **0** ✓ |
+| **未推进** | **T08 及以后全部未开始**（player / `renderAt` / 视觉基线 / 镜像守门 ① / 导出 / 产品端）—— 与实施方的记录一致 ✓ |
+
+> ⚠️ **本轮的一次自曝**：审计过程中我**误用**了「脚本的工作目录」，让一个**破坏 schema 的脚本**在**真实仓**上跑了一次 → `schema/material.schema.json` 被改写（+ `packages/material/fixtures/v1-minimal/package.json` 的行尾变化）→ **已用 `git checkout --` 逐字还原**（`git status --porcelain` 空、`git diff --exit-code` = 0、`git ls-files --eol` 与 HEAD 一致）→ **未入库、未影响任何结论**（该次篡改发生在**取证之后**，且 §0.31.1 的篡改矩阵是在 **clone** 里重跑出来的）。
+
 ## 4. 归档：历轮结论的闭环台账
 
 > 各轮的**状态类**表述随整改推进会过期，已就地覆盖（见文首说明）。
@@ -1911,35 +2213,47 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 
 | # | 发现 | 级别 | 落点 | 状态 |
 |---|---|---|---|---|
-| **Z1** | 读包路径的「运行期收窄」是 schema 的一份**更弱的第二契约**，而 `Material.pkg` 仍被类型成 `V1` → **32 个 schema-illegal 值里 30 个静默穿过**（类型系统承诺了运行期没有的东西） | **P2** | `packages/material/src/core/read.ts`（`narrowV1` + `return root as unknown as V1;`）+ `core/runtime.ts`（`pkg: V1`）+ **`实施方案.md` §3.2 / 计划 §4.4 增「读包路径保证的子集」登记** | 🆕 **待整改**（**不阻塞 T06**；**T08 开工前必须清**） |
-| **Z2** | 门禁 ⑭ 的静态 import 图**不认识 `require()` 风格** → 「`core/model` 无 ajv」可被一行代码绕过且门禁照样绿 | **P2** | `scripts/check.mjs` 的 `collectModuleDependencies()`（补 `require` / `createRequire`）**或**门禁 ⑭ ① 加「可达模块禁止 `require`」硬规则 + **反例用例** | 🆕 **待整改**（**不阻塞 T06**；**T08 开工前必须清**） |
-| **Z3** | 门禁 ⑭ ① **不跨包**追依赖 → 跨包传递依赖不在守门范围（边界未登记） | P3 | `scripts/check.mjs` 门禁 ⑭ ① 扩到「本包 + 直接依赖的 workspace 包」，**或**把边界**如实登记**进 `GATE_REGISTRY.note` 与 `实施方案.md` §4.2 | 🆕 **待整改** |
-| **Z4** | 门禁 ⑮ **只覆盖 `packages/material`**，且只核对「已登记的目标文件存在」→ **漏一个子路径 = 一个洞** | P3 | `scripts/check.mjs` 的 `stepExportsMap()`：扫**全部 workspace 包** + **反向**核对「入口文件都已在 `exports` 登记」 | 🆕 **待整改** |
-| **Z5** | 计划的「机器可读计数行」有**两份副本**（`:662` / `:2087`），门禁 ⑲ **只查一份** | P3 | `后台工具实施计划.md:662` 改成**引用**「计数行见 §12.1」；**或**门禁 ⑲ 核对**每一处**计数行 | 🆕 **待整改** |
+| **Z1** | 读包路径的「运行期收窄」是 schema 的一份**更弱的第二契约**，而 `Material.pkg` 仍被类型成 `V1` → **32 个 schema-illegal 值里 30 个静默穿过**（类型系统承诺了运行期没有的东西） | **P2** | `packages/material/src/core/read.ts`（`narrowV1` + `return root as unknown as V1;`）+ `core/runtime.ts`（`pkg: V1`）+ **`实施方案.md` §3.2 / 计划 §4.4 增「读包路径保证的子集」登记** | ✅ **闭环**（2026-12-26 整改批次：`narrowV1` **30/30 拒收** + `ReadPackage`（**不再是 `V1`**）+ §3.2 / §4.4 的「读包路径保证的子集」**已登记**；**第三十轮独立实测复核通过** —— 见 §0.31 / §0.32） |
+| **Z2** | 门禁 ⑭ 的静态 import 图**不认识 `require()` 风格** → 「`core/model` 无 ajv」可被一行代码绕过且门禁照样绿 | **P2** | `scripts/check.mjs` 的 `collectModuleDependencies()`（补 `require` / `createRequire`）**或**门禁 ⑭ ① 加「可达模块禁止 `require`」硬规则 + **反例用例** | ✅ **闭环**（2026-12-26 整改批次：`collectModuleDependencies` 认识 `require()` / `createRequire()` + 门禁 ⑭ ① 的「**可达模块禁止 CommonJS 加载**」**硬规则**；**第三十轮反向探针实测能红并点名文件** —— 见 §0.31 / §0.32；残留 **AC4**） |
+| **Z3** | 门禁 ⑭ ① **不跨包**追依赖 → 跨包传递依赖不在守门范围（边界未登记） | P3 | `scripts/check.mjs` 门禁 ⑭ ① 扩到「本包 + 直接依赖的 workspace 包」，**或**把边界**如实登记**进 `GATE_REGISTRY.note` 与 `实施方案.md` §4.2 | ⏳ **仍未闭环**（**不在本批范围** —— §7D.1 只点了 Z1 / Z2 / AA1 / AB1 ~ AB6；P3，**不阻塞 T08**） |
+| **Z4** | 门禁 ⑮ **只覆盖 `packages/material`**，且只核对「已登记的目标文件存在」→ **漏一个子路径 = 一个洞** | P3 | `scripts/check.mjs` 的 `stepExportsMap()`：扫**全部 workspace 包** + **反向**核对「入口文件都已在 `exports` 登记」 | ⏳ **仍未闭环**（**不在本批范围**；P3，**不阻塞 T08**） |
+| **Z5** | 计划的「机器可读计数行」有**两份副本**（`:662` / `:2087`），门禁 ⑲ **只查一份** | P3 | `后台工具实施计划.md:662` 改成**引用**「计数行见 §12.1」；**或**门禁 ⑲ 核对**每一处**计数行 | ⏳ **仍未闭环**（**不在本批范围**；P3，**不阻塞 T08**） |
 | **Z6** | `gate-baseline.json` 是**仓内可改的台账**（删测试 + 改基线 = 门禁全绿）—— **事实登记，非缺陷** | P3 | `scripts/gate-baseline.json` 的 `$comment` + 本文件 **如实登记**；可加「脚本必须真的跑 vitest」作为第二道交叉（F2 已证其成立） | 🆕 **登记** |
-| **Z7** | 测试基包 `makeBasePackage()` 的 `joint_names` 是**共享常量引用** → 就地改它会**污染同文件后续用例** | P3 | `packages/material/test/helpers/base-package.ts` → `joint_names: [...JOINT_NAMES]` | 🆕 **待整改** |
-| **Z8** | Y8 的「pnpm 多传一个 `--` → 缓存参数失效」**复现不出来**；**承重的是冷缓存本身**（热缓存假绿已复现） | P3 | `scripts/check.mjs` 的 `stepVitest()` 注释 + 计划 §12.1 的 Y8 说明：改成「冷缓存承重」并**写上可复现步骤** | 🆕 **待整改**（措辞） |
-| **Z9** | `core/model` 对外导出**内部流水线零件**（可绕过收窄）+ §4.2 的导出面清单**与实际导出面不一致**；`core/schema.ts` 是**不可达死代码** | P3 | `core/model.ts` 的 `export * from './read.js'`（收窄导出面）**或** §4.2 补齐清单并写明「内部件」；`core/schema.ts` 删除或注明「无人引用」 | 🆕 **待整改** |
+| **Z7** | 测试基包 `makeBasePackage()` 的 `joint_names` 是**共享常量引用** → 就地改它会**污染同文件后续用例** | P3 | `packages/material/test/helpers/base-package.ts` → `joint_names: [...JOINT_NAMES]` | ✅ **闭环**（2026-12-26 整改批次：`joint_names` / `joint_roles` / `joint_parents` **各建一份**；**第三十轮独立探针**实测「就地改 A → B 不受影响」—— 见 §0.31） |
+| **Z8** | Y8 的「pnpm 多传一个 `--` → 缓存参数失效」**复现不出来**；**承重的是冷缓存本身**（热缓存假绿已复现） | P3 | `scripts/check.mjs` 的 `stepVitest()` 注释 + 计划 §12.1 的 Y8 说明：改成「冷缓存承重」并**写上可复现步骤** | ⏳ **仍未闭环**（**不在本批范围**；措辞类，P3，**不阻塞 T08**） |
+| **Z9** | `core/model` 对外导出**内部流水线零件**（可绕过收窄）+ §4.2 的导出面清单**与实际导出面不一致**；`core/schema.ts` 是**不可达死代码** | P3 | `core/model.ts` 的 `export * from './read.js'`（收窄导出面）**或** §4.2 补齐清单并写明「内部件」；`core/schema.ts` 删除或注明「无人引用」 | 🚧 **主体闭环**（2026-12-26 整改批次：**导出面改成显式清单**（内部件不导出）+ §4.2 清单同步 = 本条前半段已闭环；残留：**`core/schema.ts` 仍是不可达死代码** + `core/model.ts` 的**注释**与导出清单矛盾 → **AC2**；P3，**不阻塞 T08**） |
 ### 4.0C 第二十八轮：AA1 ~ AA5 —— **本轮新增**（T06 的实施复审 · 2026-12-26）
 
 | # | 结论 | 级别 | 状态 |
 |---|---|---|---|
-| **AA1** | 「8 个边界全部命中」**只在双精度输入上成立** → **float32 落盘**让 **4/8** 个边界落进相邻扇区（**不报错**） | **P2** | 🆕 **待整改**（**不阻塞 T07**；**T08 开工前必须清**） |
-| **AA2** | 运行时 `annotations` **恒存在**（空数组）→ 导出物**凭空多一个 `annotations` 块**（「数据契约零变化」在**形状**层不成立） | P3 | 🆕 **待整改** |
-| **AA3** | 本批把 **4 个内部辅助**导出成公共 API，**未登记**进 §4.2 的导出面清单（**Z9 同族，且扩大了那个面**） | P3 | 🆕 **待整改** |
-| **AA4** | `TrackContext` 让**帧率**与**登记口**变成**公开可指定**的构造参数 → 登记可落进**脱离包**的数组（**不报错**） | P3 | 🆕 **待整改** |
-| **AA5** | `checkFacingFrameRange` 允许**零长度区间** → 登记一条**什么都不覆盖**的记录 | P3 | 🆕 **待整改** |
+| **AA1** | 「8 个边界全部命中」**只在双精度输入上成立** → **float32 落盘**让 **4/8** 个边界落进相邻扇区（**不报错**） | **P2** | ✅ **闭环**（2026-12-26 整改批次：新增写入侧原语 `snapFacingToSectorCenter` + `实施方案.md` §4.2 写死**写入侧口径** + **float32 路径用例**（8/8 命中 + 「不吸附则 4/8 翻面」对照）；**第三十轮反向探针**（把吸附改成恒等）→ **2 条当场变红** —— 见 §0.31 / §0.32） |
+| **AA2** | 运行时 `annotations` **恒存在**（空数组）→ 导出物**凭空多一个 `annotations` 块**（「数据契约零变化」在**形状**层不成立） | P3 | ✅ **闭环**（2026-12-26 整改批次：`实施方案.md` §3.2 / 计划 §4.4 **已登记**「读包后 `annotations` 恒存在 → 导出**原样带出**（含空的 `facing_overrides`）」；第三十轮复核通过） |
+| **AA3** | 本批把 **4 个内部辅助**导出成公共 API，**未登记**进 §4.2 的导出面清单（**Z9 同族，且扩大了那个面**） | P3 | 🚧 **实质闭环**（2026-12-26 整改批次：`core/model.ts` 改成**显式导出清单**（内部件不导出）+ `实施方案.md` §4.2 的清单**逐名同步**（第三十轮实测 31 个导出名一致）；残留：**`core/model.ts` 自己的注释**与导出清单矛盾 → **AC2**；P3，**不阻塞 T08**） |
+| **AA4** | `TrackContext` 让**帧率**与**登记口**变成**公开可指定**的构造参数 → 登记可落进**脱离包**的数组（**不报错**） | P3 | ✅ **闭环**（2026-12-26 整改批次：`TrackContext` / `FullTrack` / `RootTrack` **不导出**（只导接口）；**第三十轮探针实测外部确实拿不到**） |
+| **AA5** | `checkFacingFrameRange` 允许**零长度区间** → 登记一条**什么都不覆盖**的记录 | P3 | ✅ **闭环**（2026-12-26 整改批次：`checkFacingFrameRange` 改成 `start >= end` 即拒；`flipFacing(5,5)` / `recordFacingOverride(5,5)` **均抛错**，包内**不多出**那条记录） |
 
 ### 4.0D 第二十九轮：AB1 ~ AB6 —— **本轮新增**（T07 实施复审 · 2026-12-26）
 
 | 编号 | 级别 | 一句话 | 落点 | 状态 |
 |---|---|---|---|---|
-| **AB1** | **P1** | fixture 的**行尾没钉死** → Windows 上**全新检出**时**项目自己的单测红 1 条**；跑一次生成器后工作树**变脏**（8 个 M） | 仓根 **新增 `.gitattributes`** + `fixtures/README.md` §5.4 / §11（幂等判据写死为两条）+ T10 的门禁步（内容 + 状态双判据） | ⏳ **未闭环**（整改批次） |
-| **AB2** | P3 | `dsin`/`dcos` 的**归约与折叠分支从未被断言覆盖**；注释的「截断误差 < 1e-15」与实测（**2.46e-15**，舍入主导）不符 | `test/fixtures.test.ts`（特征点表 + 归约不变式）+ `make-fixtures.ts:243` 注释 | ⏳ 未闭环 |
-| **AB3** | P3 | 覆盖区间的**读侧**语义（秒 → 帧、半开）只在**测试的私有 helper** 里，core **没有**读侧原语 | `src/core/facing.ts`（新增 `coveredFrameRanges`）+ `test/fixtures.test.ts:170` 改调用 + `实施方案.md` §4.2 导出面 + `fixtures/README.md:349` | ⏳ 未闭环 |
-| **AB4** | P3 | 「`release_date` 是 `Date`」**不构成缺陷**（`Date` = `string` 的别名）—— **过度声称** | `后台工具实施计划.md` T07 记录（登记为非缺陷）**或** `scripts/generate-types.ts`（别名改 `IsoDate`） | ⏳ 待确认（**非缺陷**） |
-| **AB5** | P3 | 生成器把 `hip_height` **写死** 0.95 —— 与 `AGENTS.md` §3.1 的「推导值」口径相反 | `make-fixtures.ts:196-197`（改为由脚推导）+ **重生成 4 个 fixture** + `fixture-meta.json` 的 `generator` 版本递增 | ⏳ 未闭环（**会动基线** → 建议并入整改批次） |
-| **AB6** | P3 | 假人偶**几何完全对称** → 镜像守门 ① 只能靠**颜色**抓镜像 | 计划 **T10 条目**（判据写死为「颜色 + 几何」双证据）**或** 增加非对称姿态变体（会重生成基线） | ⏳ 转 **T10** |
+| **AB1** | **P1** | fixture 的**行尾没钉死** → Windows 上**全新检出**时**项目自己的单测红 1 条**；跑一次生成器后工作树**变脏**（8 个 M） | 仓根 **新增 `.gitattributes`** + `fixtures/README.md` §5.4 / §11（幂等判据写死为两条）+ T10 的门禁步（内容 + 状态双判据） | ✅ **闭环**（2026-12-26 整改批次：仓根 **新增 `.gitattributes`** + 比对**行尾无关** + CRLF 检出态反例 + §5.4 的**两条幂等判据**；**第三十轮全新 clone 实测 19 步全绿** + **反向探针**（删掉 `.gitattributes` → 8 个假 M 原样复现）—— 见 §0.31 / §0.32；残留 **AC6**） |
+| **AB2** | P3 | `dsin`/`dcos` 的**归约与折叠分支从未被断言覆盖**；注释的「截断误差 < 1e-15」与实测（**2.46e-15**，舍入主导）不符 | `test/fixtures.test.ts`（特征点表 + 归约不变式）+ `make-fixtures.ts:243` 注释 | ✅ **闭环**（2026-12-26 整改批次：**特征点表** + 归约/折叠不变式 + 注释口径更正（截断 < 1e-18；实测 ≈ 2.5e-15，**舍入主导**）；**第三十轮反向探针**（折叠分支写反）→ **2 条变红**且**点名病根**） |
+| **AB3** | P3 | 覆盖区间的**读侧**语义（秒 → 帧、半开）只在**测试的私有 helper** 里，core **没有**读侧原语 | `src/core/facing.ts`（新增 `coveredFrameRanges`）+ `test/fixtures.test.ts:170` 改调用 + `实施方案.md` §4.2 导出面 + `fixtures/README.md:349` | ✅ **闭环**（2026-12-26 整改批次：`core/facing.ts` 新增**读侧**原语 `coveredFrameRanges` 并从 `core/model` 导出 + 测试改调用 + 文档同步；**第三十轮探针实测帧 44 在内 / 帧 45 不在外**） |
+| **AB4** | P3 | 「`release_date` 是 `Date`」**不构成缺陷**（`Date` = `string` 的别名）—— **过度声称** | `后台工具实施计划.md` T07 记录（登记为非缺陷）**或** `scripts/generate-types.ts`（别名改 `IsoDate`） | ✅ **闭环**（2026-12-26 整改批次：T07 记录里**已划掉**并写明「`Date` 是 `string` 的别名 → 类型与运行期一致 → 无风险」；第三十轮复核通过） |
+| **AB5** | P3 | 生成器把 `hip_height` **写死** 0.95 —— 与 `AGENTS.md` §3.1 的「推导值」口径相反 | `make-fixtures.ts:196-197`（改为由脚推导）+ **重生成 4 个 fixture** + `fixture-meta.json` 的 `generator` 版本递增 | ✅ **闭环**（2026-12-26 整改批次：`REFERENCE_POSE.hips` 改**局部坐标** + 新原语 `deriveHipHeight` + `liftPose` 接地 + **重生成 4 个 fixture** + `generator` → **`@2`**；**第三十轮从 `.bin` 逐帧复算**：每帧最低脚恒 = 0、髋高恒 = 0.95，且 **5 个 `.bin` blob 与 `d9152b4` 逐字节相同**） |
+| **AB6** | P3 | 假人偶**几何完全对称** → 镜像守门 ① 只能靠**颜色**抓镜像 | 计划 **T10 条目**（判据写死为「颜色 + 几何」双证据）**或** 增加非对称姿态变体（会重生成基线） | ✅ **闭环**（2026-12-26 整改批次：计划 **T10 条目**里已写死「**颜色（解剖学左右）+ 几何（非对称特征）双证据**」且注明「**不得只依赖几何**」；第三十轮复核通过） |
+
+### 4.0E 第三十轮：AC1 ~ AC7 —— **本轮新增**（整改批次的复审 · 2026-12-26）
+
+| # | 发现 | 级别 | 落点 | 状态 |
+|---|---|---|---|---|
+| **AC1** | `schema-limits.ts` 这个「schema 的镜像」有**两处判据没被契约测试守住**（`formation_event.type` 的枚举 + `derived` 的键集合 —— 前者**在 `read.ts` 里是内联字面量**、`FORMATION_EVENT_TYPES` **导出了但没人用**）→ schema 一改，**契约测试不红** → 镜像在**那两处**退化成「**手抄的第二份真相源**」 | P3 | `packages/material/src/core/read.ts:681` / `:711`（内联字面量 → 改用 `core/schema-limits.ts`）+ `packages/material/test/schema-limits.test.ts`（**把这两条加进契约断言**） | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC2** | `core/model.ts` 的**注释**（第 19-20 行）与**它自己的导出清单**（第 54 行）自相矛盾：`normalizeFacing` 被同时写成「内部管线零件，不导出」和「已导出」 | P3 | `packages/material/src/core/model.ts:19-20`（注释二选一：移出 `normalizeFacing` 或从导出清单删掉） | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC3** | 读包路径的 **URI 判据比 ajv 松**（WHATWG `new URL` 接受**空格**（百分号编码）与**非 ASCII 主机名**；ajv-formats 的 `format: uri` 两者都拒）→ **两层分叉**且**口径差未登记** | P3 | `实施方案.md` §3.2「读包路径保证的子集」表那一行**登记口径差**（或 `read.ts` 的 `requireUri` 收紧到与 ajv 同口径 —— 但**不得比 ajv 更严**） | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC4** | 门禁 ⑭ 的 CommonJS 硬规则**漏掉「动态 import 的说明符不是字面量」**这一形态（`const s='ajv'; await import(s)` → 门禁**绿**） | P3 | `scripts/check.mjs` 的 `findCommonJsLoaders`（或 ①）**加一条**：可达模块里禁止「**动态 import 且说明符不是字符串字面量**」 | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC5** | 「**不保证**」的三块（`annotations.sections` / `point_part` / `cues`）在 `read-narrowing.test.ts` 里**断言是空的**（只断言「基包里本来就没有」）→ 「不校验 → 放行」这个承诺**没有任何断言在守** | P3 | `packages/material/test/read-narrowing.test.ts` → 加**三条许可型断言**（注入**类型完全错误**的值 → 断言**仍放行**且**原样透传**） | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC6** | `.gitattributes` **只覆盖 fixture** → **跑一次门禁后工作树仍然不干净**（生成物 `packages/material/src/core/material.types.ts` 产生**假 M**，内容逐字节一致）→ 与 `fixtures/README.md` §5.4 **刚写死的「状态判据」自相矛盾** | P3 | 根 `.gitattributes` **加一行** `packages/material/src/core/material.types.ts text eol=lf`（**或**把 §5.4 的状态判据**限定到 fixture 路径** + 另立 T10 的门禁步） | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC7** | 「读包路径保证的子集」表**漏登记**实现里**更严**的一条：`beats.beats[]` 必须**非空**（实现抛 `/beats/beats`；表里只写「每项 ≥ 0」）→ **文档比实现松** → 照表实现就会漏 | P3 | `实施方案.md` §3.2 的表 → `beats.beats[]` / `downbeats[]` 那一行改成「**每项 ≥ 0；且数组非空（`minItems: 1`，审计 S4）**」 | 🆕 **待整改**（**不阻塞 T08**） |
 
 ### 4.1 第二十四轮：W1 ~ W2 —— **本轮新增**（V1 ~ V3 的整改复审）
 
@@ -2238,6 +2552,22 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 | **AB5** | 生成器**从脚推导** `hip_height` | `make-fixtures.ts:196-197` + **重生成 4 个 fixture** + `fixture-meta.json` 的 `generator` → `@2` | ① 改参考姿态的脚 y → 髋高**自动跟随**；② 重生成后**接地断言仍绿**、**字节变更已提交**、`generator` 版本号已递增 |
 | **AB6** | 把镜像守门 ① 的判据**写死成「颜色 + 几何」双证据** | 计划 **T10 条目** | T10 的条目里出现该判据原文；**不得**只依赖几何 |
 
+## 5E. 建议的最小动作清单（**第三十轮 · 全部不阻塞 T08 · 待批准 · 本轮未执行**）
+
+> ⚠️ **本轮未执行任何整改**（审计方**不改实现代码**）；下列 7 条**全部是 P3**，**没有一条阻塞 T08**。
+> **建议**：**AC1 / AC5 / AC6** 与 T08 **同批**做（它们各自只改 1 ~ 2 个文件，且都涉及「刚写死的口径」→ 趁热修）；
+> **AC2 / AC3 / AC4 / AC7** 可并入下一次「措辞与口径」批次。
+
+| # | 事项 | 落点 | 阻塞性 |
+|---|---|---|---|
+| 1 | **AC1**（镜像的**两处**判据没被契约测试守住） | `read.ts:681` / `:711` → `core/schema-limits.ts`；`schema-limits.test.ts` 补两条契约断言 | 不阻塞 T08 |
+| 2 | **AC2**（`core/model.ts` 注释与导出清单矛盾） | `core/model.ts:19-20` | 不阻塞 T08 |
+| 3 | **AC3**（URI 口径差未登记） | `实施方案.md` §3.2 的表（或 `read.ts` 的 `requireUri`） | 不阻塞 T08 |
+| 4 | **AC4**（动态 import 的非字面量说明符绕过门禁） | `scripts/check.mjs` 的 `findCommonJsLoaders` | 不阻塞 T08 |
+| 5 | **AC5**（「不保证」三块的断言是空的） | `read-narrowing.test.ts` 加三条许可型断言 | 不阻塞 T08 |
+| 6 | **AC6**（生成物的**假 M** → 与「状态判据」矛盾） | 根 `.gitattributes` 加一行（或限定 §5.4 的判据范围） | 不阻塞 T08 |
+| 7 | **AC7**（「保证的子集」表漏了「拍网格非空」） | `实施方案.md` §3.2 的表 | 不阻塞 T08 |
+
 ## 6. 本轮**未**审计的范围（明确划界 · **第二十五轮**）
 
 > 本轮**只审 T05 的这次实施**（提交 `c01e718`），以下内容**未审、未推进**：
@@ -2303,6 +2633,17 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 - **未审 fixture 的**视觉**表现**：渲染器尚不存在 → 「手性对不对」本轮只有**数据级**证据（`AGENTS.md` §9 的「与源视频左右叠加」守门仍待 T10 / T18）；
 - **未审** `tool-web` / `services/`（本提交未触及）；
 - **不做项目全局审计**（本轮只复审 T07 这一个已完成的实施）。
+
+## 6E. 本轮**未**审计的范围（明确划界 · **第三十轮**）
+
+- **未做跨引擎实测**：只跑 **Windows / Node 26.13**；「跨引擎逐位一致」依赖的是**规格层面**的推理（`+ - * /`、`Math.floor`、`Math.round` 的语义被精确定义），**未在另一台引擎上验证**；
+- **未做 Linux 检出态实测**：只实测了 **Windows + `core.autocrlf=true`** 的检出态；Linux（`autocrlf=false`）的检出态与生成器产出**都是 LF** → 工作树自然干净 → **本轮未跑**（**推断**，非实测）；
+- **未审 CI 接线**：仓库**没有** `.github/workflows`（实测无 `.yml` / `.yaml`）→ 门禁目前只由本地 `scripts/check.mjs` 承担，**CI 上的实际行为未验证**；
+- **未审 fixture 的视觉表现**：快照器尚不存在 → 只做**数据线**证据；`AGENTS.md` §9 的「与源视频左右叠加」守门测试**仍需 T10 / T18**；
+- **未审 `tool-web` / `services/`**（本提交未触及）；
+- **未审 `core/index.ts`（ajv 入口）的导出面**（本批未动它；§4.0A 的 Y7 已闭环）；
+- **不做项目全局审计**：本轮只复审**整改批次**这一个已完成的实施；
+- **未审「未来」的 player / 产品端实现**（T08 及以后**均未开始**）→ 本轮对 T08 的结论是**边界建议**，不是验收。
 
 ## 7. T06 开工前的检查清单（**给实施方** · 第二十六轮复核）
 
@@ -2455,6 +2796,45 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 - **未新增 / 未删除门禁道数**（`GATE_REGISTRY` 仍是 15 道；计划 §12.1 的机器可读计数行不变）—— 本批只在**既有门禁内加严**。
 
 ---
+
+## 7F. **T08 开工前的检查清单**（**给实施方** · 第三十轮）
+
+> ✅ **T08 可以开工**（整改批次已通过并经本轮复审；**Z1 / Z2 / AA1** 三条 P2 **全部闭环** —— 逐条实测见 §0.31）。
+> 本节给的是**任务边界建议**（**不是**验收结论 —— 验收在 T08 做完之后）。
+
+### 7F.1 T08 的**任务边界建议**
+
+**该做**（T08 的范围 = `@material/player`）：
+
+1. **Transport**（宿主注入时钟）：`transport.tick(dt)` / `advanceTo(t)`；**读包路径只用 `readMaterial`**（`@material/material/core/model`）；
+2. **ViewState**（用户设置 > deviceTier 默认）：`resolvePresentation`、`resolveFraming`；
+3. **场景 + 人偶剪影**（`AGENTS.md` §9 的默认口径：**左红右蓝**，颜色**始终标记解剖学左右**）；
+4. **不得引入**任何**读时钟**（`performance.now()` / `Date.now()`）或**随机数**（`Math.random()`）—— 时钟与随机**由宿主注入**；
+5. **不得**把渲染参数写进包（R8）—— 主题 / 形态 / 背景 / 地面投影一律由渲染器按「用户显式设置 > deviceTier 默认」决定。
+
+**不得做**（T08 的硬边界）：
+
+| # | 不得 | 原因 / 判据 |
+|---|---|---|
+| 1 | **player 只能 import `@material/material/core/model`** —— **不得** import `@material/material/core`（含解析器 → **含 ajv**）、`@material/material/core/validate`、或**任何** `ajv` / `ajv-formats` / schema JSON | 门禁 ⑭ ①（**常开**，实测能红）；**ajv ≈ +40 KB gzip 进移动端 bundle** → X6 的收益当场归零（`AGENTS.md` §7.3「移动端体验 > 桌面端功能」） |
+| 2 | **不得** import `@material/material/tool`（工具端专用：`JointHandle` / `MarkerHandle`） | `AGENTS.md` §4「只有工具端才用的分支一律放 `@material/tool`」 |
+| 3 | **不得**在 player 里**自己实现**「读包」的第二套解析 | 读包路径**唯一**实现是 `readMaterial`；判据取自 `core/schema-limits.ts`（schema 的**镜像**，由契约测试守住） |
+| 4 | **不得**把 `Material.pkg` 当成 `V1` 用（**不得** `as V1`） | `Material.pkg` 的类型是 **`ReadPackage`**（**不是 `V1`**）→ `annotations.sections` / `point_part` / `cues` 是 `unknown` → **下游必须自己收窄**（`tsc` 会红：TS2375） |
+| 5 | **不得**自己实现「哪些字段被验证过」的判断 | 「读包路径保证的子集」**已登记**在 `实施方案.md` §3.2 / 计划 §4.4 → **照它写**，不要另抄一份 |
+| 6 | **不得**在本棒实现 `renderAt`（**T09**）、**视觉基线 / 镜像守门 ①**（**T10**）、导出（**T27**） | 流程顺序（`AGENTS.md` §7.1）；T10 的判据已写死为「**颜色 + 几何**双证据」 |
+| 7 | **不得**读时钟 / 写死色值线宽字号 | `AGENTS.md` §4 + §9（色值与线宽必须来自 `resolvePresentation`；线宽是**绝对 px**） |
+| 8 | **不得**把「8 点离散覆盖」的朝向**直接落盘**（未吸附） | 必须先走 `snapFacingToSectorCenter`（**先吸附到扇区中心再落盘**）—— 否则 float32 量化后 **4/8** 的扇区边界会**翻面**（**不报错**） |
+
+### 7F.2 T08 的**验收判据**（可直接照抄进条目）
+
+1. **边界**：player 源码里**只**出现 `@material/material/core/model` 的 import（门禁 ⑭ ② **实测能红**）；
+2. **依赖**：`packages/material/package.json` 的 `dependencies` **仍是** `{ajv, ajv-formats, three}`（**不新增**）；`@material/player` 的**可达集不含 ajv**（门禁 ⑭ ① 绿）；
+3. **纯函数**：`renderAt` 的**骨架**在 T09 落地，但 T08 就要把 **Transport 不读时钟**这条钉住 —— 单测里**断言**「同一个 `t` 两次调用结果**逐位相同**」；
+4. **共享层红线**：门禁 ⑬ 绿（无 `Math.random` / `fetch` / `localStorage` / `performance.now` / 写死色值）；
+5. **基线**：新增测试**同批**更新 `scripts/gate-baseline.json`（少了 = 测试被删 → 红；多了 = 基线过期 → 红）；
+6. **门禁**：`node scripts/check.mjs` → **0 失败**，跳过项**每条打印原因**；
+7. **契约**：T08 **不得**改 `schema/material.schema.json`、**不得**递增 `schema_version`、**不得**手改生成物；
+8. **文档**：`实施方案.md` §4.2 的**导出面清单**与 `core/model.ts` 的**实际导出面**（**逐个名字**）一致（AA3 的口径）—— 若 T08 需要新增导出，**同批**登记。
 
 ## 附录 A：第二十轮的发现原文（T1 ~ T3 · 2026-12-22 · **原文保留** · **已于 2026-12-23 闭环**）
 
@@ -2780,3 +3160,63 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 > 📌 **fixture 不需要重做** —— 我逐字节复算过：**手性、接地、不变式⑧、覆盖区间帧范围、stride、字节序**全部成立，**没有一条需要推倒重来**。
 >
 > **审计完成即暂停，等待下一步指示。**
+---
+
+## 附录 E：第三十轮**结论段**（**施工指令** · 本报告结尾）
+
+> ## ✅ 通过，允许进入下一棒：**T08**
+>
+> **理由**（**全部为本轮独立实测**，不采信实施方的「✅ 全部闭环」标记）：
+>
+> · **整改批次 = 真闭环**：第二十九轮 §7D.1 的 **9 条**（**Z1 / Z2 / AA1 / AB1 ~ AB6**）**逐条实测通过**；
+>   实施方一并落地的 **AA2 / AA4 / AA5** 也**真闭环**，**AA3** 的**实质**闭环（留 **AC2** 一处注释矛盾）。
+>   其中 **4 条我造了「反向探针」**（把修复拆掉 → 确认判据会红）：
+>   **AB1**（删掉 `.gitattributes` → 8 个假 M 原样复现）、**AA1**（把吸附改成恒等 → 2 条变红）、
+>   **AB2**（把 `dsin` 折叠分支写反 → 2 条变红且点名病根）、**Z2**（注入 `require('ajv')` → 门禁红并点名文件）。
+> · **Z1 的 30 个非法值**：我用**自写探针**（不复用实施方的用例表）逐个灌进读包路径 → **30/30 被拒**（错误类型 + 精确字段路径）；
+>   **两层口径对照 52 例只有 1 处分叉**，且**正是已登记的「嵌套未知字段不保证」** → **读包路径没有比导入路径更严** → **B12 的处置逻辑站得住**。
+> · **类型不再过度承诺**：`const x: V1 = m.pkg` → **TS2375 编译失败**（`@ts-expect-error` 被消费 → 断言**非恒真**）。
+> · **门禁与基线**：**全新 clone**（`core.autocrlf=true` 的 Windows 检出态）→ `node scripts/check.mjs` **19 步 = 16 通过 / 3 跳过 / 0 失败**（退出码 0）；
+>   TS 单测 **9 文件 / 190 例**（8/183 + 1/7）= `gate-baseline.json` **实测一致**；门禁 ⑲ **实读**计划 §12.1 → **15 道**（**未增未删**）。
+> · **契约零变化**：`git diff e2fe407..0fe31d5 -- schema/material.schema.json AGENTS.md` = **0 行**；两个生成物**未手改**；`schema_version` **未递增**；**R1 ~ R21 未动**。
+> · **AB5**：从 `.bin` **逐帧复算** → 每帧最低脚**恒 = 0**、髋高**恒 = 0.95**（推导值）；**5 个 `.bin` blob 与 `d9152b4` 逐字节相同**。
+> · **本轮新发现 7 条，全部 P3（AC1 ~ AC7）**，**0 个 P0 / P1 / P2** → **没有一条阻塞 T08**（落点见 **§5E**）。
+>
+> ### 9 条发现的**闭环状态**（逐条）
+>
+> | # | 发现 | 级别 | 状态 |
+> |---|---|---|---|
+> | 1 | **Z1** | P2 | **✅ 闭环**（30/30 拒收 + 类型不再是 `V1` + 「保证的子集」已登记；B12 登记为「不保证」且与 ajv **实测一致**） |
+> | 2 | **Z2** | P2 | **✅ 闭环**（`require()` / `createRequire()` **实测能红**并点名文件；残留 **AC4** P3） |
+> | 3 | **AA1** | P2 | **✅ 闭环**（写入侧原语 + 口径写死 + float32 路径用例；**反向探针**通过） |
+> | 4 | **AB1** | **P1** | **✅ 闭环**（全新 clone 全绿 + **反向探针**（删 `.gitattributes` → 假 M 复现）；残留 **AC6** P3） |
+> | 5 | **AB2** | P3 | **✅ 闭环**（特征点表 + 归约/折叠不变式；**反向探针**通过） |
+> | 6 | **AB3** | P3 | **✅ 闭环**（读侧原语 `coveredFrameRanges` 在 core 且导出；帧 44 在 / 45 不在） |
+> | 7 | **AB4** | P3 | **✅ 闭环**（台账已划掉，注明「非缺陷」） |
+> | 8 | **AB5** | P3 | **✅ 闭环**（髋高改推导 + 重生成 + `generator@2`；`.bin` 逐字节未变） |
+> | 9 | **AB6** | P3 | **✅ 闭环**（T10 条目写死「颜色 + 几何」双证据） |
+>
+> > 📌 **诚实登记**：第二十七 ~ 二十九轮**累计 20 条**未闭环发现里，**Z3 / Z4 / Z5 / Z8**（4 条 P3）**本批不在范围内**（§7D.1 的 9 行只点了 Z1 / Z2 / AA1 / AB1 ~ AB6）→ **台账上仍是「待整改」**（本轮**如实保留**，未替实施方改判）。
+> > **Z9** 为**主体闭环**（导出面已改显式清单 + §4.2 同步）；残留 `core/schema.ts` 死代码 + **AC2**。
+> > **实施方没有过度声称**（它的提交信息明确列了范围 = §7D 的 12 条）→ **「9 条全部闭环」的声明成立**。
+>
+> ### 三个任务级结论
+>
+> | 任务 | 结论 | 说明 |
+> |---|---|---|
+> | **T08**（`@material/player`：Transport + ViewState + 场景 + 人偶剪影 + `resolvePresentation` + `resolveFraming`） | 🚧 **有条件通过 → 可以开工** | **开工前置已清**（Z1 / Z2 / AA1 三条 P2 **全部闭环**）；**边界见 §7F** —— **player 只能 import `@material/material/core/model`**（**不得** import `core` / `core/validate` / 任何 `ajv`）、**不得**把 `Material.pkg` 当 `V1`、**不得**自己实现读包、**不得**在本棒做 T09 / T10 |
+> | **T09**（`renderAt(t)` 纯函数 + 相机 6 模式 + 深度线索多层 + 镜像语义） | ⏳ **未开工**（**排在 T08 之后**） | 派活口径沿用 `实施方案.md` §7.1 的顺序（① 骨架 + 渲染闭环 → … → ⑨ 产品端）；T09 的**纯函数**判据（R9）与「`renderAt` 必须是 `schema_version` 的纯函数」（§3.4 规则 4）**本轮未审**（尚无实现） |
+> | **T10**（视觉基线 + 门禁 ① 视觉回归 + **镜像守门 ①**） | ⏳ **未开工**（**排在 T09 之后**） | **判据已写死**：「**颜色（解剖学左右）+ 几何（非对称特征）双证据**」（AB6）+ 「**不得只依赖几何**」；另**AB1 的原落点**（「跑生成器 → 工作树仍干净」的**内容 + 状态双判据」）**仍挂在 T10** → 建议与 **AC6** 一并做 |
+>
+> ### 下一棒能不能开工
+>
+> **✅ 能。** T08 **可以立即开工**（**无阻塞项**）。建议**同批**带上 **AC1 / AC5 / AC6** 三条 P3（各改 1 ~ 2 个文件，都涉及「刚写死的口径」→ 趁热修最省事）；
+> **AC2 / AC3 / AC4 / AC7** 并入下一次「措辞与口径」批次即可。
+>
+> ### 本轮的动作边界（**审计方不改实现代码**）
+>
+> · **未修改**任何实现代码 / schema / 规格正文 / fixture 二进制 / `.gitattributes`；
+> · **只写入** `AUDIT.md` + **因审计动作而过期的指针**（`后台工具实施计划.md` 头部一句 + `README.md` 的「下一棒」一行）；
+> · 探针与临时改动**全部还原**（`git status --porcelain` **空**、`git diff --exit-code` **0**）；自己的 clone 与临时脚本**已删除**（或在 `workspace/` 内，已 gitignore）。
+
+
