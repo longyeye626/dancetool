@@ -1,3 +1,597 @@
+# DanceTool 审计报告（第三十一轮 · 2026-12-26 · AD1 ~ AD8 · **T08 实施（`@material/player`）的复审**）
+
+> ❌ **本轮结论：❌ 不通过 —— T09 暂不开工；先清 3 条阻塞项（AD1 / AD2 / AD5）**
+>
+> —— **T08 的主体站得住**：Transport（**纯计算 / 单一时钟路径**）、ViewState（**未设置 = `undefined`**）、
+>   `resolvePresentation`（**用户 > 档位**）、`resolveFraming`（**表逐字**）、
+>   **关节层级真的来自包内**（含**骨骼下标对齐**）、**`start_index > 0` 的入场可见性（本体）**、
+>   **无 DOM / 无 WebGL 的环境口径**、**Overlay 协议与投影数学** —— **逐条实测达标**；
+> —— **AC1 / AC5 / AC6 三条「可证伪」全部可证伪**：破坏 schema 的 `formation_event.type.enum` + `derived.properties`
+>   → **恰 2 条红**；让读包路径**开始校验** `sections` → **恰 1 条红**；删掉 `.gitattributes` 两行 → **恰 1 条红**；
+>   复原后 **51 例全绿**；
+> —— **门禁**：主仓与**全新 CRLF clone** 都是 **19 步 = 16 通过 / 3 跳过 / 0 失败**；
+>   TS 单测 **14 文件 / 261 例**（`@material/material` 13 / 254 + `tool-web` 1 / 7）= 基线；
+>   **契约零变化**（schema / `AGENTS.md` diff **0 行**、两个生成物 **0 diff**、`schema_version` 仍 1、
+>   运行期依赖集合仍 `{three, ajv}`、three 仍 **0.187.0**）；
+> —— **本轮新发现 8 条：5 个 P2 + 3 个 P3**（AD1 ~ AD8）→ **其中 AD1 / AD2 / AD5 三条直接决定 T09 要出的画面**
+>   （**照着实现就会出错、且不报错**）→ **列为 T09 的开工前置**；
+> —— **实施方声明核对**：**23 条属实、2 条有条件属实、0 条不实**（见 §0.35）；
+>   但**「跑完门禁后 `git status` 空」在全新 clone 上不成立**（→ **AD3**）。
+
+📌 **本轮结论段全文见附录 F** · **判据核对表见 §0.34** · **实施方声明核对见 §0.35** · **新发现见 §2F（AD1 ~ AD8）**
+· **跨文件状态见 §3F** · **落点台账见 §4.0F** · **最小动作清单见 §5F** · **未审范围见 §6F** · **T09 边界建议见 §7H**。
+
+⚠️ **第二十五 ~ 第三十轮的头部与全部发现原文一律保留**（§0.2 ~ §0.32 / §2 / §2A ~ §2E / §3 ~ §3E / §4 ~ §4.0E /
+§5 ~ §5E / §6 ~ §6E / §7 ~ §7F / 附录 A ~ 附录 E），**只更新状态类表述**。
+⚠️ **本轮问题编号沿用未用字母段 `AD`**（第二十五轮 `X` / 第二十六轮 `Y` / 第二十七轮 `Z` /
+第二十八轮 `AA` / 第二十九轮 `AB` / 第三十轮 `AC`；**全仓扫描确认 `AD1 ~ AD8` 未被占用** ——
+`git grep -nE '\bAD[0-9]{1,2}\b'` 全仓命中 **0** 处）。
+
+**审计对象**：提交 `cecd014`（2026-12-26，`feat: T08 落地 @material/player（Transport + ViewState + 场景 + 人偶剪影 + 呈现解析 + Overlay 挂载）`）
+—— **30 个文件 / +3634 −25**（父提交 = `4abc672`，即第三十轮的审计报告）：
+`packages/material/src/player/` **9 个新模块**（`transport` / `view-state` / `presentation` / `figure` / `scene` /
+`overlay` / `player` / `errors` / `index`）+ **`packages/material/src/core/presentation.ts`**（**新**，78 行 · 调色板）；
+core 侧：`model.ts`（+17 · AC2 注释）、`read.ts`（+8 · AC1）、`schema-limits.ts`（+15 · AC1）；
+测试：`player-{transport,presentation,figure,player}.test.ts`（**新**，846 行）+ `line-endings.test.ts`（**新**，AC6）
++ `read-narrowing.test.ts`（+29，AC5）+ `schema-limits.test.ts`（+12，AC1）+ `test/helpers/player-package.ts`（**新**）；
+另：`.gitattributes`（+8，AC6）、`packages/material/package.json`（+1 · devDep `@types/three`）、
+`pnpm-lock.yaml`（+45）、`scripts/gate-baseline.json`（13 文件 / 254 例）、`实施方案.md`（+51 · **新增 §4.5.1**）、
+`后台工具实施计划.md`（+134）、`README.md`、`packages/material/fixtures/README.md`、`AUDIT.md`。
+**审计基准**：第三十轮 **§7F（T08 边界建议）** + `AGENTS.md` **§3.1 / §3.2 / §3.3 / §3.4 / §3.5 / §4 / §6 / §7.2 / §9 / §11**
++ `实施方案.md` **§4.5 / §4.6 / §4.7 / §4.8** + `后台工具实施计划.md` **§4.4 / §12.1 / 附录 B（T08 / T09 条目）**
++ `packages/material/fixtures/README.md` **§5.4 / §11（两条幂等判据）** + `schema/material.schema.json`（唯一真相源）+ `scripts/check.mjs`。
+**审计日期**：2026-12-26
+**状态**：*本轮只写入本文件* 与**因审计动作而过期的指针**（`后台工具实施计划.md` 头部一句 + 附录 B 的 T08 / T09 条目 + `README.md` 的两行）；
+**未修改任何实现代码 / schema / 规格正文 / fixture 二进制 / `.gitattributes`**；探针与临时改动**已全部还原**（`git status` 干净，见 §3F）。
+
+🔎 **本轮的一句话**：**这批代码的骨架是真的 —— 但有三处「照着实现就会出错、且不报错」的地方，
+而它们恰好都在 T09 要出画的那一层**：
+① **人偶形态切换只生效一半**（`figure='skeleton'` 仍然画出剪影的关节球 / 手脚小圆头 / 头）；
+② **入场前的「幽灵地面投影」**（`start_index = 5` 的成员还没出场，舞台原点已经有一个淡圆盘）；
+③ **`'auto'` 构图比例不随视口变化**（`setRenderSize` 之后仍是构造时的比例 → 竖屏手机上比例错、留白错）。
+**本体之外**：**AC6 的修复只钉住了 TS 生成物**（生成器写 LF），**Python 生成物在 Windows 上写 CRLF**
+→ **全新 clone 跑完门禁后工作树仍然脏**（`git status --porcelain` = 1 个假 M）→ 实施方那句「跑完门禁后 `git status` 空」
+**只在旧工作树里成立**；以及**门禁 ⑬ 的色值扫描范围**被调色板搬家**稀释成了一条守不到任何东西的检查**
+（共享层里唯一存在具体色值的地方 `core/presentation.ts` 实测 **18 处**命中，**却不在任何门禁的扫描范围内**）。
+
+---
+
+## 0.33 本轮结论摘要与**施工指令**（第三十一轮 · T08 实施复审）
+
+### 0.33.1 一句话结论 + **施工指令**
+
+> ❌ **不通过，阻塞项：AD1 / AD2 / AD5** —— **T09 暂不开工**；先落一个**整改批次**（三条 P2，全部在 T08 的装配层，
+> 全部「照着实现就会出错、且不报错」），整改批次完成后 **T09 立即可以开工**（边界见 §7H）。
+
+**为什么是「不通过」而不是「有条件通过」**：这三条 P2 **不是文档 / 措辞 / 留痕**问题，
+它们**直接决定 T09 将要画出的画面**——
+① 人偶形态切换只生效一半（`figure='skeleton'` 仍画出关节球 / 小圆头 / 头）；
+② 未入场的成员在舞台上留下**幽灵地面投影**；
+③ `'auto'` 构图比例**不随视口变化**（竖屏手机上比例错、留白错）。
+若在 T09 之上直接出画，**T10 的视觉基线会把错的画面固化成「正确」**——那是本项目最贵的那类洞
+（基线一旦建立，后面的镜像守门 ① / parity 全部对着错图判绿）。
+
+**非阻塞、但同批要清**（不挡 T09 开工，但**必须在 T10 之前清完**，否则它们会污染 T10 的门禁 ①）：
+**AD3**（行尾：全新 clone 跑完门禁工作树仍脏）、**AD4**（门禁 ⑬ 的色值扫描范围被稀释）、
+**AD6**（插值两处真相源）、**AD7**（弱断言 / 缺反例）、**AD8**（类型与运行期版本错位）。
+
+### 0.33.2 任务级结论
+
+| 任务 | 结论 | 理由 | 下一棒 |
+|---|---|---|---|
+| **T08**（`@material/player` 第一棒） | ❌ **未达标**（主体达标，**3 条 P2** 待清） | 主体逐条实测达标（见 §0.34）；AD1 / AD2 / AD5 三条「照着实现就会出错、且不报错」 | **整改批次**（AD1 / AD2 / AD5 + AD3 / AD4 / AD6 / AD7 同批） |
+| **T09**（`renderAt` 出画 + 相机 6 模式 + 深度线索多层 + 镜像语义） | 🚧 **未达标（依赖未就位）** | 依赖 T08 的装配层输出正确；T08 尚有 3 条 P2 会污染出画结果 | **整改批次完成后立即开工**（边界建议见 **§7H**） |
+| **T10**（视觉基线 + 门禁 ① + 镜像守门 ①） | 🚧 **未达标（依赖未就位）** | 依赖 T09 的出画；**且**依赖 AD3（行尾判据）——否则门禁 ① 会在脏工作树上跑 | T09 之后 |
+
+### 0.33.3 本轮**新发现的闭环状态**（上一轮的遗留 → 本轮实测）
+
+| 上一轮结论 | 本轮实测 | 判定 |
+|---|---|---|
+| **AC1**（读包路径的 `formation_event.type` 与 `derived` 的判据是「内联手抄」的第二真相源） | 破坏 schema 的 `formation_event.type.enum` + `derived.properties` → **恰 2 条红**；`read.ts` 里**已无**内联手抄（只剩 `schema-limits.ts` 的镜像 + 生成物） | ✅ **真闭环** |
+| **AC5**（`sections` / `point_part` / `cues` 三块「不保证」的许可型断言） | 让读包路径**开始校验** `sections` → **恰 1 条红**（"也放行"那条）；复原后绿 | ✅ **真闭环** |
+| **AC6**（`.gitattributes` 只覆盖 fixture → 跑完门禁工作树不干净） | `.gitattributes` 覆盖两个生成物后，**删掉那两行 → 恰 1 条红**（属性行守住了）；**但「工作树干净」在全新 clone 上仍不成立**（Python 生成物在 Windows 上写 CRLF） | ⚠️ **主体闭环、实质未闭环** → **AD3** |
+
+---
+
+## 0.34 第三十一轮**判据核对表**（逐条实测 · **不采信实施方的「全部达成」**）
+
+> 实测方法一律标注：**[自写探针]** = 本轮自造的探针（`packages/material/audit-probe/`，5 个文件 / 38 例，
+> 跑完已删除）；**[变异探针]** = 故意破坏实现 → 看守门是否变红；**[破坏探针]** = 故意破坏判据源 → 看用例是否变红；
+> **[门禁]** = `node scripts/check.mjs`；**[独立扫描]** = 本轮自写的扫描脚本（不复用门禁的实现）。
+
+| # | 判据 | 实测方法 | 观察 | 判定 |
+|---|---|---|---|---|
+| 1 | Transport **纯计算**（同序列两次 → 逐位相同） | **[自写探针]** 两次跑 14 步调用序列，逐位 `Object.is` 比对 | 轨迹**逐位相同**（含 `time` 的浮点值） | ✅ |
+| 2 | Transport **单一时钟路径** | **[独立扫描]** 剥注释扫源码 + **[自写探针]** 行为验证 | 源码无 `performance.now` / `Date.now` / `new Date` / `clock` / 定时器；`play()` 后 `time` **不变**；只有 `tick` / `advanceTo` 动时间 | ✅ |
+| 3 | `duration` **单源**（`frame_count ÷ fps`） | **[自写探针]** | `transport.duration === 2 === 60/30`；core 侧 `read.ts:129` 正是 `frame_count / fps` 算出来 | ✅ |
+| 4 | `frame = floor(time × fps)` 且夹到末帧 | **[自写探针]** | `0.5→15`、`0.51→15`、`2.0→59` | ✅ |
+| 5 | `seek` / `step` / `setLoop` / `setRate` / `setInterpolation` 的边界 | **[自写探针]** | 越界夹取、snap 吸附、负步进、非整数步进抛 `PlayerError`、rate ≤ 0 / NaN / ∞ 抛错、循环区间非法抛错、循环 **end 开区间**回绕 —— **全部按预期** | ✅ |
+| 6 | 「插值 none（定格到帧）」的语义落在 **frame 的取整**上 | **[自写探针]** | `interpolation` **完全不参与** `frame` 的计算（`none` 与 `linear` 同结果）→ 档位**只被持有、未被消费** | ⚠️ **AD6（P3）** |
+| 7 | ViewState 四个可选项「未设置 = `undefined`」（不是 `false`） | **[自写探针]** | 四个字段均 `undefined` | ✅ |
+| 8 | `set(patch)` 能**显式置回未设置**；不传该键 = 保持原值 | **[自写探针]** | `set({theme: undefined})` → 回到 `undefined`；`set({})` → 保持 | ✅ |
+| 9 | `mirror` 的语义方向 + **镜像不换边** | **[自写探针]** | 默认 `false`；镜像前后 `colors.left/right` **逐位相同**；颜色仍由 `l_` / `r_` 前缀决定 | ✅ |
+| 10 | `resolvePresentation` 逐字段「用户设置 > 档位默认」 | **[自写探针]** | 逐字段实测一致 | ✅ |
+| 11 | 降级口径（只收紧 / `low` 强制关高亮） | **[自写探针]** + 落表 | `groundShadow` 关/开/开；`simplifiedFigure` 开/关/关；`omitLowConfidenceJoints` 开/开/关；`confidenceHighlight` **low 强制关**；`strokeWidthPx` 3/4/5；`figureRadiusM` 0.05/0.055/0.06 | ✅（**事实登记**：用户**可以**在 `low` 档放宽「主题 / 形态 / 背景 / 投影」四项 —— **规格 §4.5.1 明写允许**，非缺陷） |
+| 12 | 玩家源码**零处**写死色值 / 线宽 | **[独立扫描]** | `player/` **0 命中** | ✅（但见 #13） |
+| 13 | 门禁 ⑬ 的「硬编码色值」检查**守得住它要守的东西** | **[独立扫描]** | `player/` 0 命中；**`core/presentation.ts` 18 处命中**（共享层里唯一存在具体色值的地方）**却不在任何门禁的扫描范围内** | ❌ **AD4（P2）** |
+| 14 | `colors` 随 `theme` 变；`strokeWidthPx` 是**绝对 px** | **[自写探针]** | 换主题 → 颜色整体变；线宽 3/4/5 且为整数 | ✅ |
+| 15 | `resolveFraming` 构图表**逐字**对上 §4.6 | **[自写探针]** | 0.85 / 0.52 / 0.72；pad 关/开/关 —— 逐字一致 | ✅ |
+| 16 | `'auto'` 的两条路径（给视口 / 不给视口） | **[自写探针]** | 390×844 → `9:16`；1280×720 → `16:9`；1000×1000 → `1:1`；不给视口 → low `9:16`、mid/high `16:9` | ✅ |
+| 17 | 构图函数**只有一处实现** | **[独立扫描]** | 全仓仅 `packages/material/src/player/presentation.ts` 一处（另见 AD8 的计划内部不一致） | ✅ |
+| 18 | **关节层级真的来自包内** | **[自写探针]** 把包内 `l_elbow` 的父改成 `spine` | 节点父关系**跟着变**（`jointNodes[6].parent === jointNodes[1]`），骨骼的父也跟着变 | ✅ |
+| 19 | **骨骼与关节的下标对齐**（两个根 / 父在子之后会不会错位） | **[自写探针]** 造敌意骨架（`head` 为根、`hips` 的父在子之后、两个根） | 骨数组按**关节下标**对齐（`silhouetteBones[1]` 恒为 `hips` 那根），**不错位**；且读包路径对「父在子之后」**直接报错**（`HardCheckError` ①） | ✅ |
+| 20 | **头是椭圆且随头旋转** | **[自写探针]** + **[变异探针]** | 三轴半径互不相等；帧 0 vs 帧 10 四元数不同；把 `setFromRotationMatrix` 去掉 → **2 条红** | ✅ |
+| 21 | 姿态更新由 `t` 推导、**无累加** | **[自写探针]** | 同帧两次 → 逐位相同；跳到帧 17 再回帧 3 → **回到同一值** | ✅ |
+| 22 | 左右配色（红=左 / 蓝=右，按 `l_`/`r_` 前缀），镜像不换边 | **[自写探针]** | `l_wrist` 球 = 红、`r_wrist` 球 = 蓝；镜像后不变 | ✅ |
+| 23 | **`start_index > 0`：0~4 帧不显示、第 5 帧起显示** | **[自写探针]**（自造 `start_index = 5` 的 full 轨） | `present=false` + `group.visible=false`；第 5 帧 → `present=true` + `visible=true`；**可恢复**（无「永久不可见」） | ✅ |
+| 24 | 同上：**入场前的地面投影** | **[自写探针]** | 成员还没入场（`present=false`），地面投影圆盘**已经可见**且停在舞台原点 | ❌ **AD2（P2）** |
+| 25 | **人偶形态切换**（`silhouette` / `skeleton` / `both`） | **[自写探针]** | `figure='skeleton'`：剪影骨隐藏 ✓、细骨显示 ✓，**但关节球 / 手脚小圆头 / 头仍然可见** | ❌ **AD1（P2）** |
+| 26 | `createPlayer`：**无 DOM / 无 WebGL** 也能创建 | **[自写探针]** | 创建成功；`renderAt` 可用 | ✅ |
+| 27 | `getCanvas()` 的懒创建与**明确**的错误类型 | **[自写探针]**（含假 DOM） | 无 DOM → `PlayerError('no-dom')`；有 DOM 拿不到 WebGL → `PlayerError('webgl-unavailable')`；**不静默降级** | ✅ |
+| 28 | `dispose()` 释放几何体 / 材质 / 事件订阅 | **[自写探针]** + 读码 | 5 个几何体 + 4 个材质 + 阴影几何被 dispose；DOM 监听被摘；`renderer.dispose()`；释放后再调用 → `PlayerError('disposed')` | ✅ |
+| 29 | `renderAt` **只推进姿态层**（没偷偷做一半） | **[自写探针]** + 读码 | 相机未动、镜像未施加、深度线索未施加、**未创建 renderer** | ✅ |
+| 30 | Overlay：只定协议与挂载机制、**不依赖** `@material/material/tool` | **[独立扫描]** | player 全部外部 import = `three` + `@material/material/core/model`；无 tool 依赖 | ✅ |
+| 31 | `project` / `unproject` 的数学（`planeY` 语义） | **[自写探针]** | `project → unproject(planeY=0.9)` 往返误差 **< 0.02 m**；`planeY` 命中水平面正确 | ✅ |
+| 32 | 红线自检（player + core **独立**扫描） | **[独立扫描]** | fetch / XHR / WebSocket / localStorage / sessionStorage / IndexedDB / Cookie / `Math.random` / `performance.now` / `Date.now` / `new Date()` / 自取时钟 / 工具端产品端判定 / 依赖 tool / 依赖带 ajv 的 core 入口 → **全部 0 命中** | ✅ |
+| 33 | **AC1 可证伪** | **[破坏探针]** | 改 schema 的枚举 + `derived.properties` → **恰 2 条红**；复原 → 绿 | ✅ |
+| 34 | **AC5 可证伪** | **[破坏探针]** | 读包路径开始校验 `sections` → **恰 1 条红**；复原 → 绿 | ✅ |
+| 35 | **AC6 可证伪** | **[破坏探针]** | 删掉 `.gitattributes` 两行 → **恰 1 条红**；复原 → 绿 | ✅（但 #37 不通过） |
+| 36 | 门禁 **19 步 = 16 / 3 / 0**（主仓 **+ 全新 CRLF clone**） | **[门禁]** ×2 | 主仓：16 通过 / 3 跳过 / 0 失败；全新 clone（`core.autocrlf=true` 检出态）：**同样 16 / 3 / 0**；3 个跳过项**都打印了原因** | ✅ |
+| 37 | **跑完门禁后 `git status` 空** | **[门禁]** ×2 + **[独立扫描]** | 主仓：空 ✓；**全新 clone：` M services/pipeline/src/pipeline/generated/material_models.py`**（内容判据 `git diff --exit-code` = **0** → **假 M**）；把该文件改回 LF → 立刻为空（**因果已证**） | ❌ **AD3（P2）** |
+| 38 | 基线 **13 / 254 + 1 / 7** = 实测 | **[门禁]** | `@material/material` 13 文件 / 254 例、`tool-web` 1 文件 / 7 例；合计 14 文件 / 261 例 | ✅ |
+| 39 | **恒真断言**排查（把断言改成恒真 → 测试是否仍绿） | **[变异探针]** ×4 | 头不转 → 2 红；tick 守卫去掉 → 1 红；高亮忽略档位 → 1 红；**`pause()` 的幂等守卫去掉 → 17 条仍全绿** | ⚠️ **AD7（P3）** |
+| 40 | 契约与 §11：schema / `AGENTS.md` **0 行 diff**、生成物未手改、`schema_version` 未递增、R1~R21 未动 | **[独立扫描]** | `git diff 4abc672..cecd014 -- schema/material.schema.json AGENTS.md` = **0 行**；两个生成物 **0 diff**；schema 未动 → 版本仍 1 | ✅ |
+| 41 | 依赖集合：只加 **devDependency** | **[独立扫描]** | `package.json` 只 + `@types/three@^0.188.0`（dev）；锁文件里 **three 仍 0.187.0**；运行期集合仍 `{three, ajv}`（+ `ajv-formats`） | ✅（类型与运行期**版本错位** → 记 **AD8（P3）**） |
+
+---
+
+## 0.35 实施方声明 vs 本轮实测（**逐条核对 · 真达标 / 过度声称**）
+
+| # | 实施方声明 | 本轮实测 | 判定 |
+|---|---|---|---|
+| 1 | player 9 个模块（transport / view-state / presentation / figure / scene / overlay / player / errors / index） | 全部存在，行为逐条实测（见 §0.34） | ✅ **属实** |
+| 2 | 调色板与线宽住在 `core/presentation.ts` | 属实；**但**它把门禁 ⑬ 的扫描范围**稀释**了（#13 / **AD4**） | ⚠️ **有条件属实** |
+| 3 | Transport **纯计算**：同序列两次 → 逐位相同 | 自写探针复现（14 步逐位） | ✅ **属实** |
+| 4 | 单测直接扫源码（剥注释）断言无 `performance.now` / `Date.now` / `Math.random` | 属实（`player-transport.test.ts` 末尾两条）；本轮独立扫描再加 `new Date` / `clock` / 定时器 → 也 0 命中 | ✅ **属实** |
+| 5 | `resolvePresentation`：用户显式设置 > 档位默认 | 逐字段实测一致 | ✅ **属实** |
+| 6 | 降级只能收紧、不能放宽（唯一例外：`low` 强制关高亮） | 档位侧逐字段属实；**但**「用户可在 low 档放宽主题 / 形态 / 背景 / 投影」是**规格 §4.5.1 明写允许**的 → 声明与规格一致，非缺陷 | ✅ **属实**（事实已登记） |
+| 7 | `strokeWidthPx` 为绝对 px（3 / 4 / 5） | 实测 3 / 4 / 5，整数 | ✅ **属实** |
+| 8 | 深度线索**四层**（painter / stroke_width / brightness / back_dim） | `depthCues` 四层、**三档一致**；**只声明未施加**（T09 的活） | ✅ **属实** |
+| 9 | `colors` 来自 `THEME_COLORS[theme]`（**不在 player 写死**） | 属实；换主题 → 颜色变 | ✅ **属实** |
+| 10 | `resolveFraming`：表**逐字**对上 §4.6 | 0.85 / 0.52 / 0.72 + pad 关/开/关，逐字一致 | ✅ **属实** |
+| 11 | `'auto'` → 最接近的一种 / 没给 → 档位默认 | 两条路径实测一致 | ✅ **属实** |
+| 12 | 门禁 ⑭：player 全部外部 import = `core/model` + `three`；无 core / validate / ajv / schema JSON / tool | 独立扫描逐文件核对：完全属实 | ✅ **属实** |
+| 13 | player 源码**零处** `.pkg` / `as V1` | 独立扫描：player 0 命中（只有 `core/parser.ts` 有，那是**导入路径**，合法） | ✅ **属实** |
+| 14 | AC1 / AC5 / AC6 **各自可证伪** | 三个**破坏探针**全部按预期变红（2 / 1 / 1） | ✅ **属实** |
+| 15 | 门禁 19 步 = 16 / 3 / 0；**CRLF 全新 clone 同样 16 / 3 / 0** | 主仓与全新 clone 均实测 16 / 3 / 0 | ✅ **属实** |
+| 16 | **跑完门禁后 `git status` 空** | 主仓 ✅；**全新 clone ❌**（Python 生成物 → 1 个假 M） | ❌ **不成立** → **AD3** |
+| 17 | 基线 `@material/material` 8 → 13 文件、183 → 254 用例；单测合计 14 文件 / 261 例 | 实测完全一致 | ✅ **属实** |
+| 18 | **数据契约零变化**（schema 未动、生成物未手改、`schema_version` = 1） | schema / AGENTS.md **0 行 diff**；生成物 **0 diff** | ✅ **属实** |
+| 19 | 运行期依赖集合仍 `{three, ajv}`（只加 devDep `@types/three`） | 属实（three 仍 0.187.0） | ✅ **属实** |
+| 20 | T09 接缝：`renderAt` 只推进姿态层；相机 6 模式只登记档位；深度线索四层只声明；`mirror` 只作数据传递 | **逐条实测属实**；**但**该清单**漏了三条会污染出画的东西**（AD1 / AD2 / AD5） | ⚠️ **有条件属实** |
+| 21 | 附录 B 的 T09 条目登记了「T08 留下的接缝与待办」 | 已登记 6 条；**漏 AD1 / AD2 / AD5**（见 §7H 的补充清单） | ⚠️ **有条件属实** |
+| 22 | 「关节层级完全来自包内 `skeleton.joint_parents`」 | 属实（且**骨骼下标不错位**——这一点比声明更强） | ✅ **属实**（且优于声明） |
+| 23 | 「头是椭圆且随头旋转」 | 属实（变异探针：去掉朝向更新 → 2 条红） | ✅ **属实** |
+| 24 | 「关节世界坐标 = 轨道坐标」「同帧更新两次逐位相同」 | 属实 | ✅ **属实** |
+| 25 | 「地面投影跟随走位」 | **跟随**属实；**但**「未入场成员也会画投影」**未登记**（→ AD2） | ⚠️ **有条件属实** |
+
+> **结论**：**0 条不实**（声明与事实相反）；**3 条有条件属实**（#2 / #16 / #20 / #21 中的边界未登记部分）——
+> 其中 **#16** 是**可复现的事实性偏差**（「跑完门禁后工作树干净」在全新 clone 上不成立）。
+
+---
+
+## 2F 第三十一轮新发现（逐条 · **AD1 ~ AD8** · 2026-12-26）
+
+### AD1 〔P2〕人偶形态切换**只生效一半**：`figure='skeleton'` 仍然画出剪影的**关节球 / 手脚小圆头 / 头**
+
+**触发条件**：宿主把 `ViewState.figure` 设为 `'skeleton'`（或 `'both'`）→ 任何一次 `renderAt` / `update()` 之后。
+
+**观察（实测 · 自写探针）**：
+
+```
+FORM_SKELETON {"silhouetteBoneVisible":false,"skeletonBoneVisible":true,
+               "jointBallVisible":true,"endCapVisible":true,"headVisible":true}
+```
+
+**病根**（`packages/material/src/player/figure.ts` 的 `update()`）：
+`scene.ts` 的 `applyForm()` 正确地按形态设了可见性（剪影骨关、细骨开、关节球按形态、头按形态），
+**但每帧的 `figure.update()` 又把三处可见性无条件覆写回去**：
+
+- `ball.visible = !omitted;`（**没有与 `presentation.figure` 合取**）
+- `cap.visible = !presentation.simplifiedFigure && !omitted;`（同样没有）
+- `head.visible = !(presentation.omitLowConfidenceJoints && headConfidence < threshold);`（同样没有）
+
+→ **形态切换只在「骨骼」上生效；关节球 / 小圆头 / 头**每一帧都被拉回来 → `'skeleton'` 形态实际渲染出
+「**细骨架 + 关节球 + 手脚圆头 + 椭圆头**」的混合体。
+
+**影响（照着这样写会产出什么错误数据 / 错误画面）**：
+产品端若提供「纯骨架 / 极简剪影」切换，用户看到的不是两种形态，而是「剪影与骨架叠在一起」；
+`'skeleton'` 本该是**省绘制**的降级形态（低端机），实际比 `'both'` 还多画一倍几何 → **移动端省不到性能**；
+**且不报错**（没有一条断言守它 → 实施方的 13 条 figure 用例里**没有一条**覆盖形态切换）。
+
+**证据**：
+- 探针输出 `FORM_SKELETON`（见上）；断言 `expect(ball?.visible).toBe(false)` → **失败**（实测红）。
+- `packages/material/src/player/figure.ts`：`update()` 内三处 `visible` 赋值（**没有形态合取**）；
+  `packages/material/src/player/scene.ts`：`applyForm()` 正确设置了它们（**被每帧覆写**）。
+- `packages/material/test/player-figure.test.ts`：**无**形态切换用例（只测了「少关节绘制」「简化人偶」两项**档位**降级）。
+
+**落点**：
+1. `packages/material/src/player/figure.ts` 的 `update()`：三处 `visible` 必须与 `presentation.figure` **合取**
+   （例如关节球只在 `figure === 'silhouette' || figure === 'both'` 时可见）；
+2. `packages/material/test/player-figure.test.ts`：**补一条反例**（`figure='skeleton'` → 关节球 / 小圆头 / 头 **均不可见**）；
+3. `后台工具实施计划.md` 附录 B 的 **T09 条目**：把「形态切换只生效一半」写进「T08 留下的接缝」（现在**没写**）。
+
+---
+
+### AD2 〔P2〕**未入场的成员**在舞台上留下**幽灵地面投影**（`start_index > 0` 的成员还没出场，地面已经有圆盘）
+
+**触发条件**：某个成员的 full 轨 `start_index > 0`（**schema 允许**，读包路径也允许）→ 宿主在
+`[0, start_index)` 这些帧上渲染。
+
+**观察（实测 · 自写探针）**：
+
+```
+SHADOW_BEFORE {"visible":true,"x":0,"z":0,"present":false}
+SHADOW_AFTER  {"visible":true,"x":0.05,"z":0.5,"present":true}
+```
+
+**病根**（`packages/material/src/player/scene.ts`）：
+地面投影圆盘是**独立于 `figure.group`** 的对象（挂在 `root` 下），它的可见性只由
+`applyForm()` 的 `disc.visible = next.groundShadow` 决定，**从不与该成员的 `present` 合取**；
+而它的位置**只在成员入场后才被更新**（`figure.update()` 在 `!inTrack` 时提前 `return`）→ 于是
+**入场前**它既**可见**又停在**舞台原点 (0, 0)**。
+
+**影响**：多成员素材里，一个「后入场」的成员在**出场前**就带着一个淡圆盘站在舞台中心 →
+**地面上多一个不存在的成员**；出场后圆盘又「跳」到成员脚下 → **视觉上凭空多出 / 消失一个人**。
+**且不报错**：没有任何断言覆盖「成员未入场」这一状态（见 **AD7**）。
+
+**证据**：探针输出 `SHADOW_BEFORE`（`visible:true` 且 `present:false`）；
+`packages/material/src/player/scene.ts` 的 `update()`（圆盘位置与可见性都没有 `figure.present` 的合取）；
+`packages/material/src/player/figure.ts` 的 `update()`（`if (!inTrack) return;` → 位置不更新）。
+
+**落点**：
+1. `packages/material/src/player/scene.ts` 的 `update()`：`disc.visible = presentation.groundShadow && figure.present;`
+   （或把圆盘移进 `figure.group`，随组一起隐藏）；
+2. `packages/material/test/player-figure.test.ts`：**补一条反例**（`start_index = 5` → 第 0 帧**投影也不可见**）。
+
+---
+
+### AD3 〔P2〕**AC6 的修复只钉住了 TS 生成物** → **全新 clone 跑完门禁，工作树仍然脏**（Python 生成物在 Windows 上写 CRLF）
+
+**触发条件**：Windows（`core.autocrlf=true`）+ **全新检出** → 跑 `node scripts/check.mjs`（门禁的「生成类型 / 模型」步会
+**重新生成** `services/pipeline/src/pipeline/generated/material_models.py`）。
+
+**观察（实测 · 全新 clone）**：
+
+```
+CLONE_CRLF_generated_ts=0                 ← TS 生成物：LF ✓（生成器写 LF）
+--- gate ---  汇总：16 通过 / 3 跳过 / 0 失败
+--- git status in clone ---
+ M services/pipeline/src/pipeline/generated/material_models.py     ← ★ 脏
+git diff --exit-code --quiet → 0                                     ← 内容一致（假 M）
+git ls-files --eol → i/lf  w/crlf  attr/text eol=lf
+```
+
+**因果已证**：把该文件改回 **LF** → `git status --porcelain` **立刻为空**（本轮在 clone 里实测）。
+
+**病根**：`.gitattributes`（本批新增）把**两个**生成物都钉成 `text eol=lf`，但**两个生成器的行尾口径不同**：
+- `scripts/generate-types.ts` 写 **LF** → 与属性一致 ✓；
+- `scripts/generate-models.py`（底层是 `datamodel-codegen`）在 Windows 上用 Python 的**默认换行翻译**写 **CRLF**
+  → **与属性矛盾** → git 判定「工作树文件不是它要求的形态」→ 报**假 M**（内容判据 `git diff --exit-code` 仍为 0）。
+
+**影响**：**每个新克隆仓库 / 每台新机器**在跑完一次门禁后，工作树都不干净；
+`packages/material/fixtures/README.md` **§11 的两条幂等判据**里的**状态判据**（"同一命令跑完后 `git status --porcelain` **为空**"）
+**在全新检出上不成立** → 实施方本轮声明的「**跑完门禁后 `git status` 空**」**只在旧工作树里成立**
+（旧工作树里 git 的 stat 缓存已经「认识」这个 CRLF 文件 → 报 clean；**一刷新索引 / 一换机器就现形**）。
+团队的本能反应会是「再生成一次并提交」或「跳过这一步」——**这正是 AB1 当初要治的病**。
+
+**同时**：`packages/material/test/line-endings.test.ts` 的「Python 生成物：**归一化后没有混排行尾**」这条断言
+**接受** CRLF（只要不混行就放过）→ **测试与属性互相打架**：测试守不住它声称守住的那条属性。
+
+**证据**：见上（clone 实测 + 改回 LF 的因果实验）；`.gitattributes`（本批新增的 `text eol=lf` 两行）；
+`scripts/generate-models.py`（`datamodel_code_generator` 子进程 → 默认换行翻译）；
+`packages/material/test/line-endings.test.ts`（那条接受 CRLF 的断言）。
+
+**落点（三选一，必须写死）**：
+1. **让 Python 生成器写 LF**（与 TS 生成器同口径）—— 推荐：生成器输出 LF、属性要求 LF、检出态 LF，三处一致；
+2. 或**撤回**该文件上的 `text eol=lf`，改成「允许 CRLF」并把**状态判据**改成「内容判据 + 不出现 *新的* 改动」；
+3. 或把**状态判据**改成 `git status --porcelain` **过滤掉该文件**（**不推荐** —— 又是一条「例外清单」）。
+另外 `packages/material/test/line-endings.test.ts` 必须补一条**与属性对齐**的断言
+（生成器产出**逐字**等于 `text eol=lf` 的检出态），否则测试与属性会继续互相打架。
+
+---
+
+### AD4 〔P2〕门禁 ⑬ 的「硬编码色值」检查被**调色板搬家稀释成一条守不到任何东西的检查**
+
+**触发条件**：任何人在 `core/`（或 player 以外）里新增一个**具体色值常量**，并让 player 直接 import 它。
+
+**观察（实测 · 独立扫描，复用门禁 ⑬ 的四条规则）**：
+
+```
+COLOR_SCAN player=[]  core=[{"file":"presentation.ts","n":18}]
+```
+
+**病根**：门禁 ⑬ 的色值规则**只对 `file.includes('/player/')` 的文件生效**
+（`scripts/check.mjs` 的 `isPlayer` 判定）→ 本批把调色板**搬进 `core/presentation.ts`** 之后，
+**共享层里唯一存在具体色值的地方**（18 处十六进制色值）**落在了扫描范围之外** →
+**「颜色必须来自 `resolvePresentation`」（R8 / `AGENTS.md` §4）这条红线，其唯一的数据源不再被任何门禁守着**。
+同时门禁 ⑭ ② 只管**import 边界**（player 只准 import `core/model`）→ **从 core 导出一个色值常量是完全合规的**，
+**两道门禁都会绿**。
+
+**影响（照着这样写会产出什么错误数据）**：
+明天有人在 `core/presentation.ts` 里加一行 `export const ACCENT = '#ff00ff';`，
+player 里 `new THREE.MeshBasicMaterial({ color: ACCENT })` → **门禁 ⑬ 绿（player 无色值字面量）、
+门禁 ⑭ 绿（import 的是 `core/model`）** → 但这个颜色**既不来自 `resolvePresentation`，也不在任何主题调色板里**
+→ **红线被无声地绕开，且没有任何门禁会红**。
+（**注**：这不是说「色值住在 core」这个决定本身错了 —— 颜色**仍然**只从 `resolvePresentation` 出去，
+R8 的「包内不存渲染参数」也没被破坏；**错的是守门的位置**：守门被挪到了扫不到数据源的地方。）
+
+**证据**：`scripts/check.mjs`（`const isPlayer = file.includes('/player/');` → 色值规则只在 `if (isPlayer)` 里跑）；
+本轮独立扫描：`player/` 0 命中 / `core/presentation.ts` **18** 命中；
+`packages/material/src/core/presentation.ts`（唯一色值所在地，**不在**任何门禁的扫描范围内）。
+
+**落点（三选一）**：
+1. **门禁 ⑬ 的色值扫描范围改为「共享层全量」**（core + player），对**已知的主题定义文件**给**显式豁免**
+   （豁免清单必须**登记在门禁登记表里**，不得是隐式路径判定）—— 推荐；
+2. 或**把调色板搬回 `player/`** 并给门禁 ⑬ 加「**唯一允许含色值的文件**」白名单（同样是登记制）；
+3. 或**新增一道子判据**：`core/` 里除调色板文件外**禁止**出现色值字面量（同样是登记制）。
+**同时**：`实施方案.md` §4.5.1 里那句「调色板住在 `core/presentation.ts`（不在 player）：门禁 ⑬ 的扫描只覆盖 `player/`」
+**必须改写** —— 它把「门禁扫不到」写成了**理由**，等于**把红线检查的稀释合法化**了。
+
+---
+
+### AD5 〔P2〕`'auto'` 构图比例**不随视口变化** → 竖屏手机上比例错、留白错，且**不报错**
+
+**触发条件**：宿主在竖屏设备（或任意与档位默认比例不同的视口）上 `setRenderSize(w, h)` →
+T09 读 `player.getFraming()` 决定出画比例。
+
+**观察（实测 · 自写探针）**：
+
+```
+FRAMING_INIT        {"framing":{"aspect":"16:9","figureHeightRatio":0.85,"portraitPad":false},"mode":"full"}
+FRAMING_AFTER_RESIZE{"framing":{"aspect":"16:9","figureHeightRatio":0.85,"portraitPad":false},"mode":"full"}   ← 视口已变成 390×844
+FRAMING_AFTER_SETVIEW{"framing":{"aspect":"9:16","figureHeightRatio":0.52,"portraitPad":true},"mode":"portrait_pad"} ← 只有碰过 setView 才重算
+```
+
+**病根**（`packages/material/src/player/player.ts`）：
+- 构造时：`framing = resolveFraming(view.aspect, tier)` —— **不带视口** → 走「档位默认」分支；
+- `setRenderSize()` **只改 `renderWidth/renderHeight` 与相机 aspect**，**不重新解析 framing**；
+- 只有 `setView()` 会重算，**而且它用的是「内部默认视口 1280×720」或上一次的 renderWidth/Height**。
+
+→ **同一个 Player 的构图取决于「有没有碰过 `setView`」**；竖屏手机上比例仍是 `16:9`（人偶撑满、上下不留白、
+人被裁），而**规格 §4.6 / §4.5.1 明写**「`'auto'` 给了视口 → 取视口比例最接近的一种」。
+
+**影响**：T09 出画时按 `getFraming()` 摆相机 → **竖屏手机上人偶被裁 / 留白反了**；
+用户在手机上看不到全身与走位（**这正是 §4.6 竖屏留白要解决的问题**）→ **且不报错**（没有任何断言覆盖
+「视口变了 → 构图要跟着变」）。
+
+**证据**：探针输出（见上）；`packages/material/src/player/player.ts`（`setRenderSize` 不重算 framing；
+构造时 `resolveFraming` 不传视口）。
+
+**落点**：
+1. `packages/material/src/player/player.ts`：`setRenderSize()` 里**重新解析** `resolveFraming(view.aspect, tier, {width, height})`
+   （或把 framing 改成**惰性求值**——每次 `getFraming()` 现算）；
+2. 构造时若有 `container`，应**用容器尺寸**作为初始视口；
+3. `packages/material/test/player-player.test.ts`：**补一条反例**（`setRenderSize(390, 844)` → `getFraming().framing.aspect === '9:16'`）。
+
+---
+
+### AD6 〔P3〕「插值」有**两处真相源**：`resolvePresentation().interpolation` 是**恒定的 `'none'`**，运行期档位在 `Transport.interpolation`
+
+**触发条件**：宿主调 `transport.setInterpolation('linear')`（T09 的「帧间插值」要用它）→ 任何一处读
+`resolvedPresentation.interpolation` 的代码。
+
+**观察（实测 · 自写探针）**：`interpolation` **完全不参与** `frame` 的计算（`none` 与 `linear` 结果相同）；
+`resolvePresentation()` 的 `interpolation` 字段**不读任何输入**，恒为 `'none'`。
+
+**影响**：**两处各说各话**——`Transport.interpolation = 'linear'`，而 `ResolvedPresentation.interpolation = 'none'`；
+T09 若读了后者 → **用户选的插值档位被静默忽略**（规格 §4.5.1 已登记「运行期的档位由 Transport 持有」，
+但**代码里没有任何一处把两者连起来**，`resolvePresentation` 的入参里也**没有** transport）。
+
+**证据**：探针（`none` 与 `linear` 同结果）；`packages/material/src/player/presentation.ts`
+（`interpolation: 'none'` 是字面量）；`packages/material/src/player/transport.ts`（`setInterpolation` 独立持有）。
+
+**落点**：**T09 的接缝清单**里写死「**插值只读 `transport.interpolation`**」，或**删掉** `ResolvedPresentation.interpolation`
+（避免第二个真相源）；并在 §7H 的验收判据里加一条。
+
+---
+
+### AD7 〔P3〕**「幂等」这条用例测不出幂等** + **「成员入场可见性」没有任何反例**（测试从来没被要求存在）
+
+**触发条件**：任何人删掉 `pause()` 里的 `if (!playing) return;` 守卫；或改坏「未入场成员」的可见性。
+
+**观察（实测 · 变异探针 ×4）**：
+
+| 变异 | 结果 |
+|---|---|
+| 头的朝向不再更新（M1） | **2 条红** ✓ 有判别力 |
+| `tick` 的「未播放不推进」守卫去掉（M2a） | **1 条红** ✓ 有判别力 |
+| `resolvePresentation` 忽略「low 强制关高亮」（M3） | **1 条红** ✓ 有判别力 |
+| **`pause()` 的幂等守卫去掉（M2b）** | **0 条红** —— **17 条 Transport 用例仍全绿** |
+
+「play / pause / toggle 是**幂等**的状态切换」这条用例的名字声称验了幂等，
+但它的断言只验**最终状态**（`playing === false`）→ **第二次 `pause()` 多广播一次 `'pause'` 事件**没有任何断言守着。
+另外：**「成员入场可见性」这条硬约束在 player 层 0 条用例**（`start_index` 的用例只在 core 层测**轨长**）
+→ 正是审计 J5 / M7 同族的形状：「**测试从来没被要求存在**」。
+
+**影响**：`pause()` 的重复事件会**多跑一遍 Overlay / 宿主的 `pause` 回调**（不报错、不崩，只是多做一遍）；
+而入场可见性这条**真正的硬约束**（成员不在场却画出了影子 —— **AD2**）**正因为没有反例**才漏了过去。
+
+**证据**：变异探针输出（M2b：`Tests 17 passed (17)`）；`packages/material/test/player-transport.test.ts`
+（「幂等」用例只断言最终状态）；全仓 `start_index` 用例只在 `packages/material/test/read-narrowing.test.ts` / core 侧（测轨长）。
+
+**落点**：
+1. `packages/material/test/player-transport.test.ts`：补一条**事件计数**断言（连按两次 `pause()` → `'pause'` 事件**只广播一次**）；
+2. `packages/material/test/player-figure.test.ts`：补 **AD2** 的反例（`start_index = 5` → 第 0 帧**本体与投影都不可见**）。
+
+---
+
+### AD8 〔P3〕`@types/three@0.188.0` 与运行期 `three@0.187.0` **版本错位** → 类型检查放行「运行期不存在的方法」
+
+**触发条件**：开发者在 player 里调用一个**只存在于 three 0.188** 的新增 API → `tsc` 放行 → 运行期炸。
+
+**观察（实测 · 独立扫描）**：`packages/material/package.json` 的 devDependencies = `@types/three@^0.188.0`，
+而 dependencies 的 `three` 仍是 `^0.187.0`（锁文件里解析为 **0.187.0**）→ **类型与运行期错了一个版本**。
+
+**影响**：类型检查（门禁 ⑤ 之外的「TS 类型检查」步）**放行**运行期不存在的方法 → **运行期才炸**（不报错，直到运行）。
+当前 player 尚未用到 0.188 的新增 API → **今天不产生错误数据**；但这道门已经**部分失效**。
+
+**证据**：`packages/material/package.json`（devDep `@types/three@^0.188.0` vs dep `three@^0.187.0`）；
+`pnpm-lock.yaml`（`three@0.187.0` + `@types/three@0.188.0` 并存）。
+
+**落点**：devDependency 与运行期版本**对齐**（`@types/three@^0.187.0`）；或把运行期 three 升到 0.188 并**同批**登记（属依赖变更）。
+
+---
+
+## 3F 第三十一轮**跨文件状态**（实测 · 探针已全部还原）
+
+| 文件 / 位置 | 本轮动作 | 结束状态 |
+|---|---|---|
+| `packages/material/src/player/*`（9 个模块） | **只读**；用探针调用其公开 API | **未改**（`git diff` = 0） |
+| `packages/material/src/core/presentation.ts` | **只读** + 独立扫描 | **未改** |
+| `packages/material/src/core/read.ts` | **[破坏探针]** 临时注入「开始校验 `sections`」 | **已 `git checkout` 还原**（AC5 那 1 条红） |
+| `schema/material.schema.json` | **[破坏探针]** 临时改枚举 + 加 `derived.thumbnail` | **已 `git checkout` 还原**（AC1 那 2 条红；备份文件已删） |
+| `.gitattributes` | **[破坏探针]** 临时删掉两行 | **已 `git checkout` 还原**（AC6 那 1 条红） |
+| `packages/material/src/player/transport.ts` | **[变异探针]** ×2（tick 守卫 / pause 守卫） | **已还原**（脚本内 `writeFileSync(original)`） |
+| `packages/material/src/player/figure.ts` | **[变异探针]** ×1（头的朝向） | **已还原** |
+| `packages/material/src/player/presentation.ts` | **[变异探针]** ×1（高亮忽略档位） | **已还原** |
+| `packages/material/audit-probe/`（**本轮自写探针** 5 个文件 / 38 例） | 全部跑完 | **已删除**（`rm` → 回收站） |
+| `workspace/audit-tmp/`（本轮脚本 + 备份） | 全部用完 | **已删除** |
+| `D:\dancetool-audit-clone`（**全新 CRLF clone**，门禁实测用） | 门禁跑完 + 因果实验 | **工作树已 `git clean -xfd`**；**目录本身被沙箱策略拦下未能删除**（在**工作区之外**的兄弟目录，**不影响仓库**） |
+| **最终工作树** | `git status --porcelain` | **空** ✅（`git diff --stat` = 空） |
+
+**本轮探针清单（自写 · 5 个文件 / 38 例）**：
+
+| 文件 | 例数 | 覆盖 |
+|---|---|---|
+| `p1-transport.test.ts` | 7 | 纯计算（两遍 14 步逐位）、源码时钟扫描、`play()` 不推进、duration / frame 单源、边界、循环回绕、插值 |
+| `p2-viewstate-presentation.test.ts` | 11 | 未设置语义、置回未设置、镜像语义、降级口径表（打印）、颜色随主题、构图表、auto 两路径、**色值扫描范围** |
+| `p3-figure.test.ts` | 8 | **改包 → 装配跟着变**、读包路径拒绝「父在子之后」、**敌意骨架下的下标对齐**、无累加、头椭圆 / 旋转、左右配色、**入场可见性**、地面投影 |
+| `p4-player-overlay.test.ts` | 8 | 无 DOM 创建、`no-dom`、`webgl-unavailable`、`disposed`、renderAt 接缝、**framing 随视口**、project/unproject 往返、visible 语义 |
+| `p5-form-shadow.test.ts` | 4 | **形态切换**、幽灵投影、材质复用（无泄漏） |
+
+---
+
+## 4.0F 落点台账（第三十一轮 · AD1 ~ AD8）
+
+| 编号 | 级别 | 问题 | 落在哪 | 状态 |
+|---|---|---|---|---|
+| **AD1** | **P2** | 人偶形态切换只生效一半（关节球 / 小圆头 / 头每帧被覆写） | `packages/material/src/player/figure.ts`（`update()` 三处 `visible`）+ `packages/material/test/player-figure.test.ts`（补反例） | ❌ **未整改 · 阻塞 T09** |
+| **AD2** | **P2** | 未入场成员留下幽灵地面投影 | `packages/material/src/player/scene.ts`（`update()`：`disc.visible && figure.present`）+ 补反例 | ❌ **未整改 · 阻塞 T09** |
+| **AD3** | **P2** | AC6 未覆盖 Python 生成物 → 全新 clone 跑完门禁工作树仍脏 | `scripts/generate-models.py`（写 LF）/ `.gitattributes` / `packages/material/test/line-endings.test.ts`（与属性对齐的断言）/ `packages/material/fixtures/README.md` §11（判据口径） | ❌ **未整改 · 非阻塞 T09，阻塞 T10** |
+| **AD4** | **P2** | 门禁 ⑬ 的色值扫描范围被稀释（守不到唯一的数据源） | `scripts/check.mjs`（扫描范围 + 登记制豁免）/ `实施方案.md` §4.5.1（改写那句「理由」） | ❌ **未整改 · 非阻塞 T09** |
+| **AD5** | **P2** | `'auto'` 构图比例不随视口变化 | `packages/material/src/player/player.ts`（`setRenderSize` 重算 / 惰性求值）+ 补反例 | ❌ **未整改 · 阻塞 T09** |
+| **AD6** | P3 | 插值两处真相源 | `packages/material/src/player/presentation.ts`（删字段或联动）+ T09 接缝清单 | ❌ **未整改** |
+| **AD7** | P3 | 「幂等」用例测不出幂等；入场可见性无反例 | `packages/material/test/player-transport.test.ts`（事件计数）+ `packages/material/test/player-figure.test.ts`（AD2 反例） | ❌ **未整改** |
+| **AD8** | P3 | `@types/three@0.188.0` 与运行期 `three@0.187.0` **版本错位**（TS 放行运行期不存在的方法） | `packages/material/package.json`（devDep 对齐 `^0.187.0`） | ❌ **未整改（新增登记）** |
+
+---
+
+## 5F 最小动作清单（第三十一轮 · 实施方照此办理）
+
+1. **AD1** —— `figure.ts` 的 `update()`：`ball.visible` / `cap.visible` / `head.visible` **必须与 `presentation.figure` 合取**；
+   补反例（`figure='skeleton'` → 三者均不可见）。
+2. **AD2** —— `scene.ts` 的 `update()`：`disc.visible = presentation.groundShadow && figure.present;`；补反例。
+3. **AD5** —— `player.ts`：`setRenderSize()` 重算 framing（构造时若有容器则用容器尺寸）；补反例。
+4. **AD3** —— **写死一个口径**（推荐：Python 生成器写 LF）；`line-endings.test.ts` 补一条「产出逐字等于 `eol=lf` 检出态」的断言；
+   `fixtures/README.md` §11 的状态判据同步。
+5. **AD4** —— 门禁 ⑬ 的色值扫描改**共享层全量 + 登记制豁免**（或把调色板搬回 player + 白名单）；
+   **改写 `实施方案.md` §4.5.1** 里那句「因为门禁只扫 player，所以调色板只能住 core」—— 它把**稀释**写成了**理由**。
+6. **AD6 / AD7 / AD8** —— 插值单一真相源；补「pause 幂等」的事件计数断言 + 入场可见性反例；`@types/three` 对齐 `^0.187.0`。
+7. **同批更新** `scripts/gate-baseline.json`（新增用例 → 基线必须同步，否则门禁的「TS 单测」步会红 —— 审计 X4 / Y3 的老规矩）。
+8. **同批把 `后台工具实施计划.md` 附录 B 的 T09 条目**补上 AD1 / AD2 / AD5 三条接缝（现在**没写**）。
+
+---
+
+## 6F 本轮**未审范围**（明确记账，不装作审过）
+
+1. **真实 WebGL 出画**：本轮**没有**任何真实渲染（出画属 T09；T08 刻意把装配层与渲染器解耦）→
+   「装配层正确」**不等于**「画面正确」。门禁 ① 视觉回归仍是 skip。
+2. **镜像守门 ①（假人偶版）**：属 **T10**，本轮**未实现、未运行**。
+3. **相机 6 模式 / 深度线索四层的施加 / 镜像的施加**：属 **T09**，本轮只确认「**没有**偷偷做一半」。
+4. **产品端（`web/`）**：不存在 → 门禁 ⑭ 的产品端侧、门禁 ② parity 本轮无从验证。
+5. **导出链路（T27）**：未开始 → 「同一个 `resolveFraming` 被两处调用」目前只有**一处**（全仓扫描已证唯一）。
+6. **流水线（T11 ~ T18）**：未开始 → 包的 `start_index > 0` 的**真实产出频率**未知（AD2 的影响面按「schema 允许」记账）。
+7. **`@types/three@0.188` 与 `three@0.187` 的错位是否真的会导致运行期不存在的方法被 TS 放行**：按**静态推断**记账（AD8），**未构造实例复现**。
+8. **全局审计**：按用户要求，**项目全局审计在 T08 实施审计通过之后单独做** —— 本轮**不做**。
+
+---
+
+## 7H **T09 的边界建议**（整改批次完成后适用）
+
+### 7H.1 该做什么
+
+1. **出画**：`renderAt(t)` 的**出画侧** + 「**同 (t, material) 同结果**」的**出画侧**验证（纯函数的另一半）；
+2. **相机 6 模式**：`front` / `back` / `side` / `top` / `free` / `follow` 的**摆位**（`back` 必须有：背面机位 + `stage_rotation` 整帧旋转）；
+3. **深度线索四层的逐层施加**：画家算法排序 / 随深度变线宽 / 明度 / 背向压暗（**四层都要真的用上**）；
+4. **镜像语义的施加**：翻转的施加 + 「**8 点方位文案不随镜像改变**」；
+5. **线段骨架的绝对 px 线宽**：消费 `strokeWidthPx`（3 / 4 / 5，**绝对 px**，不是视口比例）；
+6. **插值**：**只读 `transport.interpolation`**（AD6）。
+
+### 7H.2 不得做什么
+
+1. **不得**在 player 里 import `@material/material/core` / `core/validate` / 任何 `ajv` / schema JSON / `@material/material/tool`（门禁 ⑭ 守着）；
+2. **不得**自己实现读包（只用 `readMaterial`，且 `Material.pkg` 是 `ReadPackage`，**不是 `V1`**）；
+3. **不得**把「包内 presentation」加回来（R8：包内不存渲染参数）；
+4. **不得**把 **T10** 的活（视觉基线 / 门禁 ① / 镜像守门 ①）顺手做了 —— **那会绕过「先定门禁 → 再写渲染器」的顺序**；
+5. **不得**在 T09 里**重新实现** `resolvePresentation` / `resolveFraming`（**同一份函数**必须被两处调用，R10）。
+
+### 7H.3 验收判据（逐条可测）
+
+| # | 判据 | 怎么测 |
+|---|---|---|
+| 1 | `renderAt(t)` **出画**且**纯** | 同一 `(t, material)` 两次渲染 → 截图**逐像素相同** |
+| 2 | 相机 **6 模式**都真的换了机位 | 每种模式截一张 → **互不相同**；`back` 与 `front` 的**左右相反** |
+| 3 | 深度线索**四层**都在 | 逐层单独关掉 → **画面必须变**（否则那一层是假的） |
+| 4 | 镜像**翻转**且**颜色不换边** | 镜像后：画面左右对调，**红色仍在解剖学左手**；8 点文案**不变** |
+| 5 | 线宽是**绝对 px** | 视口放大 2 倍 → 线宽**不变** |
+| 6 | `'auto'` 构图**跟着视口** | `setRenderSize(390, 844)` → `getFraming().aspect === '9:16'`（**AD5 的反例**） |
+| 7 | **未入场成员不画任何东西** | `start_index = 5` → 第 0 帧：**本体、投影都不可见**（**AD2 的反例**） |
+| 8 | **形态切换真的换几何** | `figure='skeleton'` → 关节球 / 小圆头 / 头**都不画**（**AD1 的反例**） |
+| 9 | 门禁 ⑬ / ⑭ / ⑮ / ⑲ 仍绿；基线同步更新 | `node scripts/check.mjs` → **0 失败** |
+
+### 7H.4 「T08 留下的接缝」**逐条清单**（计划附录 B 的 T09 条目 **+ 本轮补充**）
+
+| # | 接缝 | 来源 | 状态 |
+|---|---|---|---|
+| 1 | `renderAt` 的**出画** + 出画侧纯函数验证 | T08 | 待 T09 |
+| 2 | 相机 **6 模式**的摆位（含 `back`） | T08 | 待 T09 |
+| 3 | 深度线索**四层**的逐层施加 | T08 | 待 T09 |
+| 4 | **镜像语义**的施加 + 8 点文案不随镜像改变 | T08 | 待 T09 |
+| 5 | 线段骨架的**绝对 px 线宽**（消费 `strokeWidthPx`） | T08 | 待 T09 |
+| 6 | 指针 / 键盘转发（**无 DOM 环境未验证**） | T08 | 待 T09 / T22 |
+| 7 | **⬚ 人偶形态切换只生效一半**（关节球 / 小圆头 / 头） | **AD1（本轮补充）** | **必须先清** |
+| 8 | **⬚ 未入场成员的幽灵地面投影** | **AD2（本轮补充）** | **必须先清** |
+| 9 | **⬚ `'auto'` 构图不随视口变化** | **AD5（本轮补充）** | **必须先清** |
+| 10 | **⬚ 插值两处真相源**（读哪一边要写死） | **AD6（本轮补充）** | 待 T09 落定口径 |
+| 11 | **⬚ 门禁 ⑬ 的色值扫描范围**（调色板搬家的后果） | **AD4（本轮补充）** | 整改批次 |
+
+---
+
+## 附录 F：**本报告结尾 · 施工指令**（第三十一轮）
+
+> ❌ **不通过，阻塞项：AD1 / AD2 / AD5** —— **T09 暂不开工**。
+>
+> **实施方的动作（一个整改批次，顺序不限）**：
+> 1. **AD1**（形态切换只生效一半）—— `packages/material/src/player/figure.ts` 的 `update()`：三处 `visible` 与 `presentation.figure` 合取；补反例；
+> 2. **AD2**（幽灵地面投影）—— `packages/material/src/player/scene.ts` 的 `update()`：`disc.visible = groundShadow && figure.present;`；补反例；
+> 3. **AD5**（构图不随视口）—— `packages/material/src/player/player.ts`：`setRenderSize()` 重算 framing；补反例；
+> 4. **同批**：**AD3**（Python 生成器写 LF / 判据对齐）、**AD4**（门禁 ⑬ 扫描范围 + 改写 `实施方案.md` §4.5.1 的那句「理由」）、
+>    **AD6**（插值单一真相源）、**AD7**（补「pause 幂等」事件计数 + 入场可见性反例）、**AD8**（`@types/three` 对齐）；
+> 5. **同批更新** `scripts/gate-baseline.json`（新增用例 → 基线同步，否则门禁的「TS 单测」步会红）；
+> 6. **同批把** `后台工具实施计划.md` 附录 B 的 **T09 条目**补上 AD1 / AD2 / AD5 三条接缝。
+>
+> **整改批次完成后**：
+> - **T09 ✅ 可以开工**（边界建议见 **§7H**；**接缝清单 11 条**，其中 **7 / 8 / 9** 必须已清）；
+> - **T10** 仍需等 T09 的出画 + **AD3** 清完（否则门禁 ① 会在脏工作树上跑，基线会把错画面固化成「正确」）。
+>
+> **本轮不改任何实现代码**（探针与临时改动已全部还原，`git status` 干净）；**只写**了 `AUDIT.md`
+> 与**因审计动作而过期的指针**（计划头部 + 附录 B 的 T08 / T09 条目、README 的两行）。
+
+---
+
+⚠️ **以下为第三十轮的头部 · 原文保留**
+
 # DanceTool 审计报告（第三十轮 · 2026-12-26 · AC1 ~ AC7 · **整改批次（Z1 / Z2 / AA1 ~ AA5 / AB1 ~ AB6）的复审**）
 
 > ✅ **本轮结论：✅ 通过，允许进入下一棒：T08**
