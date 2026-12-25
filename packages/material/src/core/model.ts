@@ -7,9 +7,19 @@
  *   → **player / 产品端只准 import 这个子路径**；
  *     需要「解析 + 校验整个包」的**导入边界**（工具端）才 import `@material/material/core`（它含解析器 → 含 ajv）。
  *
- * ⚠️ **读包路径**（审计 Y2）：`readMaterial` 在本子路径里 —— 它做「版本分派 + 降级 + 12 条硬校验 +
- *   轨长校验」，**不做** ajv 整包校验（校验属于**导入 / 入库边界**，不属于运行期读取路径）。
+ * ⚠️ **读包路径**（审计 Y2）：`readMaterial` 在本子路径里 —— 它做「版本分派 + 降级 + **运行期收窄**
+ *   + 12 条硬校验 + 轨长校验」，**不做** ajv 整包校验（校验属于**导入 / 入库边界**，不属于运行期读取路径）。
  *   → 产品端 / player **不必** import 解析器就能「读一个包」。
+ *
+ * ⚠️ **导出面是**显式清单**（审计 AA3 · P3）：本文件**逐个列出**导出的名字 ——
+ *   否则「清单（`实施方案.md` §4.2）与实际导出面」会**各说各话**（审计 Z9 同族）。
+ *   · 轨道：**只导接口** —— `FullTrack` / `RootTrack` / `TrackContext` **不导出**
+ *     （审计 AA4：`TrackContext` 让帧率与登记口变成调用方可任意指定的**公开构造参数**
+ *      → 覆盖记录可以登记进一个**脱离包**的数组 → 不报错）；
+ *   · 朝向原语：只导**公共 API**（`normalizeFacing` / `checkFacingFrameRange` / `appendFacingOverride`
+ *     是**内部管线零件**，不导出）；
+ *   · 读包路径：只导**入口** `readMaterial`（收窄 / 硬校验 / 建轨是**内部件**，
+ *     导出它们就能**绕过收窄**—— 审计 Z9）。
  *
  * ⚠️ **只导类型时**用 `import type { … } from '@material/material/core/model'` ——
  *   `verbatimModuleSyntax` 下 `import type` 会被**整条擦除**（连模块都不加载）。
@@ -20,12 +30,42 @@
 export * from './material.types.js';
 export * from './stride.js';
 export * from './errors.js';
-export * from './track.js';
-// 朝向原语（**无 ajv**）—— 8 点方位 / 覆盖记录 / 左右对调（审计 Y2 的派活前口径 · T06）。
-export * from './facing.js';
-// 读包路径（**无 ajv**）—— 版本分派 + 降级 + 12 条硬校验 + 轨长校验 + 组装。
-export * from './read.js';
+// 轨道视图：**只导接口**（审计 AA4 —— 构造器与 `TrackContext` 不导出，外部无法自造轨道、
+//   无法把登记口指到包外）。
+export {
+  type FullTrackView,
+  type RootPosition,
+  type RootTrackView,
+  type TrackView,
+  type TrackViewBase,
+  type Vec3,
+} from './track.js';
+// 朝向原语（**无 ajv**）—— 8 点方位 / 覆盖记录 / 左右对调 / 读侧区间原语（审计 Y2 · T06 · AB3 · AA1）。
+export {
+  FACING_8_LABELS,
+  type CoveredFrameRange,
+  type Facing8,
+  type FacingOverrideReason,
+  coveredFrameRanges,
+  facingIndex,
+  facingToPoints,
+  flipFacing,
+  getFacingDiscrete,
+  normalizeFacing,
+  recordFacingOverride,
+  snapFacingToSectorCenter,
+  swapLeftRight,
+} from './facing.js';
+// 读包路径（**无 ajv**）—— 只导**入口**（内部件不导出，审计 Z9）。
+export { readMaterial } from './read.js';
 // ⚠️ **显式导出优先于 `export *`**：`.material.types.js` 里也有一个叫 `Material` 的名字
 //   （生成物把根类型命名为 `Material` = `V1` 的别名）→ 这里的 `Material` 指向
 //   **运行时对象**（`实施方案.md` §4.2 的那一个）；**包类型用 `V1` 取**（两者是同一个类型）。
-export type { Material, ChoreoRuntime, ParseWarning } from './runtime.js';
+export type {
+  ChoreoRuntime,
+  Material,
+  ParseWarning,
+  ReadAnnotations,
+  ReadPackage,
+  RuntimeAnnotations,
+} from './runtime.js';

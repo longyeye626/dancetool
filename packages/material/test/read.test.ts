@@ -25,6 +25,21 @@ import {
   makeFullTrackBuffer,
 } from './helpers/base-package';
 
+/**
+ * 捕获错误（**不抛**）—— 反例要断言「错误类型 + 字段路径」，不是「抛了就算」。
+ *
+ * @param run 待执行的调用
+ * @returns 捕获到的错误（没抛则 `undefined`）
+ */
+function captureError(run: () => unknown): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
 describe('readMaterial · 正例（无 ajv 的读包路径）', () => {
   it('读出的运行时对象与 parseMaterial 的产物**逐字段一致**（同一份契约，不是第二份）', () => {
     const pkg = makeBasePackage();
@@ -107,20 +122,31 @@ describe('readMaterial · 拒绝型反例（该抛的必须抛）', () => {
 });
 
 describe('readMaterial · 边界（校验属于导入边界，不属于读包路径）', () => {
-  it('**schema 违例**（额外字段 / id 不合规）在读包路径上**不拦** —— 那是导入边界的 ajv 的活', () => {
-    // ⚠️ 这不是「读包路径不校验」的漏洞，而是**边界本身**：包入库前已经过 ajv 整包校验
-    //   （parseMaterial）→ 运行期读取路径不必重复（也不该把 ajv 拖进移动端 bundle）。
+  it('**schema 违例**（额外字段 / id 不合规）在读包路径上**被拒**（审计 Z1：不再静默穿过）', () => {
+    // ⚠️ **口径已变**（审计 Z1 · P2）：读包路径的**前提**是「包已过导入边界」，但那个前提
+    //   **可能不成立**（手改包 / CDN 被改 / 旧工具产出 / 产品端自己按 URL 读包）→
+    //   以前这类值**静默穿过** → 带着非法值一路走到渲染器且**不报错**。
+    // → 现在读包路径**自己拒收**它会透传给下游的字段（判据与 schema 同源，见 `core/schema-limits.ts`），
+    //   **不**把 ajv 拖进读包路径（那会让 X6 的收益当场归零）。
     const pkg: Record<string, unknown> = {
       ...makeBasePackage(),
       id: '不合规的 id',
       unexpected: 1,
-    };
+    } as unknown as Record<string, unknown>;
 
-    const read = readMaterial(pkg, makeBaseMotion());
+    // ① `id` 不合规 → `PackageShapeError`，**报出字段路径** `/id`。
+    const idError = captureError(() => readMaterial(pkg, makeBaseMotion()));
+    expect(idError).toBeInstanceOf(PackageShapeError);
+    expect((idError as PackageShapeError).path).toBe('/id');
 
-    expect(read.id).toBe('不合规的 id');
-    expect(read.tracks).toHaveLength(2);
-    // 对照：同一个包走**导入路径**必须被 ajv 拒收（证明两层职责确实不同）。
+    // ② 未知顶层字段 → `PackageShapeError`，报出 `/unexpected`。
+    const unknownError = captureError(() =>
+      readMaterial({ ...pkg, id: 'test_song__music_show__edit01' }, makeBaseMotion()),
+    );
+    expect(unknownError).toBeInstanceOf(PackageShapeError);
+    expect((unknownError as PackageShapeError).path).toBe('/unexpected');
+
+    // 对照：同一个包走**导入路径**同样被拒（两层职责一致，只是判据来源不同）。
     expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow();
   });
 });

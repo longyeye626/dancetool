@@ -14,7 +14,17 @@
  *   区间外的相邻帧（29 / 45）**必须被检查**。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,21 +35,42 @@ import { HardCheckError, SchemaValidationError } from '../src/core/errors';
 import { parseMaterial } from '../src/core/index';
 import type { Skeleton } from '../src/core/material.types';
 import { readMaterial } from '../src/core/read';
-import { facingIndex } from '../src/core/model';
+import { coveredFrameRanges, facingIndex } from '../src/core/model';
 import { FULL_STRIDE, ROOT_STRIDE } from '../src/core/stride';
 import {
   HEAD_TOP_COMPENSATION,
+  REFERENCE_POSE,
   SCALE,
   dcos,
+  deriveHipHeight,
   dsin,
   generateFixtures,
 } from '../fixtures/make-fixtures';
+import type { Pose } from '../fixtures/make-fixtures';
 
 /** fixtures 目录（测试文件在 `test/`，fixture 在同级 `fixtures/`）。 */
 const FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 
 /** 四个 fixture 名。 */
 const FIXTURE_NAMES = ['v1-minimal', 'v1-full', 'v1-no-formation', 'v1-empty'] as const;
+
+/**
+ * **特征点表**（审计 AB2）—— 归约与折叠分支**必经**的点。
+ *
+ * ⚠️ 旧版的「32 点等距网格」实测**一个特征点都没盖到** → 两个分支从未被断言触及。
+ */
+const FEATURE_POINTS = [
+  0,
+  Math.PI / 2,
+  -Math.PI / 2,
+  Math.PI,
+  -Math.PI,
+  (3 * Math.PI) / 2,
+  (-3 * Math.PI) / 2,
+  2 * Math.PI,
+  -2 * Math.PI,
+  12.46,
+] as const;
 
 /** fixture 名（联合类型）。 */
 type FixtureName = (typeof FIXTURE_NAMES)[number];
@@ -129,6 +160,17 @@ function captureError(run: () => unknown): unknown {
 }
 
 /**
+ * 把 `unknown` **显式收窄**成数组（读包路径**不保证**教学标注 —— 审计 Z1）。
+ *
+ * @param value 待收窄的值
+ * @returns 数组（不是数组就抛错）
+ */
+function narrowArray(value: unknown): readonly unknown[] {
+  if (!Array.isArray(value)) throw new Error(`不是数组：${JSON.stringify(value)}`);
+  return value as readonly unknown[];
+}
+
+/**
  * 不变式 ⑧：`normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))`。
  *
  * @param track full 轨视图
@@ -162,6 +204,10 @@ function invariantEightHolds(
 /**
  * 某成员的**覆盖帧区间**（秒 → 帧，**半开** `[start, end)`）。
  *
+ * ⚠️ **不再自带实现**（审计 AB3）：读侧原语住在 **core**（`coveredFrameRanges`）→
+ *   测试**必须**调它，否则就是「再实现一遍」→ 闭区间实现不会被任何门禁抓住
+ *   → 不变式 ⑧ 的覆盖率悄悄变低且**不报错**。
+ *
  * @param overrides 覆盖记录
  * @param memberId 成员 id
  * @param fps 帧率（秒⁻¹）
@@ -172,12 +218,16 @@ function coveredFrames(
   memberId: string,
   fps: number,
 ): { start: number; end: number }[] {
-  return overrides
-    .filter((record) => record.member_id === memberId)
-    .map((record) => ({
-      start: Math.round(record.start * fps),
-      end: Math.round(record.end * fps),
-    }));
+  return coveredFrameRanges(
+    overrides.map((record) => ({
+      member_id: record.member_id,
+      start: record.start,
+      end: record.end,
+      reason: 'manual_flip' as const,
+    })),
+    fps,
+    memberId,
+  );
 }
 
 /**
@@ -200,6 +250,42 @@ function snapshotFixtures(root: string): Record<string, string> {
 }
 
 /**
+ * 取文件内容（**文本文件先归一化行尾**）—— 审计 AB1。
+ *
+ * ⚠️ **为什么必须归一化**：仓根的 `.gitattributes` 已把 fixture 的 JSON 钉成 LF，
+ *   但**贡献者本机的 `core.autocrlf` 不可控** → 比对必须**与行尾无关**，
+ *   否则「Windows 检出态 vs 生成器产出」会逐字节不等（**内容其实一样**，只是行尾不同）。
+ * ⚠️ **`.bin` 一律按原始字节**（二进制**不得**归一化 —— 归一化会掩盖真正的字节差异）。
+ *
+ * @param path 文件路径
+ * @returns 文件内容（文本文件已归一化为 LF）
+ */
+function readContent(path: string): Buffer {
+  const bytes = readFileSync(path);
+  if (!path.endsWith('.json')) return bytes;
+  return Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+}
+
+/**
+ * 复制一个目录（**递归**）—— 用于「模拟另一种行尾的工作树」。
+ *
+ * @param source 源目录
+ * @param target 目标目录
+ */
+function copyDirectory(source: string, target: string): void {
+  mkdirSync(target, { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name);
+    const to = join(target, entry.name);
+    if (entry.isDirectory()) {
+      copyDirectory(from, to);
+      continue;
+    }
+    copyFileSync(from, to);
+  }
+}
+
+/**
  * 取一个目录的「内容指纹」（相对路径 → sha256）。
  *
  * @param root 目录
@@ -218,7 +304,7 @@ function snapshotDirectory(root: string): Record<string, string> {
         continue;
       }
       const key = path.slice(root.length + 1).split('\\').join('/');
-      result[key] = createHash('sha256').update(readFileSync(path)).digest('hex');
+      result[key] = createHash('sha256').update(readContent(path)).digest('hex');
     }
   };
   walk(root);
@@ -257,9 +343,11 @@ describe('fixture · 导入边界（parseMaterial = ajv 整包 + 12 条硬校验
     expect(material.tracks.map((track) => track.kind)).toEqual(['full', 'root', 'root']);
     expect(material.choreo.members).toHaveLength(3);
     expect(material.choreo.formation_events).toHaveLength(2);
-    expect(material.annotations?.sections).toHaveLength(1);
+    // ⚠️ 教学标注（`sections` / `point_part` / `cues`）在读包路径**不校验** → 类型是 `unknown`
+    //   （审计 Z1：读包路径只保证自己透传的那些字段）→ 这里**显式收窄**再用。
+    expect(narrowArray(material.annotations?.sections)).toHaveLength(1);
     expect(material.annotations?.point_part).toBeDefined();
-    expect(material.annotations?.cues?.length).toBeGreaterThanOrEqual(1);
+    expect(narrowArray(material.annotations?.cues).length).toBeGreaterThanOrEqual(1);
     expect(material.annotations?.facing_overrides).toHaveLength(1);
     expect(material.derived?.landscape_video).toBe('derived/landscape.mp4');
     expect(material.derived?.portrait_video).toBe('derived/portrait.mp4');
@@ -511,6 +599,50 @@ describe('fixture · 接地（脚着地假设）', () => {
   });
 });
 
+describe('fixture · 髋高是**推导值**（审计 AB5）', () => {
+  it('参考姿态的脚（相对髋部）抬高 2 cm → 推导出的髋高**自动跟随**（降 2 cm：脚仍要落在地面上）', () => {
+    // ⚠️ **方向**：脚相对髋部抬高 → 身体要**下移**才接得住脚 → 髋高**降低**。
+    //   关键不是方向，而是「**髋高是推导出来的**」—— 写死它就做不到这一点（审计 AB5）。
+    const base = deriveHipHeight(REFERENCE_POSE);
+    const raised: Pose = {
+      ...REFERENCE_POSE,
+      l_toe: [REFERENCE_POSE.l_toe[0], REFERENCE_POSE.l_toe[1] + 0.02, REFERENCE_POSE.l_toe[2]],
+      r_toe: [REFERENCE_POSE.r_toe[0], REFERENCE_POSE.r_toe[1] + 0.02, REFERENCE_POSE.r_toe[2]],
+    };
+
+    expect(deriveHipHeight(raised)).toBeCloseTo(base - 0.02, 12);
+  });
+
+  it('参考姿态的推导髋高 = 0.95 m（`AGENTS.md` §3.1：hip_height = −min(脚部 local_y)）', () => {
+    expect(deriveHipHeight(REFERENCE_POSE)).toBeCloseTo(0.95, 12);
+  });
+
+  it.each([...FIXTURE_NAMES])('%s：逐帧「髋高 ≡ −min(脚部 y)」且「最低脚 ≡ 0」', (name) => {
+    const { pkg, motion } = loadFixture(name);
+    const material = parseMaterial(pkg, motion);
+
+    for (const track of material.tracks) {
+      if (track.kind !== 'full') continue;
+      const skeleton = track.skeleton;
+      const footJoints = ['l_ankle', 'r_ankle', 'l_toe', 'r_toe'].map((joint) =>
+        jointIndex(skeleton, joint as JointName),
+      );
+      const hips = jointIndex(skeleton, 'hips');
+      for (let frame = 0; frame < track.frameCount; frame += 1) {
+        const lowest = Math.min(
+          ...footJoints.map((joint) => track.getPosition(frame, joint).y),
+        );
+        const hipY = track.getPosition(frame, hips).y;
+        // ① 髋高 = 髋的 y − min(脚部 y)（**推导值** —— 不是写死的常量；
+        //    `AGENTS.md` §3.1 的 `hip_height(t)` 就是这个「髋相对脚的高度」）。
+        expect(hipY - lowest).toBeCloseTo(deriveHipHeight(REFERENCE_POSE), 6);
+        // ② 脚着地：最低脚落在 y = 0。
+        expect(lowest).toBeCloseTo(0, 6);
+      }
+    }
+  });
+});
+
 describe('fixture · 右手系（手性）', () => {
   it.each([...FIXTURE_NAMES])('%s：l_* 在 +X、r_* 在 −X；双肩严格关于 YZ 平面对称', (name) => {
     const { pkg, motion } = loadFixture(name);
@@ -581,7 +713,7 @@ describe('fixture · 元数据与实际产物一致', () => {
     const { pkg, motion, meta } = loadFixture(name);
     const material = parseMaterial(pkg, motion);
 
-    expect(meta.generator).toBe('make-fixtures.ts@1');
+    expect(meta.generator).toBe('make-fixtures.ts@2');
     expect(meta.fps).toBe(material.choreo.fps);
     expect(meta.frame_count).toBe(material.choreo.frame_count);
     expect(meta.tracks).toHaveLength(material.tracks.length);
@@ -624,12 +756,55 @@ describe('fixture · 确定性', () => {
     }
   });
 
-  it('确定性原语 dsin / dcos 与 Math.sin / Math.cos 的偏差 < 1e-12', () => {
-    for (let index = 0; index < 32; index += 1) {
-      const x = -3 + index * 0.2;
-      expect(Math.abs(dsin(x) - Math.sin(x))).toBeLessThan(1e-12);
-      expect(Math.abs(dcos(x) - Math.cos(x))).toBeLessThan(1e-12);
+  it('已入库产物的比对**与行尾无关**（CRLF 工作树与 LF 工作树同判）', () => {
+    // ⚠️ **反例（审计 AB1 · P1）**：Windows 的 `core.autocrlf=true` 会把工作树里的 fixture JSON
+    //   写成 CRLF → 若比对**不归一化行尾**，「生成器的产出与已入库产物逐字节一致」那条断言
+    //   在 Windows 上**必红**（**内容其实一样**，只是行尾不同）→ 门禁的「TS 单测」步红。
+    // → 这里把仓库里的 4 个 fixture **原样复制**到临时目录并把 JSON 改成 CRLF，
+    //   断言「归一化后的指纹」与仓库里的**完全一致**（= 行尾无关）。
+    const root = mkdtempSync(join(tmpdir(), 'dancetool-crlf-'));
+    try {
+      for (const name of FIXTURE_NAMES) {
+        copyDirectory(join(FIXTURES_DIR, name), join(root, name));
+      }
+      for (const name of FIXTURE_NAMES) {
+        for (const file of ['package.json', 'fixture-meta.json']) {
+          const path = join(root, name, file);
+          const text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
+          writeFileSync(path, text, 'utf8');
+        }
+      }
+      expect(snapshotFixtures(root)).toEqual(snapshotFixtures(FIXTURES_DIR));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('确定性原语 dsin / dcos 与 Math.sin / Math.cos 的偏差 < 1e-15（特征点表）', () => {
+    // ⚠️ **特征点表**（审计 AB2）：旧版用「32 点等距网格」—— 实测**一个特征点都没盖到**
+    //   → 归约分支（`[-π, π)`）与折叠分支（`±π/2`）**从未被断言触及**，
+    //   而且「折叠分支写反」时**没有任何断言会红**。
+    for (const x of FEATURE_POINTS) {
+      expect(Math.abs(dsin(x) - Math.sin(x))).toBeLessThan(1e-15);
+      expect(Math.abs(dcos(x) - Math.cos(x))).toBeLessThan(1e-15);
+    }
+  });
+
+  it('**归约不变式**：dsin(x + 2π) ≡ dsin(x)（大 x 上也成立）', () => {
+    for (const x of FEATURE_POINTS) {
+      expect(dsin(x + 2 * Math.PI)).toBeCloseTo(dsin(x), 12);
+    }
+  });
+
+  it('**折叠不变式**：dsin(π − a) ≡ dsin(a)（折叠分支写反 → 这里立刻变红）', () => {
+    for (const a of [0, 0.3, 1, Math.PI / 4, Math.PI / 2 - 0.001]) {
+      expect(dsin(Math.PI - a)).toBeCloseTo(dsin(a), 12);
+    }
+  });
+
+  it('**归约分支**真的被走到（|x| > π 时先归约到 [-π, π)）', () => {
+    // 12.46 rad ≈ 3.98π → 必须经过「归约」这一支（审计 AB2 点名的特征点）。
+    expect(dsin(12.46)).toBeCloseTo(dsin(12.46 - 2 * Math.PI * 3), 12);
   });
 });
 

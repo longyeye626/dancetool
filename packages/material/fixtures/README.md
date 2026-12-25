@@ -212,7 +212,18 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
   否则 CI 的 diff 门禁每次都会红。
 - 生成物**提交进仓库**（不能靠脚本临时生成）——否则门禁每次跑出来的都不一样
   （`实施方案.md` §9.2.1）。
-- 重新生成必须**幂等**：`pnpm -F @material/material fixtures` 连跑两次，`git diff` 必须为空。
+- 重新生成必须**幂等** —— **两条判据都要过**（审计 AB1 · P1）：
+  1. **内容判据**：`pnpm -F @material/material fixtures` 连跑两次 → `git diff --exit-code` **退出码 0**（内容不变）；
+  2. **状态判据**：同一命令跑完后 `git status --porcelain` **为空**（工作树不脏）。
+  ⚠️ **为什么两条都要**：只有内容判据时，Windows（`core.autocrlf=true`）上「内容一致但行尾不同」
+     会让 `git status` 报出一串**假 M** → 团队的本能反应是「再生成一次并提交」或「把这一步跳过」
+     → **fixture 基线（本项目最贵的东西）的门禁被稀释**；只有状态判据时，换一台机器 /
+     换一个 `core.autocrlf` 设置就会**假红**。
+- ⚠️ **行尾必须钉死**（审计 AB1）：仓根的 **`.gitattributes`** 把 `packages/material/fixtures/**/*.json`
+  钉成 `text eol=lf`、把 `*.bin` 钉成 `binary` → **检出态与生成器产出逐字节相同**，
+  **Windows 与 Linux 的结论一致**。
+  单测侧另有**行尾无关**的兜底（`fixtures.test.ts` 的「比对与行尾无关」用例）——
+  **贡献者本机的 `core.autocrlf` 不可控** → **仓库内容不能依赖它**。
 - ⚠️ **落地补充（T07）**：`Math.sin` / `Math.cos` **也**不能用 —— 它们的**末位**在不同 JS 引擎上可能差 1 ulp
   → 同一命令在两台机器上可能产出**差几个字节**的二进制 → CI 的 diff 门禁反复变红。
   → 生成器改用**只含四则运算的泰勒级数** `dsin` / `dcos`（归约到 `[-π/2, π/2]` 后取到 `x²¹` 项
@@ -228,7 +239,7 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 ~~~json
 {
   "fixture": "v1-full",
-  "generator": "make-fixtures.ts@1",
+  "generator": "make-fixtures.ts@2",
   "fps": 30,
   "frame_count": 120,
   "tracks": [
@@ -464,4 +475,22 @@ fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证�
 - **镜像守门 ① 未实现**（属 **T10**）—— 见 §5.2 的时序澄清；T07 只给**数据** + **数据级**的手性守门。
 - **审计 AA1 的写入侧口径未动**（「点位在**落盘值**上算」+ 写入侧先量化 / 先吸附）→ **T08 开工前必须清**。
   本批只保证 fixture 的 `facing` 取**扇区中心**（0 与 π），且**写盘后仍离边界 ≥ 1e-3 弧度**。
+
+**D. 行尾与幂等（审计 AB1 · 2026-12-26 整改）**
+
+| 项 | 事实 |
+|---|---|
+| 行尾策略 | 仓根 **`.gitattributes`**：`*.bin binary` + `packages/material/fixtures/**/*.json text eol=lf` → **检出态与生成器产出逐字节相同**（Windows / Linux 一致） |
+| 比对口径 | `fixtures.test.ts` 的内容指纹**先归一化行尾**（只对 `.json`；`.bin` 按原始字节）→ **比对与行尾无关** |
+| 反例 | 「比对与行尾无关」用例：把 4 个 fixture 原样复制到临时目录并把 JSON 改成 **CRLF** → 指纹**仍与仓库里的完全一致**（= 行尾无关） |
+| 幂等判据 | **两条**：`git diff --exit-code` 退出码 **0**（内容）**且** `git status --porcelain` **为空**（状态） |
+
+**E. 确定性原语与髋高（审计 AB2 / AB5 · 2026-12-26 整改）**
+
+| 项 | 事实 |
+|---|---|
+| `dsin` / `dcos` 的口径 | 泰勒级数（归约到 `[-π/2, π/2]` 后取到 `x²¹` 项）→ **截断 < 1e-18**；**实测**最大绝对误差 **≈ 2.5e-15**（`dsin` ≈ 7.8e-16）—— **主导项是「舍入」不是「截断」**（原文把舍入误记成截断，审计 AB2 更正） |
+| 断言覆盖 | **特征点表**（0 / ±π/2 / ±π / ±3π/2 / ±2π / ±12.46）+ **归约不变式**（`dsin(x + 2π) ≡ dsin(x)`）+ **折叠不变式**（`dsin(π − a) ≡ dsin(a)`），阈值 **1e-15**（旧版的 32 点等距网格**一个特征点都没盖到** → 两个分支从未被断言触及） |
+| 髋高 | **推导值**：参考姿态只描述**相对几何**（局部原点在髋部），绝对高度由 `deriveHipHeight` 推导（= `AGENTS.md` §3.1 的 `hip_height(t)` = −min(脚部 local_y)）→ **不再有写死的 0.95** |
+| 生成器版本 | `make-fixtures.ts@1` → **`make-fixtures.ts@2`**（算法变更 → 递增）；**`.bin` 逐字节不变**（推导出的髋高恰等于旧写死值 → 产出对「参考姿态怎么表达」**不敏感**） |
 

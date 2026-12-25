@@ -1711,7 +1711,53 @@ function collectModuleDependencies(file) {
     record(match[1] ?? '');
     match = dynamicRe.exec(code);
   }
+  // ⚠️ **CommonJS 风格的 `require('x')`**（审计 Z2 · P2）：本仓是**纯 ESM**，这种写法**没有合法用途**；
+  //   但它在 Node ESM 里**合法**（且 `@types/node` 让它在 TS 里**类型检查通过**）→
+  //   它能**绕过**「import 图」的门禁 → 「`core/model` 的可达集不含 ajv」这条保证**可以被一行代码绕过**，
+  //   而门禁**照样绿**。→ 这里把它**记成运行期依赖**（与 `import 'x'` 同等对待）。
+  const requireRe = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  match = requireRe.exec(code);
+  while (match !== null) {
+    record(match[1] ?? '');
+    match = requireRe.exec(code);
+  }
+  // ⚠️ `createRequire(import.meta.url)('x')` —— 同一族的写法。
+  const createRequireRe = /\bcreateRequire\s*\([^)]*\)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  match = createRequireRe.exec(code);
+  while (match !== null) {
+    record(match[1] ?? '');
+    match = createRequireRe.exec(code);
+  }
   return { relative: relativeDeps, packages, jsonFiles };
+}
+
+/**
+ * 找出一个文件里的 **CommonJS 风格的加载**（`require` / `createRequire`）。
+ *
+ * ⚠️ **为什么禁**（审计 Z2 · P2）：本仓是**纯 ESM** → 这两种写法**没有合法用途**；
+ *   而它们能绕过「import 图」的门禁（`require('ajv')` / `createRequire(import.meta.url)('ajv')`
+ *   在 Node ESM 里**合法**，且 `@types/node` 让它在 TS 里**类型检查通过**）→
+ *   「`core/model` 的可达集不含 ajv」这条保证**可以被一行代码绕过**，而门禁**照样绿**。
+ * ⚠️ **匹配的是「`require` 后紧跟 `(`」**（`\brequire\s*\(`）——
+ *   本仓自己的 `requireObject(...)` / `requireNumber(...)` 这类**函数名**不会误命中。
+ *
+ * @param {string} file 相对仓库根的文件路径
+ * @returns {string[]} 命中的写法（原文片段）
+ */
+function findCommonJsLoaders(file) {
+  const raw = readFileSync(join(ROOT, file), 'utf8');
+  // ⚠️ **剥注释、保留字符串**（`require` 的参数就在字符串里）。
+  const code = stripCommentsAndStrings(raw, { keepStrings: true });
+  const hits = [];
+  const patterns = [/\brequire\s*\(/g, /\bcreateRequire\b/g];
+  for (const pattern of patterns) {
+    let match = pattern.exec(code);
+    while (match !== null) {
+      hits.push(match[0].trim());
+      match = pattern.exec(code);
+    }
+  }
+  return hits;
 }
 
 /**
@@ -1858,6 +1904,25 @@ function collectExportNames(file, visited = new Set()) {
 function stepImportBoundary() {
   // ① 无 ajv 入口的可达集。
   const graph = collectReachableModules(CORE_MODEL_ENTRY);
+  // ⚠️ **硬规则**（审计 Z2 · P2）：可达模块里**禁止出现 `require` / `createRequire`** ——
+  //   本仓是纯 ESM，这两种写法**没有合法用途**，而它们能绕过「import 图」这条门禁。
+  //   （只补 `require('x')` 的**依赖识别**还不够：`createRequire(...)` 的结果可以存在变量里
+  //   → 静态扫描看不见调用 → 只能靠这条**禁止令**。）
+  const loaderViolations = [];
+  for (const file of graph.files) {
+    const hits = findCommonJsLoaders(file);
+    if (hits.length > 0) loaderViolations.push(file + '（' + hits.join('、') + '）');
+  }
+  if (loaderViolations.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        CORE_MODEL_ENTRY + ' 的可达模块里出现了 **CommonJS 风格的加载**：' +
+        loaderViolations.join('、') + ' —— 本仓是纯 ESM，这两种写法没有合法用途；' +
+        '而它们能绕过「import 图」的门禁（`require(\'ajv\')` 在 Node ESM 里合法且类型检查通过）→ ' +
+        '「可达集不含 ajv」这条保证会被一行代码绕过，而门禁照样绿（审计 Z2）。',
+    };
+  }
   const ajvHits = graph.packages.filter((item) => AJV_PACKAGE_NAMES.includes(item.name));
   const jsonHits = graph.jsonFiles;
   if (ajvHits.length > 0 || jsonHits.length > 0) {

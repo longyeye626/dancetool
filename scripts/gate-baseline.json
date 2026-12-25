@@ -4,9 +4,9 @@
     {
       "name": "@material/material",
       "path": "packages/material",
-      "testFiles": 6,
-      "testCases": 124,
-      "note": "导入路径 31 例（版本分派 / ajv 整包校验 / 12 条硬校验 / 轨长 / 往返等价）+ 读包路径 9 例（审计 Y2 的无 ajv 读包路径）+ ajv 惰性编译探针 1 例（import ≠ 编译）+ **朝向原语 40 例**（T06：8 个扇区边界各一条 / 舞者口径 / 唯一实现路径 / getFacingDiscrete / flipFacing / recordFacingOverride / swapLeftRight 手性 + 不登记 / C2 的覆盖记录字段反例 / 区间越界）+ **fixture 43 例**（T07：4 个 fixture 过 parseMaterial / readMaterial ≡ parseMaterial 逐字段一致 / 每个 fixture 各一条反例（错误类型 + 字段路径）/ 不变式 ⑧（按 facing_overrides 跳过，且断言被跳过的帧**确实违反**）/ 半开区间（帧 29 / 45 必被检查）/ 接地（脚趾）/ 右手系 / scale 整段常量 / facing 不落扇区边界（AA1）/ 元数据三方一致 / 确定性（连跑两次 + 与入库产物逐字节一致））"
+      "testFiles": 8,
+      "testCases": 183,
+      "note": "导入路径 31 例（版本分派 / ajv 整包校验 / 12 条硬校验 / 轨长 / 往返等价）+ 读包路径 9 例（审计 Y2 的无 ajv 读包路径）+ ajv 惰性编译探针 1 例（import ≠ 编译）+ **朝向原语 40 例**（T06：8 个扇区边界各一条 / 舞者口径 / 唯一实现路径 / getFacingDiscrete / flipFacing / recordFacingOverride / swapLeftRight 手性 + 不登记 / C2 的覆盖记录字段反例 / 区间越界）+ **fixture 53 例**（T07：4 个 fixture 过 parseMaterial / readMaterial ≡ parseMaterial 逐字段一致 / 每个 fixture 各一条反例（错误类型 + 字段路径）/ 不变式 ⑧（按 facing_overrides 跳过，且断言被跳过的帧**确实违反**）/ 半开区间（帧 29 / 45 必被检查）/ 接地（脚趾）/ 右手系 / scale 整段常量 / facing 不落扇区边界（AA1）/ 元数据三方一致 / 确定性（连跑两次 + 与入库产物逐字节一致）+ **AB1 行尾无关**（CRLF 检出态指纹一致）/ **AB2 特征点表 + 归约 / 折叠不变式** / **AB5 髋高是推导值**（逐帧「髋高 ≡ 髋 y − min(脚 y)」））+ **读包路径收窄 35 例**（审计 Z1：30 个非法值**逐条**被拒（错误类型 + 字段路径）+ 1 条「不保证」（B12：角色语义 schema 表达不了）+ 类型不得过度承诺（`ReadPackage` ≠ `V1`））+ **判据表同源 6 例**（审计 Z1：镜像 ↔ `schema/material.schema.json` 逐条比对，schema 一改即红）+ **朝向新增 8 例**（AA1 的 float32 路径 8/8 + 「不吸附则 4/8 翻面」/ AA5 零长区间被拒 / AB3 读侧原语 `coveredFrameRanges`）"
     },
     {
       "name": "tool-web",

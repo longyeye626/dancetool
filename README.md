@@ -114,14 +114,10 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 > **不用 `Math.random` / `Math.sin`**）+ 4 个 fixture（`v1-minimal` / `v1-full` / `v1-no-formation` /
 > `v1-empty`；含 `package.json` + `motion/*.bin` + `fixture-meta.json`）+ 首批 fixture 单测 **43 例** ——
 > 逐条见 `后台工具实施计划.md` 头部的「✅ T07 实施记录」。
-> **下一棒：整改批次**（清 **Z1 / Z2 / AA1** + **AB1 ~ AB6** —— 第二十九轮审计的新发现）→ **通过并经复审后 → T08**
-> （`@material/player`：Transport（宿主注入时钟）+ ViewState + 场景 + 人偶剪影 +
-> resolvePresentation（用户 > deviceTier）+ resolveFraming）**。
-> ⚠️ **T08 开工前必须清 Z1 / Z2**（第二十七轮的 2 个 P2，**本轮未清**）**+ AA1**
-> （第二十八轮的 P2：float32 落盘后 4/8 的扇区边界会翻 → **写入侧口径**必须先钉死）**+ 本轮 AB1（P1：Windows 全新检出 → 项目自己的单测红 1 条）/ AB2 ~ AB6**。
-> resolvePresentation（用户 > deviceTier）+ resolveFraming）**。
-> ⚠️ **T08 开工前必须清 Z1 / Z2**（第二十七轮的 2 个 P2，**本轮未清**）**+ AA1**
-> （第二十八轮的 P2：float32 落盘后 4/8 的扇区边界会翻 → **写入侧口径**必须先钉死）。
+> **整改批次（Z1 / Z2 / AA1 ~ AA5 / AB1 ~ AB6）已由实施方于 2026-12-26 落地**（12 条逐条落点与实测见
+> `后台工具实施计划.md` 的「✅ 整改批次实施记录」与 `AUDIT.md` §7E）—— **数据契约零变化**。
+> **下一棒：T08**（`@material/player`：Transport（宿主注入时钟）+ ViewState + 场景 + 人偶剪影 +
+> resolvePresentation（用户 > deviceTier）+ resolveFraming）—— **待审计复审**；**T08 及以后尚未开工**。
 
 ## 文档
 

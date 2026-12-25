@@ -2424,6 +2424,38 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 - **该做**：清 Z1 / Z2 / AA1 + AB1 ~ AB6；补 `.gitattributes`；补读侧原语与分支覆盖断言；把 `hip_height` 改成推导值并**同批重生成 fixture**；更新台账与计划条目。
 - **不得做**：**不得**改 `schema/material.schema.json` 的字段集（要改 → 走 `AGENTS.md` §11 三步）；**不得**改 `schema_version`；**不得**顺手实现 **T08**（player）或 **T10**（视觉基线 / 镜像守门 ①）的**实现**（AB6 只要求**把判据写进 T10 条目**）；**不得**手改 `packages/material/src/core/material.types.ts`（生成物）；**不得**把 fixture 的二进制**只改一半**（AB5 的重生成必须 4 个 fixture **同批**提交）。
 
+## 7E. 实施方整改执行记录（第二十九轮整改批次 · 2026-12-26）
+
+> ⚠️ **本节是「实施方」的执行记录**，**不是审计判定** —— §2B / §2C / §2D 的**发现原文一律保留**，
+> **是否闭环由审计方判定**（本节**不**改任何发现的状态类表述）。
+> 落点清单与验收判据见 `后台工具实施计划.md` 的「✅ 整改批次实施记录」。
+
+**本批范围**：**Z1 / Z2 / AA1 ~ AA5 / AB1 ~ AB6**（12 条）—— 对应 §7D.1 的整改批次清单。
+
+| 发现 | 实施方做了什么（落点） | 实施方自测 |
+|---|---|---|
+| **Z1** | 新增 `packages/material/src/core/schema-limits.ts`（schema 的**镜像**）+ `core/read.ts` 的**运行期收窄**（`narrowV1`）+ `core/runtime.ts` 的 **`ReadPackage`**（`Material.pkg` **不再是 `V1`**）+ 新增 `test/read-narrowing.test.ts`（**31 条逐条反例**）+ 新增 `test/schema-limits.test.ts`（**镜像 ↔ schema 同源契约**） | 30 条**拒收**（错误类型 + 字段路径）+ **B12** 登记为「不保证」；类型层断言 `ReadPackage` **不能**被当成 `V1` |
+| **Z2** | `scripts/check.mjs`：`collectModuleDependencies` 识别 `require('x')` / `createRequire(...)(...)`；门禁 ⑭ ① 加**硬规则**（可达模块里禁止 `require` / `createRequire`） | **实测**：注入 `require('ajv')` → 门禁 ⑭ **红**并点名文件；复原 → 绿 |
+| **AA1** | `core/facing.ts` 新增 **`snapFacingToSectorCenter`**（写入侧吸附）+ `实施方案.md` §4.2 写死**写入侧口径** + `facing.test.ts` 增 **float32 路径**用例 | 8 个边界在 float32 下**全部命中**；附「不吸附则 **4/8** 翻面」对照用例 |
+| **AA2** | `实施方案.md` §3.2 / 计划 §4.4 登记**落包口径**（读包后 `annotations` 恒存在 → 导出**原样带出**） | 登记（**不**改数据契约） |
+| **AA3** | `core/model.ts` 改成**显式导出清单** + `实施方案.md` §4.2 清单同步 | 清单与实际导出面**一致** |
+| **AA4** | `core/model.ts` **不导出** `FullTrack` / `RootTrack` / **`TrackContext`**（只导接口） | 外部**无法**自造轨道 / 把登记口指到包外 |
+| **AA5** | `checkFacingFrameRange` 改成 `start >= end` 即拒 | 反例用例（`flipFacing(5,5)` / `recordFacingOverride(5,5)` 均抛错） |
+| **AB1** | 仓根 **`.gitattributes`** + `fixtures.test.ts` 的**行尾无关**指纹 + **CRLF 检出态反例** + `fixtures/README.md` §5.4 的**两条幂等判据** | 生成器跑完后 `git status --porcelain` **空** + `git diff --exit-code` **0**；CRLF 工作树**指纹一致** |
+| **AB2** | `fixtures.test.ts` 的**特征点表** + **归约 / 折叠不变式**；`make-fixtures.ts` 的误差口径更正 | 阈值 1e-15；两个分支**都被断言触及** |
+| **AB3** | `core/facing.ts` 新增**读侧原语 `coveredFrameRanges`**（从 `core/model` 导出）+ `fixtures.test.ts` 改为调用它 + 文档口径同步 | 半开语义（帧 44 在区间内、帧 45 不在） |
+| **AB4** | T07 实施记录里那条**划掉**并写明「**已核实：`Date` 是 `string` 的别名 → 类型与运行期一致 → 无风险**」 | 登记（非缺陷） |
+| **AB5** | `make-fixtures.ts`：参考姿态改**局部坐标** + **新原语 `deriveHipHeight`** + `liftPose` 接地 + **重生成 4 个 fixture** + `generator` **递增** | `.bin` 逐字节**不变**（推导值恰等于旧写死值）；逐帧「髋高 ≡ 髋 y − min(脚 y)」**绿** |
+| **AB6** | 计划附录 B 的 **T10 条目**：判据写死为「**颜色（解剖学左右）+ 几何（非对称特征）双证据**」 | 只写判据，**不实现**镜像守门 |
+
+**本批的边界**（如实登记）：
+
+- **数据契约零变化**：`schema/material.schema.json` **0 行改动**、两个生成物**未重生成**、`schema_version` **未递增** → `AGENTS.md` §11 的红线顺序**不触发**；**`AGENTS.md` 未出现在改动清单里**。
+- **未推进 T08 及以后**：player（T08）/ `renderAt`（T09）/ 视觉基线 + **镜像守门 ①**（T10）/ 导出（T27）**均未开始**。
+- **未新增 / 未删除门禁道数**（`GATE_REGISTRY` 仍是 15 道；计划 §12.1 的机器可读计数行不变）—— 本批只在**既有门禁内加严**。
+
+---
+
 ## 附录 A：第二十轮的发现原文（T1 ~ T3 · 2026-12-22 · **原文保留** · **已于 2026-12-23 闭环**）
 
 > 📌 **本附录是第二十轮（52331c7 之后的审计轮）的原文，逐字保留**（审计轨迹不删）。

@@ -1,7 +1,7 @@
 /**
  * **读包路径**（`@material/material/core/model` 的一部分）—— **不含 ajv**。
  *
- * ⚠️ **为什么要有这条路径**（审计 Y2）：产品端（移动优先）与 `@material/player`（共享渲染器）
+ * ⚠️ **为什么要有这条路径**（审计 Y2）：产品端（移动优先）与 `@material/player`
  *   要**读一个包**（manifest + `.bin` → 轨道视图），但**不需要** ajv 整包校验 ——
  *   校验属于**导入 / 入库边界**（工具端把素材收进来时做一次），不属于**运行期读取路径**。
  *   → 若没有这条路径，player 只能 import `@material/material/core`（含解析器 → 含 ajv）
@@ -12,16 +12,20 @@
  *
  * ⚠️ **读包路径 ≠ 导入路径，两者只差「ajv 整包校验」这一步**：
  *   · 导入路径（工具端）：`parseMaterial` = 版本分派 → 降级 → **ajv 整包校验** → 12 条硬校验 → 轨长校验；
- *   · 读包路径（产品端 / player）：`readMaterial` = 版本分派 → 降级 → **（无 ajv）** → 12 条硬校验 → 轨长校验。
- *   降级 / 12 条硬校验 / 轨长校验 / 组装**共用本文件的同一份实现** → **不会分叉成两份真相源**。
+ *   · 读包路径（产品端 / player）：`readMaterial` = 版本分派 → 降级 → **（无 ajv）** → **收窄** → 12 条硬校验 → 轨长校验。
+ *   降级 / 收窄 / 12 条硬校验 / 轨长校验 / 组装**共用本文件的同一份实现** → **不会分叉成两份真相源**。
  *
  * ⚠️ **读包路径仍然会抛错**（不是「什么都放行」）：
  *   · **未识别的 `schema_version`** → `UnsupportedSchemaVersionError`（`AGENTS.md` §3.4 规则 7 / 规则 8）；
  *   · **轨长不符**（`.bin` 的帧数 ≠ `frame_count − start_index`）→ `TrackDataError`（`AGENTS.md` §3.3）；
  *   · **12 条硬校验**不通过 → `HardCheckError`；
- *   · **包的基本形状不对**（读包路径要用的字段缺失 / 类型不对）→ `PackageShapeError`。
+ *   · **包的基本形状不对**（读包路径要用的字段缺失 / 类型不对 / **取值越界**）→ `PackageShapeError`。
  *   唯一**不在**这条路径上的是 **ajv 整包校验**（枚举 / 格式 / 命名约定 / 额外字段 / 19 键全在 …）
  *   —— 那些由**导入边界**保证（包入库前已经过 ajv）。
+ *
+ * ⚠️ **收窄的判据与 schema 同源**（审计 Z1 · Z9）：判据取自 `./schema-limits.js`
+ *   （schema 的**镜像**，由 `packages/material/test/schema-limits.test.ts` **逐条核对**），
+ *   **不得**在本文件里另抄一份。
  */
 import {
   HardCheckError,
@@ -32,34 +36,48 @@ import {
 import { FLOAT32_BYTES, strideOf } from './stride.js';
 import { FullTrack, RootTrack } from './track.js';
 import type { TrackContext, TrackView } from './track.js';
-import type { Annotations, FacingOverride, Skeleton, V1 } from './material.types.js';
-import type { Material, ParseWarning } from './runtime.js';
+import type { FacingOverride, Skeleton } from './material.types.js';
+import type { Material, ParseWarning, ReadPackage, RuntimeAnnotations } from './runtime.js';
+import {
+  ABSOLUTE_TIME_MIN,
+  BEAT_INDEX_MIN,
+  BPM_MIN_EXCLUSIVE,
+  CANONICAL_JOINT_NAMES,
+  DATE_PATTERN,
+  EIGHT_COUNT_INDEX_MIN,
+  FACING_OVERRIDE_REASONS,
+  FPS_MAX,
+  FPS_MIN,
+  ID_PATTERN,
+  JOINT_ROLES,
+  LICENSE_EVIDENCE_PATTERN,
+  OFFSET_MIN,
+  RELATIVE_PATH_PATTERN,
+  ROOT_FORMAT,
+  ROOT_LAYOUT,
+  SKELETON_FORMAT,
+  SKELETON_LAYOUT,
+  SONG_VERSION_TYPES,
+  SOURCE_KINDS,
+  SOURCE_LICENSES,
+  TOP_LEVEL_KEYS,
+} from './schema-limits.js';
 
 /** 本解析器认识的格式版本（`AGENTS.md` §3.4 规则 8：版本逻辑只在一处实现）。 */
 export const SCHEMA_VERSION_V1 = 1;
 
 /**
- * `annotations` + **必有**的覆盖记录登记口。
- *
- * ⚠️ 包的 `annotations` 整体可选（老素材可能没有），但 **core 维护登记口**（审计 F7）
- *   → 运行时的 `annotations` 必定带一个 `facing_overrides` 数组（空数组 = 本包无覆盖）。
- */
-interface AnnotationsWithOverrides extends Annotations {
-  facing_overrides: FacingOverride[];
-}
-
-/**
  * 读包路径：把**已入库**的素材包读成运行时对象（**无 ajv**）。
  *
  * ⚠️ **前提**：包已经过**导入边界**的校验（`parseMaterial` / ajv 整包校验）。
- *   本函数**不再**做 ajv 整包校验 —— 它做的是「**版本分派 + 12 条硬校验 + 轨长校验**」，
- *   这三样都**不依赖 ajv**，且**必须**在运行期执行（轨长错 = 数据损坏，不能等到渲染时才发现）。
+ *   本函数**不再**做 ajv 整包校验 —— 它做的是「**版本分派 + 收窄 + 12 条硬校验 + 轨长校验**」，
+ *   这几样都**不依赖 ajv**，且**必须**在运行期执行（轨长错 = 数据损坏，不能等到渲染时才发现）。
  *
  * @param pkg 素材包的 `package.json` 内容（**未经信任**：先收窄基本形状）
  * @param motion 运动数据（键 = 包内相对路径，如 `motion/center.bin`）
  * @returns 运行时素材包（与 `parseMaterial` 的产物**同一个类型**）
  * @throws {UnsupportedSchemaVersionError} `schema_version` 未识别
- * @throws {PackageShapeError} 包的基本形状不对（读包路径用到的字段缺失 / 类型不对）
+ * @throws {PackageShapeError} 包的基本形状不对（读包路径用到的字段缺失 / 类型不对 / 取值越界）
  * @throws {HardCheckError} 违反 `实施方案.md` §3.2 的 12 条硬校验
  * @throws {TrackDataError} 轨道数据缺失或轨长不符
  */
@@ -80,13 +98,13 @@ export function readMaterial(pkg: unknown, motion: Record<string, ArrayBuffer>):
  * ⚠️ **只做组装** —— 12 条硬校验与轨长校验已经在 `finalizeMaterial` 之前跑过
  *   （导入路径：ajv → 12 条 → 轨长；读包路径：收窄 → 12 条 → 轨长）。
  *
- * @param v1 已通过检查的包
+ * @param v1 已通过检查的包（**收窄后**的类型 —— 不是 `V1`）
  * @param motion 运动数据
  * @param warnings 解析期警告
  * @returns 运行时素材包
  */
 export function finalizeMaterial(
-  v1: V1,
+  v1: ReadPackage,
   motion: Record<string, ArrayBuffer>,
   warnings: ParseWarning[],
 ): Material {
@@ -122,10 +140,14 @@ export function finalizeMaterial(
  *   → 本函数**复制**一份（原包不被就地改写），并把副本同时交给 `pkg` 与运行时对象
  *     （**同一个对象** → 运行时登记的记录立刻出现在包里）。
  *
+ * ⚠️ **落包口径（审计 AA2 · 已登记）**：读包后 `annotations` **恒存在**（哪怕原包没有这一块）
+ *   → 导出时**原样带出**（含空的 `facing_overrides`）—— 这是**有意为之**的运行期事实，
+ *   不是「凭空多出来的字段」；见 `实施方案.md` §3.2 与计划 §4.4 的登记。
+ *
  * @param v1 已收窄的包
  * @returns 带登记口的 `annotations`（`facing_overrides` 必定存在）
  */
-function buildAnnotations(v1: V1): AnnotationsWithOverrides {
+function buildAnnotations(v1: ReadPackage): RuntimeAnnotations {
   const overrides: FacingOverride[] = [...(v1.annotations?.facing_overrides ?? [])];
   return { ...v1.annotations, facing_overrides: overrides };
 }
@@ -173,14 +195,14 @@ export function degradeDownbeats(pkg: unknown, warnings: ParseWarning[]): unknow
  *
  * ⚠️ 本清单**只管「schema 表达不了」的那部分** —— schema 表达得了的约束由 ajv 的整包校验兜住
  *   （审计 V3 的方案 A）→ 两层合起来才是完整的运行期校验。
- *   ⚠️ **读包路径没有 ajv 那一层** → 这里跑的 12 条是读包路径**唯一**的硬约束来源，
+ * ⚠️ **读包路径没有 ajv 那一层** → 这里跑的 12 条是读包路径**唯一**的硬约束来源，
  *   所以它住在**共享实现**里（导入路径与读包路径**同一份代码** → 不会分叉）。
  *
  * 判据分型（审计 S2）：**拒绝型 8 条**（① ⑤ ⑥ ⑦ ⑧ ⑨ ⑩ ⑪）抛错；
  * **降级型 ②** 与 **警告型 ⑫** 记 warning；**许可型 ④**（`tracks` 可为空）不拦；
  * **公式型 ③**（`duration = frame_count ÷ fps`）没有独立反例（它的失败面由 ⑧ 覆盖）。
  */
-export function runHardChecks(v1: V1, warnings: ParseWarning[]): void {
+export function runHardChecks(v1: ReadPackage, warnings: ParseWarning[]): void {
   const beats = v1.beats;
   const choreo = v1.choreo;
   const trackIds = new Set(choreo.tracks.map((track) => track.member_id));
@@ -324,7 +346,7 @@ export function runHardChecks(v1: V1, warnings: ParseWarning[]): void {
  * ⚠️ **这是轨长校验的唯一执行者**（导入路径与读包路径都调它）→ 不会变成两份真相源。
  */
 export function buildTracks(
-  v1: V1,
+  v1: ReadPackage,
   motion: Record<string, ArrayBuffer>,
   facingOverrides: FacingOverride[],
 ): TrackView[] {
@@ -383,53 +405,198 @@ export function buildTracks(
   return tracks;
 }
 
+/* -------------------------------------------------------------------------- */
+/* 运行期收窄（审计 Z1）                                                       */
+/* -------------------------------------------------------------------------- */
+
 /**
- * **运行期收窄**：把 `unknown` 收成 `V1` —— **不是第二份数据契约**。
+ * **运行期收窄**：把 `unknown` 收成 **`ReadPackage`** —— **不是 `V1`**（审计 Z1 · P2）。
  *
- * ⚠️ **只检查「读包路径真正用到的字段」的存在性与基本类型**；
- *   其余约束（枚举 / 格式 / 命名约定 / 额外字段 / 19 个 joint_roles 全在 …）
- *   由**导入边界**的 ajv 整包校验负责（`core/validate`）—— 读包路径**不做** schema 校验。
- *   → 这里**不是**把 schema 抄一遍（抄一遍就会分叉成两份真相源）。
+ * ⚠️ **收窄到的不是 `V1`**：`V1` 是「**已过 schema 整包校验**的包」的静态投影；
+ *   读包路径**没有** ajv → 它只能保证「**自己会透传给下游的那些字段**」的取值范围。
+ *   → 类型上**不得**再宣称这是 `V1`（那正是审计 Z1 的病根：
+ *     「类型系统向所有下游承诺了一份运行期没有强制的东西」）。
  *
- * ⚠️ **为什么要收窄**：不收窄的话，一个形状不对的包会在读包路径里炸成
- *   `Cannot read properties of undefined` —— **指不到病根**（`AGENTS.md` §3.4 的「错误必须可定位」）。
+ * ⚠️ **读包路径保证的子集**（本函数逐条兑现；**登记**在 `实施方案.md` §3.2 与计划 §4.4）：
+ *   · 顶层：字段齐全 + **无未知字段**（schema 的 `additionalProperties: false`）；
+ *   · `id`：符合 `song_slug__version_type__editNN`；
+ *   · `song.version_type` / `source.kind` / `source.license`：在 schema 的枚举内；
+ *   · `source.url` / `song.official_url`：可解析的绝对 URI；
+ *   · `beats.bpm` > 0、`beats.offset` ≥ 0、`beats.beats[]` / `downbeats[]` 每项 ≥ 0；
+ *   · `beats.eight_counts[]`：五字段齐全，`index` ≥ 1 且为整数，`beat_start` / `beat_end` 为非负整数；
+ *   · `choreo.fps`：`1 ~ 240` 的**整数**；`choreo.duration`：数字；
+ *   · `choreo.tracks[]`：`member_id` 非空、`kind` 在枚举内、`data` 是**包内相对路径**、
+ *     `start_index` 非负整数、full 轨**必须**带骨架 / root 轨**不得**带骨架；
+ *   · 骨架：`joint_names` 必须是**规范 19 名且顺序固定**，`joint_roles` 19 个关节齐全且角色在枚举内，
+ *     `joint_parents` 19 个关节齐全；
+ *   · `choreo.members[]` / `formation_events[]`：字段类型与取值范围；
+ *   · `annotations.facing_overrides[]`：四字段齐全、`reason` 在枚举内、起止时间 ≥ 0；
+ *   · `derived.*`：包内相对路径。
+ *   **不保证**（类型上标成 `unknown`）：`annotations.sections` / `point_part` / `cues`、
+ *   **嵌套对象里的未知字段**（schema 的 `additionalProperties: false` 只在顶层兑现）。
+ *
+ * ⚠️ **判据与 schema 同源**：判据取自 `./schema-limits.js`（schema 的**镜像**，
+ *   由契约测试逐条核对）—— **不得**在本文件里另抄一份（审计 Z9）。
  *
  * @param pkg 已降级的包
  * @returns 收窄后的包
- * @throws {PackageShapeError} 基本形状不对
+ * @throws {PackageShapeError} 基本形状不对 / 取值越界
  */
-function narrowV1(pkg: unknown): V1 {
+function narrowV1(pkg: unknown): ReadPackage {
   const root = requireObject(pkg, '/');
   requireNumber(root['schema_version'], '/schema_version');
   requireString(root['id'], '/id');
+  requirePattern(root['id'], '/id', ID_PATTERN, '素材 id 必须是 song_slug__version_type__editNN');
   requireObject(root['song'], '/song');
   requireObject(root['source'], '/source');
+  requireNoUnknownKeys(root, '/', TOP_LEVEL_KEYS);
+  if (root['stage_rotation'] !== undefined) {
+    requireNumber(root['stage_rotation'], '/stage_rotation');
+  }
 
+  // ── song ──
+  const song = requireObject(root['song'], '/song');
+  requireEnum(song['version_type'], '/song/version_type', SONG_VERSION_TYPES);
+  if (song['title'] !== undefined) requireString(song['title'], '/song/title');
+  if (song['title_ko'] !== undefined) requireStringOrNull(song['title_ko'], '/song/title_ko');
+  if (song['artist'] !== undefined) requireString(song['artist'], '/song/artist');
+  if (song['group'] !== undefined) requireString(song['group'], '/song/group');
+  if (song['official_url'] !== undefined) requireUri(song['official_url'], '/song/official_url');
+  if (song['choreographer'] !== undefined) {
+    requireStringOrNull(song['choreographer'], '/song/choreographer');
+  }
+  if (song['release_date'] !== undefined) {
+    requirePattern(song['release_date'], '/song/release_date', DATE_PATTERN, '日期必须是 YYYY-MM-DD');
+  }
+  if (song['tags'] !== undefined) requireStringArray(song['tags'], '/song/tags');
+
+  // ── source ──
+  const source = requireObject(root['source'], '/source');
+  requireEnum(source['kind'], '/source/kind', SOURCE_KINDS);
+  requireEnum(source['license'], '/source/license', SOURCE_LICENSES);
+  requireUri(source['url'], '/source/url');
+  if (source['license_note'] !== undefined) {
+    requireStringOrNull(source['license_note'], '/source/license_note');
+  }
+  if (source['license_evidence'] !== undefined) {
+    requireStringOrNull(source['license_evidence'], '/source/license_evidence');
+    if (source['license_evidence'] !== null) {
+      requirePattern(
+        source['license_evidence'],
+        '/source/license_evidence',
+        LICENSE_EVIDENCE_PATTERN,
+        '凭证路径必须是 license/ 下的 ASCII 文件名',
+      );
+    }
+  }
+  if (source['contributor'] !== undefined) {
+    requireStringOrNull(source['contributor'], '/source/contributor');
+  }
+  if (source['reviewer'] !== undefined) {
+    requireStringOrNull(source['reviewer'], '/source/reviewer');
+  }
+  if (source['reviewed_at'] !== undefined) {
+    requireStringOrNull(source['reviewed_at'], '/source/reviewed_at');
+    if (source['reviewed_at'] !== null) {
+      requirePattern(
+        source['reviewed_at'],
+        '/source/reviewed_at',
+        DATE_PATTERN,
+        '日期必须是 YYYY-MM-DD',
+      );
+    }
+  }
+  if (source['captured_at'] !== undefined) {
+    requireStringOrNull(source['captured_at'], '/source/captured_at');
+    if (source['captured_at'] !== null) {
+      requirePattern(
+        source['captured_at'],
+        '/source/captured_at',
+        DATE_PATTERN,
+        '日期必须是 YYYY-MM-DD',
+      );
+    }
+  }
+
+  // ── beats ──
   const beats = requireObject(root['beats'], '/beats');
+  const bpm = requireNumber(beats['bpm'], '/beats/bpm');
+  if (bpm <= BPM_MIN_EXCLUSIVE) {
+    throw new PackageShapeError('/beats/bpm', `曲速必须 > ${BPM_MIN_EXCLUSIVE}，实际 ${bpm}`);
+  }
+  const offset = requireNumber(beats['offset'], '/beats/offset');
+  if (offset < OFFSET_MIN) {
+    throw new PackageShapeError('/beats/offset', `音频偏移必须 ≥ ${OFFSET_MIN}，实际 ${offset}`);
+  }
   const beatGrid = requireNumberArray(beats['beats'], '/beats/beats');
   if (beatGrid.length === 0) {
     throw new PackageShapeError('/beats/beats', '拍网格不能为空（读包路径要用它推定强拍与时长）');
   }
-  requireNumberArray(beats['downbeats'], '/beats/downbeats');
-  requireArray(beats['eight_counts'], '/beats/eight_counts');
+  requireNonNegativeTimes(beatGrid, '/beats/beats');
+  const downbeats = requireNumberArray(beats['downbeats'], '/beats/downbeats');
+  requireNonNegativeTimes(downbeats, '/beats/downbeats');
+  const eightCounts = requireArray(beats['eight_counts'], '/beats/eight_counts');
+  for (const [index, rawGroup] of eightCounts.entries()) {
+    const path = `/beats/eight_counts[${index}]`;
+    const group = requireObject(rawGroup, path);
+    const groupIndex = requireInteger(group['index'], `${path}/index`);
+    if (groupIndex < EIGHT_COUNT_INDEX_MIN) {
+      throw new PackageShapeError(
+        `${path}/index`,
+        `8 拍编号必须 ≥ ${EIGHT_COUNT_INDEX_MIN}（教学口径从 1 起），实际 ${groupIndex}`,
+      );
+    }
+    requireNonNegativeTime(group['start'], `${path}/start`);
+    requireNonNegativeTime(group['end'], `${path}/end`);
+    const beatStart = requireInteger(group['beat_start'], `${path}/beat_start`);
+    if (beatStart < BEAT_INDEX_MIN) {
+      throw new PackageShapeError(`${path}/beat_start`, `拍序号必须 ≥ ${BEAT_INDEX_MIN}，实际 ${beatStart}`);
+    }
+    const beatEnd = requireInteger(group['beat_end'], `${path}/beat_end`);
+    if (beatEnd < BEAT_INDEX_MIN) {
+      throw new PackageShapeError(`${path}/beat_end`, `拍序号必须 ≥ ${BEAT_INDEX_MIN}，实际 ${beatEnd}`);
+    }
+    if (group['label'] !== undefined) requireString(group['label'], `${path}/label`);
+  }
 
+  // ── choreo ──
   const choreo = requireObject(root['choreo'], '/choreo');
   const fps = requireNumber(choreo['fps'], '/choreo/fps');
-  if (fps <= 0) throw new PackageShapeError('/choreo/fps', `帧率必须为正数，实际 ${fps}`);
+  if (!Number.isInteger(fps) || fps < FPS_MIN || fps > FPS_MAX) {
+    throw new PackageShapeError(
+      '/choreo/fps',
+      `帧率必须是 ${FPS_MIN} ~ ${FPS_MAX} 的整数，实际 ${fps}`,
+    );
+  }
   const frameCount = requireNumber(choreo['frame_count'], '/choreo/frame_count');
   if (!Number.isInteger(frameCount) || frameCount < 0) {
     throw new PackageShapeError('/choreo/frame_count', `帧数必须是非负整数，实际 ${frameCount}`);
+  }
+  if (choreo['duration'] !== undefined) {
+    const duration = requireNumber(choreo['duration'], '/choreo/duration');
+    if (duration < ABSOLUTE_TIME_MIN) {
+      throw new PackageShapeError('/choreo/duration', `时长必须 ≥ ${ABSOLUTE_TIME_MIN}s，实际 ${duration}`);
+    }
   }
   const tracks = requireArray(choreo['tracks'], '/choreo/tracks');
   for (const [index, rawTrack] of tracks.entries()) {
     const path = `/choreo/tracks[${index}]`;
     const track = requireObject(rawTrack, path);
-    requireString(track['member_id'], `${path}/member_id`);
+    const memberId = requireString(track['member_id'], `${path}/member_id`);
+    if (memberId.length === 0) {
+      throw new PackageShapeError(`${path}/member_id`, '成员 id 不能为空');
+    }
     const kind = track['kind'];
     if (kind !== 'full' && kind !== 'root') {
       throw new PackageShapeError(`${path}/kind`, `轨道类型必须是 "full" 或 "root"，实际 ${JSON.stringify(kind)}`);
     }
-    requireString(track['data'], `${path}/data`);
+    const data = requireString(track['data'], `${path}/data`);
+    requirePattern(
+      data,
+      `${path}/data`,
+      RELATIVE_PATH_PATTERN,
+      '必须是包内相对路径（无前导斜杠、无 ..、只允许 ASCII）',
+    );
     const startIndex = track['start_index'];
     if (startIndex !== undefined) {
       const value = requireNumber(startIndex, `${path}/start_index`);
@@ -437,25 +604,127 @@ function narrowV1(pkg: unknown): V1 {
         throw new PackageShapeError(`${path}/start_index`, `起始帧必须是非负整数，实际 ${value}`);
       }
     }
+    if (track['root_format'] !== undefined) {
+      requireConst(track['root_format'], `${path}/root_format`, ROOT_FORMAT);
+    }
+    if (track['root_layout'] !== undefined) {
+      requireConst(track['root_layout'], `${path}/root_layout`, ROOT_LAYOUT);
+    }
     if (kind === 'full') {
       const skeleton = requireObject(track['skeleton'], `${path}/skeleton`);
+      requireConst(skeleton['format'], `${path}/skeleton/format`, SKELETON_FORMAT);
+      requireConst(skeleton['layout'], `${path}/skeleton/layout`, SKELETON_LAYOUT);
       const names = requireArray(skeleton['joint_names'], `${path}/skeleton/joint_names`);
-      if (names.length !== 19) {
+      if (names.length !== CANONICAL_JOINT_NAMES.length) {
         throw new PackageShapeError(
           `${path}/skeleton/joint_names`,
-          `关节名必须恰好 19 个（R5：19 个语义关节、顺序固定），实际 ${names.length}`,
+          `关节名必须恰好 ${CANONICAL_JOINT_NAMES.length} 个（R5：19 个语义关节、顺序固定），实际 ${names.length}`,
         );
       }
       for (const [jointIndex, name] of names.entries()) {
         requireString(name, `${path}/skeleton/joint_names[${jointIndex}]`);
+        const expected = CANONICAL_JOINT_NAMES[jointIndex];
+        if (name !== expected) {
+          throw new PackageShapeError(
+            `${path}/skeleton/joint_names[${jointIndex}]`,
+            `关节名必须是 "${expected}"（顺序固定 —— 顺序即二进制里的下标顺序），实际 "${String(name)}"`,
+          );
+        }
       }
+      const roles = requireObject(skeleton['joint_roles'], `${path}/skeleton/joint_roles`);
+      for (const jointName of CANONICAL_JOINT_NAMES) {
+        const role = roles[jointName];
+        if (role === undefined) {
+          throw new PackageShapeError(
+            `${path}/skeleton/joint_roles.${jointName}`,
+            '19 个关节必须**全部**给出角色（移动端小屏降级依赖语义）',
+          );
+        }
+        requireEnum(role, `${path}/skeleton/joint_roles.${jointName}`, JOINT_ROLES);
+      }
+      const parents = requireObject(skeleton['joint_parents'], `${path}/skeleton/joint_parents`);
+      for (const jointName of CANONICAL_JOINT_NAMES) {
+        const parent = parents[jointName];
+        if (parent === undefined) {
+          throw new PackageShapeError(
+            `${path}/skeleton/joint_parents.${jointName}`,
+            '19 个关节必须**全部**给出父关节（缺它 → 骨架无层级）',
+          );
+        }
+        if (parent !== null) {
+          requireEnum(parent, `${path}/skeleton/joint_parents.${jointName}`, CANONICAL_JOINT_NAMES);
+        }
+      }
+    } else if (track['skeleton'] !== undefined) {
+      throw new PackageShapeError(`${path}/skeleton`, 'root 轨**不得**带骨架（schema 的 if/then 约束）');
+    }
+  }
+  if (choreo['members'] !== undefined) {
+    const members = requireArray(choreo['members'], '/choreo/members');
+    for (const [index, rawMember] of members.entries()) {
+      const path = `/choreo/members[${index}]`;
+      const member = requireObject(rawMember, path);
+      const memberId = requireString(member['member_id'], `${path}/member_id`);
+      if (memberId.length === 0) {
+        throw new PackageShapeError(`${path}/member_id`, '成员 id 不能为空');
+      }
+      if (member['name'] !== undefined) requireString(member['name'], `${path}/name`);
+      if (member['role'] !== undefined) requireString(member['role'], `${path}/role`);
+    }
+  }
+  if (choreo['formation_events'] !== undefined) {
+    const events = requireArray(choreo['formation_events'], '/choreo/formation_events');
+    for (const [index, rawEvent] of events.entries()) {
+      const path = `/choreo/formation_events[${index}]`;
+      const event = requireObject(rawEvent, path);
+      requireNonNegativeTime(event['t'], `${path}/t`);
+      requireEnum(event['type'], `${path}/type`, ['formation_change']);
     }
   }
 
-  // ⚠️ 收窄到此为止 —— 其余字段（song / source 的内部字段、members / annotations / derived …）
-  //   **不在**读包路径的取值范围内 → 不在这里重复 schema 的活（那是导入边界的职责）。
-  return root as unknown as V1;
+  // ── annotations（可选）──
+  if (root['annotations'] !== undefined) {
+    const annotations = requireObject(root['annotations'], '/annotations');
+    if (annotations['facing_overrides'] !== undefined) {
+      const overrides = requireArray(
+        annotations['facing_overrides'],
+        '/annotations/facing_overrides',
+      );
+      for (const [index, rawRecord] of overrides.entries()) {
+        const path = `/annotations/facing_overrides[${index}]`;
+        const record = requireObject(rawRecord, path);
+        const memberId = requireString(record['member_id'], `${path}/member_id`);
+        if (memberId.length === 0) {
+          throw new PackageShapeError(`${path}/member_id`, '成员 id 不能为空');
+        }
+        requireNonNegativeTime(record['start'], `${path}/start`);
+        requireNonNegativeTime(record['end'], `${path}/end`);
+        requireEnum(record['reason'], `${path}/reason`, FACING_OVERRIDE_REASONS);
+      }
+    }
+    // ⚠️ `sections` / `point_part` / `cues` **不校验** → 类型上标成 `unknown`（见 `ReadAnnotations`）。
+  }
+
+  // ── derived（可选）──
+  if (root['derived'] !== undefined) {
+    const derived = requireObject(root['derived'], '/derived');
+    for (const key of ['landscape_video', 'portrait_video', 'formation_image', 'cover'] as const) {
+      if (derived[key] === undefined) continue;
+      requirePattern(
+        derived[key],
+        `/derived/${key}`,
+        RELATIVE_PATH_PATTERN,
+        '必须是包内相对路径（无前导斜杠、无 ..、只允许 ASCII）',
+      );
+    }
+  }
+
+  // ⚠️ 收窄到此为止 —— 收窄**只保证上面列出的那些字段**；
+  //   其余（嵌套对象里的未知字段、`annotations` 的三块教学内容）**不保证** → 类型上标成 `unknown`。
+  return root as unknown as ReadPackage;
 }
+
+/* ------------------------------ 收窄用的断言 ------------------------------ */
 
 /** 必须是对象（否则抛 `PackageShapeError`）。 */
 function requireObject(value: unknown, path: string): Record<string, unknown> {
@@ -498,6 +767,137 @@ function requireNumberArray(value: unknown, path: string): number[] {
     }
   }
   return items as number[];
+}
+
+/** 必须是**整数**（否则抛 `PackageShapeError`）。 */
+function requireInteger(value: unknown, path: string): number {
+  const number = requireNumber(value, path);
+  if (!Number.isInteger(number)) {
+    throw new PackageShapeError(path, `必须是整数，实际 ${number}`);
+  }
+  return number;
+}
+
+/** 必须是字符串或 `null`（否则抛 `PackageShapeError`）。 */
+function requireStringOrNull(value: unknown, path: string): void {
+  if (value !== null && typeof value !== 'string') {
+    throw new PackageShapeError(path, `必须是字符串或 null，实际 ${describe(value)}`);
+  }
+}
+
+/** 必须是「字符串数组」（否则抛 `PackageShapeError`）。 */
+function requireStringArray(value: unknown, path: string): void {
+  const items = requireArray(value, path);
+  for (const [index, item] of items.entries()) {
+    if (typeof item !== 'string') {
+      throw new PackageShapeError(`${path}[${index}]`, `必须是字符串，实际 ${describe(item)}`);
+    }
+  }
+}
+
+/**
+ * 必须在给定的**枚举**里（否则抛 `PackageShapeError`）。
+ *
+ * @param value 待检查的值
+ * @param path 字段路径
+ * @param allowed 允许的取值（**schema 的枚举**）
+ */
+function requireEnum(value: unknown, path: string, allowed: readonly string[]): string {
+  const text = requireString(value, path);
+  if (!allowed.includes(text)) {
+    throw new PackageShapeError(
+      path,
+      `必须是 ${allowed.map((item) => `"${item}"`).join(' / ')} 之一，实际 "${text}"`,
+    );
+  }
+  return text;
+}
+
+/**
+ * 必须是某个**常量**（schema 的 `const`）。
+ *
+ * @param value 待检查的值
+ * @param path 字段路径
+ * @param expected 期望的常量
+ */
+function requireConst(value: unknown, path: string, expected: string): void {
+  if (value !== expected) {
+    throw new PackageShapeError(path, `必须是 "${expected}"，实际 ${describe(value)}`);
+  }
+}
+
+/**
+ * 必须匹配给定的**模式**（schema 的 `pattern`）。
+ *
+ * @param value 待检查的值
+ * @param path 字段路径
+ * @param pattern 模式（**schema 的 pattern**）
+ * @param detail 期望说明
+ */
+function requirePattern(value: unknown, path: string, pattern: RegExp, detail: string): string {
+  const text = requireString(value, path);
+  if (!pattern.test(text)) {
+    throw new PackageShapeError(path, `${detail}（实际 "${text}"）`);
+  }
+  return text;
+}
+
+/**
+ * 必须是可解析的**绝对 URI**（schema 的 `format: uri`）。
+ *
+ * ⚠️ **口径**：用 `URL` 解析（**不**发网络请求，纯解析）→ 不可解析即拒收。
+ *
+ * @param value 待检查的值
+ * @param path 字段路径
+ */
+function requireUri(value: unknown, path: string): void {
+  const text = requireString(value, path);
+  try {
+    // eslint-disable-next-line no-new -- 只想看它能不能解析
+    new URL(text);
+  } catch {
+    throw new PackageShapeError(path, `必须是可解析的绝对 URI，实际 "${text}"`);
+  }
+}
+
+/**
+ * 必须**没有未知字段**（schema 的 `additionalProperties: false`）。
+ *
+ * @param value 待检查的对象
+ * @param path 对象路径
+ * @param allowed 允许的键
+ */
+function requireNoUnknownKeys(
+  value: Record<string, unknown>,
+  path: string,
+  allowed: readonly string[],
+): void {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      throw new PackageShapeError(
+        path === '/' ? `/${key}` : `${path}/${key}`,
+        `未知字段（schema 的 additionalProperties: false）—— 允许的字段：${allowed.join('、')}`,
+      );
+    }
+  }
+}
+
+/** 必须是**非负**的时间（秒）。 */
+function requireNonNegativeTime(value: unknown, path: string): number {
+  const time = requireNumber(value, path);
+  if (time < ABSOLUTE_TIME_MIN) {
+    throw new PackageShapeError(path, `必须 ≥ ${ABSOLUTE_TIME_MIN}s，实际 ${time}`);
+  }
+  return time;
+}
+
+/** 一组时间必须**逐项非负**。 */
+function requireNonNegativeTimes(values: readonly number[], path: string): void {
+  for (const [index, time] of values.entries()) {
+    if (time < ABSOLUTE_TIME_MIN) {
+      throw new PackageShapeError(`${path}[${index}]`, `必须 ≥ ${ABSOLUTE_TIME_MIN}s，实际 ${time}`);
+    }
+  }
 }
 
 /** 值的简短描述（用于错误消息 —— 错误必须可定位）。 */

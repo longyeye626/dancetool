@@ -48,8 +48,15 @@ import type { Skeleton } from '../src/core/material.types.ts';
 /* 常量                                                                        */
 /* -------------------------------------------------------------------------- */
 
-/** 生成器版本（写进 `fixture-meta.json` 的 `generator` 字段 —— 算法变更时递增）。 */
-const GENERATOR_VERSION = 1;
+/**
+ * 生成器版本（写进 `fixture-meta.json` 的 `generator` 字段 —— 算法变更时递增）。
+ *
+ * ⚠️ **@2（审计 AB5）**：髋高由**写死的常量**改成**由姿态推导**（`AGENTS.md` §3.1 的
+ *   `hip_height(t)` 口径）→ 生成器的算法变了 → 版本**必须**递增。
+ *   （本版的 `.bin` **逐字节不变** —— 推导出的髋高恰好等于旧写死值；
+ *   这本身是证据：**产出对「参考姿态怎么表达」不敏感**。）
+ */
+const GENERATOR_VERSION = 2;
 
 /** `fixture-meta.json` 的 `generator` 字段值。 */
 const GENERATOR_NAME = `make-fixtures.ts@${GENERATOR_VERSION}`;
@@ -109,7 +116,7 @@ type JointName = Skeleton['joint_names'][number];
 type Vec3Tuple = readonly [number, number, number];
 
 /** 一帧的姿态（按关节名索引）。 */
-type Pose = { readonly [K in JointName]: Vec3Tuple };
+export type Pose = { readonly [K in JointName]: Vec3Tuple };
 
 /**
  * 骨架元信息（**必须进包**，不得硬编码在渲染器里 —— `AGENTS.md` §3.2）。
@@ -188,32 +195,68 @@ const SKELETON: Skeleton = {
 /**
  * 参考姿态（`packages/material/fixtures/README.md` §4.1）—— 右手系、`scale = 1.0`、身高 1.70 m。
  *
- * ⚠️ **`l_shoulder` / `r_shoulder` 严格关于 YZ 平面对称**（同 y = 1.38、同 z = 0.00）
+ * ⚠️ **局部坐标：髋部在原点**（`hips` = `[0, 0, 0]`）—— **绝对高度由脚推导**
+ *   （`deriveHipHeight` → `AGENTS.md` §3.1 的 `hip_height(t)` 口径）。
+ *   → 写死 `hips.y = 0.95` 是**与红线相反的示范**（审计 AB5）：个体比例一变就
+ *     「脚陷地下 / 整体浮空 5~12 cm」，且**不报错**（`AGENTS.md` §9 的陷阱清单）。
+ *   → 本表只描述**身体的相对几何**；接地由生成器**推导**。
+ * ⚠️ **`l_shoulder` / `r_shoulder` 严格关于 YZ 平面对称**（同 y = 0.43、同 z = 0.00）
  *   → `cross(l_shoulder − r_shoulder, up) = (0, 0, 0.36)` → 归一化 `(0, 0, 1)` = `(sin 0, 0, cos 0)`
  *   → 不变式 ⑧ 在 `facing = 0` 时成立（否则**不报错**，只是渲染出来的人偶与箭头对不上）。
- * ⚠️ **最低脚 = 脚趾（y = 0.00）**，脚踝在 0.10 —— 接地参考点是**脚趾**，不是踝。
+ * ⚠️ **最低脚 = 脚趾（局部 y = −0.95）**，脚踝在 −0.85 —— 接地参考点是**脚趾**，不是踝。
  */
-const REFERENCE_POSE: Pose = {
-  hips: [0.0, 0.95, 0.0],
-  spine: [0.0, 1.1, 0.01],
-  chest: [0.0, 1.24, 0.0],
-  neck: [0.0, 1.4, -0.01],
-  head: [0.0, 1.55, 0.0],
-  l_shoulder: [0.18, 1.38, 0.0],
-  l_elbow: [0.22, 1.12, 0.02],
-  l_wrist: [0.2, 0.88, 0.05],
-  r_shoulder: [-0.18, 1.38, 0.0],
-  r_elbow: [-0.22, 1.12, 0.02],
-  r_wrist: [-0.2, 0.88, 0.05],
-  l_hip: [0.1, 0.9, 0.0],
-  l_knee: [0.11, 0.5, 0.01],
-  l_ankle: [0.11, 0.1, 0.0],
-  l_toe: [0.11, 0.0, 0.12],
-  r_hip: [-0.1, 0.9, 0.0],
-  r_knee: [-0.11, 0.5, 0.01],
-  r_ankle: [-0.11, 0.1, 0.0],
-  r_toe: [-0.11, 0.0, 0.12],
+export const REFERENCE_POSE: Pose = {
+  hips: [0.0, 0.0, 0.0],
+  spine: [0.0, 0.15, 0.01],
+  chest: [0.0, 0.29, 0.0],
+  neck: [0.0, 0.45, -0.01],
+  head: [0.0, 0.6, 0.0],
+  l_shoulder: [0.18, 0.43, 0.0],
+  l_elbow: [0.22, 0.17, 0.02],
+  l_wrist: [0.2, -0.07, 0.05],
+  r_shoulder: [-0.18, 0.43, 0.0],
+  r_elbow: [-0.22, 0.17, 0.02],
+  r_wrist: [-0.2, -0.07, 0.05],
+  l_hip: [0.1, -0.05, 0.0],
+  l_knee: [0.11, -0.45, 0.01],
+  l_ankle: [0.11, -0.85, 0.0],
+  l_toe: [0.11, -0.95, 0.12],
+  r_hip: [-0.1, -0.05, 0.0],
+  r_knee: [-0.11, -0.45, 0.01],
+  r_ankle: [-0.11, -0.85, 0.0],
+  r_toe: [-0.11, -0.95, 0.12],
 };
+
+/**
+ * 髋高（**推导值**）—— `AGENTS.md` §3.1：`hip_height(t)` = −min(local_y(l_ankle, r_ankle, l_toe, r_toe))。
+ *
+ * ⚠️ **不是写死的常量**（审计 AB5 · P3）：`hip_height` 是**推导值**；
+ *   写死它 → 个体比例一变就「脚陷地下 / 整体浮空 5~12 cm」，且**不报错**。
+ * ⚠️ **接地参考点是脚趾**（不是踝）—— 与 `AGENTS.md` §9 的「同一个脚参考点」口径一致。
+ *
+ * @param pose 局部姿态
+ * @returns 髋高（米，**非负**）
+ */
+export function deriveHipHeight(pose: Pose): number {
+  const lowest = Math.min(pose.l_ankle[1], pose.r_ankle[1], pose.l_toe[1], pose.r_toe[1]);
+  return -lowest;
+}
+
+/**
+ * 把姿态整体抬高（**只改 y**）—— 接地用。
+ *
+ * @param pose 局部姿态
+ * @param height 抬高量（米）
+ * @returns 抬高后的姿态
+ */
+function liftPose(pose: Pose, height: number): Pose {
+  const result = {} as { [K in JointName]: Vec3Tuple };
+  for (const name of Object.keys(pose) as JointName[]) {
+    const point = pose[name];
+    result[name] = [point[0], point[1] + height, point[2]];
+  }
+  return result;
+}
 
 /**
  * 每个关节的置信度（**整段常量**）—— 由 LCG 逐关节生成。
@@ -235,7 +278,10 @@ const CONFIDENCES: Record<JointName, number> = buildConfidences();
  *   可能产出**差几个字节**的二进制 → CI 的 diff 门禁会**反复变红**。
  *   → 这里用**只含四则运算**的泰勒级数 → **逐平台逐位一致**。
  *
- * ⚠️ **精度**：在 `[-π/2, π/2]` 上取到 `x²¹` 项 → 截断误差 < 1e-15（优于双精度舍入）。
+ * ⚠️ **精度**：在 `[-π/2, π/2]` 上取到 `x²¹` 项 → **截断 < 1e-18**（泰勒级数在这个区间上的截断项）。
+ *   ⚠️ **但实测的最大绝对误差 ≈ 2.5e-15**（`dsin` ≈ 7.8e-16；200 万点稠密网格、`[-20, 20]`）——
+ *   **主导项是「舍入」不是「截断」**（`dcos(x) = dsin(x + π/2)` 在大 x 上先丢一位）。
+ *   （口径更正自审计 **AB2**：原文写的「截断误差 < 1e-15」把**舍入**误记成了**截断**。）
  *
  * @param x 角度（**弧度**）
  * @returns 正弦值（≈ `Math.sin(x)`）
@@ -393,7 +439,7 @@ function poseForFrame(swing: number, dx: number, dz: number): Pose {
   const rElbow = rotateSagittal(REFERENCE_POSE.r_elbow, rShoulder, swing);
   const lWrist = rotateSagittal(REFERENCE_POSE.l_wrist, lElbow, swing);
   const rWrist = rotateSagittal(REFERENCE_POSE.r_wrist, rElbow, swing);
-  return {
+  const local: Pose = {
     hips: translate(REFERENCE_POSE.hips, dx, dz),
     spine: translate(REFERENCE_POSE.spine, dx, dz),
     chest: translate(REFERENCE_POSE.chest, dx, dz),
@@ -414,6 +460,10 @@ function poseForFrame(swing: number, dx: number, dz: number): Pose {
     r_ankle: translate(REFERENCE_POSE.r_ankle, dx, dz),
     r_toe: translate(REFERENCE_POSE.r_toe, dx, dz),
   };
+  // ⚠️ **接地**：把**推导出的**髋高（`AGENTS.md` §3.1 的 `hip_height(t)`）加到每个关节上
+  //   → 最低脚**恰好**落在 y = 0（「脚着地假设」）。
+  //   ⚠️ 这里**没有**任何写死的髋高 —— 参考姿态只描述**相对几何**，高度由脚推导（审计 AB5）。
+  return liftPose(local, deriveHipHeight(REFERENCE_POSE));
 }
 
 /**

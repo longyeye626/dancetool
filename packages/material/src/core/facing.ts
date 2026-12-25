@@ -123,9 +123,12 @@ export function checkFacingFrameRange(
       `成员 ${track.memberId} 的区间端点必须是整数帧号（startFrame=${startFrame}、endFrame=${endFrame}）`,
     );
   }
-  if (startFrame > endFrame) {
+  if (startFrame >= endFrame) {
+    // ⚠️ **零长度区间也拒收**（审计 AA5）：`start == end` 的区间**什么都不覆盖**，
+    //   却会在包里留下一条「一段被覆盖的区间」→ 语义被稀释，且**不报错**。
     throw new TrackAccessError(
-      `成员 ${track.memberId} 的区间起点 ${startFrame} 大于终点 ${endFrame}`,
+      `成员 ${track.memberId} 的区间 [${startFrame}, ${endFrame}) 为空或倒置 —— ` +
+        '区间必须至少覆盖 1 帧（零长度区间不登记）',
     );
   }
   if (startFrame < first || endFrame > last) {
@@ -163,6 +166,64 @@ export function appendFacingOverride(
     end: endFrame / fps,
     reason,
   });
+}
+
+/**
+ * 读侧原语：把包内的**覆盖记录**（秒）换算成**帧区间**（半开 `[start, end)`）。
+ *
+ * ⚠️ **这是读侧的唯一实现**（审计 AB3）：写侧是 `appendFacingOverride`（帧 → 秒），
+ *   读侧是本函数（秒 → 帧）—— **区间语义（半开）只在这里定义一次**。
+ *   → 下游（player / 产品端）要「这一帧被覆盖了吗」时**必须**调它，
+ *     否则会**再实现一遍**（按闭区间实现 → 多跳一帧 → 不变式 ⑧ 的覆盖率悄悄变低且**不报错**）。
+ *
+ * @param records 包内的覆盖记录（`annotations.facing_overrides`）
+ * @param fps 帧率（`choreo.fps`）
+ * @param memberId 成员 id（**按成员** —— `facing` 是逐成员逐帧的量）
+ * @returns 该成员的覆盖帧区间列表（`start` 闭 / `end` 开，均为**全局帧号**）
+ */
+export function coveredFrameRanges(
+  records: readonly FacingOverride[],
+  fps: number,
+  memberId: string,
+): CoveredFrameRange[] {
+  return records
+    .filter((record) => record.member_id === memberId)
+    .map((record) => ({
+      start: Math.round(record.start * fps),
+      end: Math.round(record.end * fps),
+    }));
+}
+
+/**
+ * 一段被覆盖的**帧区间**（半开 `[start, end)`，全局帧号）。
+ */
+export interface CoveredFrameRange {
+  /** 区间起始**全局帧号**（闭）。 */
+  readonly start: number;
+  /** 区间结束**全局帧号**（**开** —— 帧 `end` **不在**区间内）。 */
+  readonly end: number;
+}
+
+/**
+ * 写入侧原语：把朝向角**吸附到所在扇区的中心**（再落盘 → float32）。
+ *
+ * ⚠️ **为什么必须吸附**（审计 AA1 · P2）：`facing` 落盘是 **float32**，
+ *   而**扇区边界角**（±22.5° / ±67.5° / ±112.5° / ±157.5°）经 float32 量化后会
+ *   **落到边界的另一侧** → 同一帧的 8 点标签**差一整个扇区（45°）**，且**全程不报错**
+ *   （本轮实测：8 个边界里 **4 个**翻面）。
+ *   → **写入侧必须先吸附到扇区中心**：扇区中心是 45° 的整数倍 → 量化误差离边界极远
+ *     → 落盘后**仍在同一个扇区** ✓。
+ * ⚠️ **公式与实现同源**：扇区归属只有 `facingIndex` 一条实现路径（审计 G5），
+ *   本函数**只调它** → 不会出现「第二套扇区定义」。
+ *
+ * @param facing 朝向角（**弧度**，未吸附的原始值）
+ * @returns 吸附到扇区中心后的朝向角（**弧度**；落盘时再量化到 float32）
+ */
+export function snapFacingToSectorCenter(facing: number): number {
+  const index = facingIndex(facing);
+  // 扇区 i 在顺时针域上覆盖 [i×45 − 22.5, i×45 + 22.5) → 中心 = i×45 → 回到朝向域（deg = −tcw）。
+  const deg = -index * 45;
+  return (deg * Math.PI) / 180;
 }
 
 /**

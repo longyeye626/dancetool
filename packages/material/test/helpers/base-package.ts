@@ -127,7 +127,9 @@ export function makeBasePackage(): V1 {
           skeleton: {
             format: 'bin_f32_v1',
             layout: 'xyz_conf_facing',
-            joint_names: JOINT_NAMES,
+            // ⚠️ **每次调用都新建一份**（审计 Z7：`joint_names` 曾是**共享常量引用** → 就地改它会
+          //   **污染同一文件里的后续用例** → 大量假红且指不到被测字段）。
+          joint_names: [...JOINT_NAMES],
             // ⚠️ **每次调用都新建一份**（`joint_roles` / `joint_parents` 是可变记录）——
             //   否则测试就地改字段会**污染其它用例**（反例必须彼此隔离）。
             joint_roles: { ...JOINT_ROLES },

@@ -14,9 +14,11 @@ import { SchemaValidationError, TrackAccessError } from '../src/core/errors';
 import { parseMaterial } from '../src/core/index';
 import {
   FACING_8_LABELS,
+  coveredFrameRanges,
   facingIndex,
   facingToPoints,
   normalizeFacing,
+  snapFacingToSectorCenter,
   type Facing8,
 } from '../src/core/model';
 import { readMaterial } from '../src/core/read';
@@ -454,6 +456,118 @@ describe('C2 反例 · 覆盖记录字段必须齐全（审计点名要的两条
           issue.message.includes("required property 'member_id'"),
       ),
     ).toBe(true);
+  });
+});
+
+describe('AA1 · 写入侧口径：点位必须在**落盘值**（float32）上算', () => {
+  /** 8 个扇区边界角（度）。 */
+  const BOUNDARY_DEGREES = [22.5, -22.5, 67.5, -67.5, 112.5, -112.5, 157.5, -157.5] as const;
+  /** 每个边界角**双精度**下应得的点位序号（0 → 1 点；见 `实施方案.md` §4.2 的期望值表）。 */
+  const EXPECTED_INDEX = [0, 1, 7, 2, 6, 3, 5, 4] as const;
+
+  it('8 个边界角：**写入侧先吸附到扇区中心** → 落盘 float32 → 点位**一条都不变**（8/8）', () => {
+    BOUNDARY_DEGREES.forEach((deg, index) => {
+      const radians = (deg * Math.PI) / 180;
+      const expected = EXPECTED_INDEX[index];
+
+      // ① 写入前（双精度）：点位由 `facingIndex` 唯一决定。
+      expect(facingIndex(radians)).toBe(expected);
+
+      // ② **写入侧口径**：先吸附到扇区中心（`snapFacingToSectorCenter`）。
+      const snapped = snapFacingToSectorCenter(radians);
+
+      // ③ 落盘（`.bin` 是 float32）→ 读回。
+      const buffer = new Float32Array(1);
+      buffer[0] = snapped;
+      const stored = buffer[0] as number;
+
+      // ④ 点位**必须不变** —— 这正是「先吸附」这条规则的全部意义。
+      expect(facingIndex(stored)).toBe(expected);
+    });
+  });
+
+  it('**不吸附**就落盘：8 个边界里 **4 个**翻到相邻扇区（= 这条规则存在的理由）', () => {
+    // ⚠️ 这一条是「为什么必须吸附」的**证据**（审计 AA1 的实测表）→ 若哪天浮点行为变了，
+    //   数字变了会**当场变红**（说明结论要重算，而不是默默继续沿用旧结论）。
+    let flipped = 0;
+    BOUNDARY_DEGREES.forEach((deg, index) => {
+      const radians = (deg * Math.PI) / 180;
+      const buffer = new Float32Array(1);
+      buffer[0] = radians;
+      if (facingIndex(buffer[0] as number) !== EXPECTED_INDEX[index]) flipped += 1;
+    });
+    expect(flipped).toBe(4);
+  });
+
+  it('吸附后的值**离扇区边界足够远**（量化误差不跨界）', () => {
+    BOUNDARY_DEGREES.forEach((deg) => {
+      const radians = (deg * Math.PI) / 180;
+      const buffer = new Float32Array(1);
+      buffer[0] = snapFacingToSectorCenter(radians);
+      const stored = buffer[0] as number;
+      // ±1e-3 弧度的扰动**不改变**点位（= 离边界至少 1e-3 弧度）。
+      expect(facingIndex(stored - 1e-3)).toBe(facingIndex(stored));
+      expect(facingIndex(stored + 1e-3)).toBe(facingIndex(stored));
+    });
+  });
+});
+
+describe('AA5 · 零长度区间（start == end）必须被拒', () => {
+  it('recordFacingOverride(5, 5) → 抛 TrackAccessError（不登记一条什么都不覆盖的记录）', () => {
+    const material = parseMaterial(makeBasePackage(), makeBaseMotion());
+    const track = material.tracks[0];
+    if (track === undefined || track.kind !== 'full') throw new Error('缺少 full 轨');
+
+    expect(() => track.recordFacingOverride(5, 5, 'manual_point')).toThrow(TrackAccessError);
+    // 包内**没有**多出那条「什么都不覆盖」的记录。
+    expect(material.annotations?.facing_overrides).toHaveLength(1);
+  });
+
+  it('flipFacing(5, 5) → 抛 TrackAccessError', () => {
+    const material = parseMaterial(makeBasePackage(), makeBaseMotion());
+    const track = material.tracks[0];
+    if (track === undefined || track.kind !== 'full') throw new Error('缺少 full 轨');
+
+    expect(() => track.flipFacing(5, 5)).toThrow(TrackAccessError);
+  });
+
+  it('起点**大于**终点同样被拒（原有的倒置检查仍在）', () => {
+    const material = parseMaterial(makeBasePackage(), makeBaseMotion());
+    const track = material.tracks[0];
+    if (track === undefined || track.kind !== 'full') throw new Error('缺少 full 轨');
+
+    expect(() => track.recordFacingOverride(5, 3, 'manual_point')).toThrow(TrackAccessError);
+  });
+});
+
+describe('AB3 · 覆盖区间的**读侧**原语（core/facing.ts 的 coveredFrameRanges）', () => {
+  it('秒 → 帧：半开区间 [start, end)（**帧 45 不在区间内**）', () => {
+    // ⚠️ **区间语义只在这里定义一次**（写侧 `appendFacingOverride` / 读侧 `coveredFrameRanges`）→
+    //   下游（player / 产品端）**必须**调它，否则会再实现一遍（按闭区间实现 → 多跳一帧 →
+    //   不变式 ⑧ 的覆盖率悄悄变低且**不报错**）。
+    const ranges = coveredFrameRanges(
+      [{ member_id: 'center', start: 1, end: 1.5, reason: 'manual_flip' }],
+      30,
+      'center',
+    );
+
+    expect(ranges).toEqual([{ start: 30, end: 45 }]);
+    // 半开的证据：**帧 44 在区间内、帧 45 不在**。
+    const range = ranges[0];
+    if (range === undefined) throw new Error('缺区间');
+    expect(range.start <= 44 && 44 < range.end).toBe(true);
+    expect(range.start <= 45 && 45 < range.end).toBe(false);
+  });
+
+  it('**按成员**过滤（`facing` 是逐成员逐帧的量）', () => {
+    const records = [
+      { member_id: 'center', start: 1, end: 1.5, reason: 'manual_flip' as const },
+      { member_id: 'left', start: 2, end: 3, reason: 'manual_flip' as const },
+    ];
+
+    expect(coveredFrameRanges(records, 30, 'center')).toEqual([{ start: 30, end: 45 }]);
+    expect(coveredFrameRanges(records, 30, 'left')).toEqual([{ start: 60, end: 90 }]);
+    expect(coveredFrameRanges(records, 30, 'nobody')).toEqual([]);
   });
 });
 
