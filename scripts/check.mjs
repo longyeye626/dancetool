@@ -19,7 +19,9 @@
 //   ⑭ CI 门禁 ③ 线上渲染器校验（条件启用：阶段 ⑨ + 线上发布后转常开）
 //   ⑮ CI 门禁 ⑤ 文档示例可校验（常开：T03 已于 2026-12-17 定稿 → 每次都跑）
 //   ⑯ 门禁 ⑬ 共享层红线 grep（AGENTS.md §4 —— 常开）
-//   ⑰ 门禁清单完整性自检（§12.1 的 13 道一道不少 —— 常开）
+//   ⑰ 门禁 ⑭ 共享层导入边界（player / 产品端不得 import 带 ajv 的入口 —— 常开）
+//   ⑱ 门禁 ⑮ 包 exports 映射完整性（静态核对 —— 常开）
+//   ⑲ 门禁清单完整性自检（§12.1 的 15 道一道不少 —— 常开；**实读计划**）
 //
 // 红线：任何一步失败 → 非零退出。
 // 「跳过」必须打印**原因**——不得静默通过，也不得把门禁删掉（审计 H3 / H16）。
@@ -33,7 +35,7 @@
 // ⚠️ `--locked`：**绝不改写** `uv.lock`（它是受版本控制的）—— 锁文件过期即报错（审计 J7）。
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -174,7 +176,9 @@ const GATE_REGISTRY = [
     steps: ['vitest'],
     note:
       'T05 首批测试已落地 → 测试文件数为 0 **记 fail**（审计 J5：测试被删光必须让门禁变红）；' +
-      '**逐包**执行 + 逐包统计（审计 X4：跨包求和会让「只清空一个包」仍然假绿）。',
+      '**逐包**执行 + 逐包统计（审计 X4：跨包求和会让「只清空一个包」仍然假绿）；' +
+      '**基线比对**（审计 Y1 / Y3：登记在 scripts/gate-baseline.json —— 「谁必须被测」+「每包预期多少测试」；' +
+      '少一个包 / 少一个测试文件 / 少一个用例 → 红）+ **一次性缓存目录**（审计 Y8：不依赖热 fs 模块缓存）。',
   },
   {
     no: '§12.1-4',
@@ -258,6 +262,28 @@ const GATE_REGISTRY = [
     steps: ['gate-redlines'],
     note: '必须**先剥注释再匹配**，否则会误报共享层自己的红线注释（审计 J4）—— 复用 stripCommentsAndStrings()。',
   },
+  {
+    no: '⑭',
+    id: 'shared-layer-import-boundary',
+    title: '共享层导入边界（player / 产品端不得 import 带 ajv 的入口；朝向原语必须有无 ajv 的家）',
+    state: '常开',
+    steps: ['gate-import-boundary'],
+    note:
+      '审计 X6 / Y2：X6 拆出了「无 ajv 的子路径」，但**产品端读包仍要 import core** → ajv 照样进移动端；' +
+      '本门禁静态核对三件事：① core/model 的**可达模块集**不含 ajv / schema JSON；' +
+      '② player / 产品端只准 import @material/material/core/model；' +
+      '③ 朝向原语（T06）**不得只**住在带 ajv 的入口上。',
+  },
+  {
+    no: '⑮',
+    id: 'package-exports-map',
+    title: '包 exports 映射完整性（静态核对每个目标文件存在 —— 与缓存无关）',
+    state: '常开',
+    steps: ['gate-exports-map'],
+    note:
+      '审计 Y8：X7 的消费者守门在 vitest 的**热 fs 模块缓存**下会被掩盖（exports 改坏仍绿）→ ' +
+      '本门禁**静态**核对 exports 的每个目标文件存在（与任何缓存无关），本地不再失去预警。',
+  },
 ];
 
 /**
@@ -281,6 +307,8 @@ const EXPECTED_GATE_IDS = [
   'mirror-guard-fake',
   'mirror-guard-real',
   'shared-layer-redlines',
+  'shared-layer-import-boundary',
+  'package-exports-map',
 ];
 
 /**
@@ -431,6 +459,56 @@ const HARDCODED_COLOR_RULES = [
 
 const GENERATE_TYPES = join(ROOT, 'scripts', 'generate-types.ts');
 const GENERATE_MODELS = join(ROOT, 'scripts', 'generate-models.py');
+
+/**
+ * 门禁基线登记（审计 Y1 / Y3）——「**谁必须被测**」与「**每包预期多少测试**」的唯一真相源。
+ *
+ * ⚠️ **为什么要有它**（审计 Y1 / Y3）：
+ *   · Y1：门禁原先**静默跳过**「没有 `test` 脚本的包」→ 删一行 json 就能让那个包的测试
+ *     （连同 X7 的消费者守门）一起消失，而门禁**照样全绿**；
+ *   · Y3：逐包判据原先只要求「≥ 1 个测试文件」→ **删掉一半**照样绿。
+ *   → 判据必须是「**谁必须被测**」+「**每包预期多少**」，且这份登记**在仓内、门禁可读**。
+ */
+const TEST_BASELINE_PATH = join(ROOT, 'scripts', 'gate-baseline.json');
+
+/**
+ * 实施计划文档 —— 门禁 ⑲ 的自检要**真读它**（审计 Y4）。
+ *
+ * ⚠️ 原先那句「与计划 §12.1 一致」是**硬编码的字面量** → 自检不读计划 → 改了计划它照旧说「一致」。
+ */
+const PLAN_DOC_PATH = join(ROOT, '后台工具实施计划.md');
+
+/** 无 ajv 的 core 入口（产品端 / player 唯一准许 import 的那个）。 */
+const CORE_MODEL_ENTRY = 'packages/material/src/core/model.ts';
+/** 含 ajv 的 core 入口（导入 / 入库边界）。 */
+const CORE_INDEX_ENTRY = 'packages/material/src/core/index.ts';
+
+/**
+ * player / 产品端**准许** import 的 core 子路径（其余一律含 ajv —— 审计 X6 / Y2）。
+ *
+ * ⚠️ `@material/material/core/validate` **不在**白名单里 —— 「独立子路径」只是**不拖累别人**，
+ *   它自己**照样**把 ajv 拖进 bundle（这一条曾被写错过，现按门禁 ⑭ 的口径改正）。
+ */
+const PLAYER_ALLOWED_CORE_SPECIFIERS = ['@material/material/core/model'];
+
+/** 不得出现在无 ajv 子路径 / player 里的运行期依赖（ajv 那一族）。 */
+const AJV_PACKAGE_NAMES = ['ajv', 'ajv-formats'];
+
+/**
+ * 朝向原语 —— **必须**能从**无 ajv 的子路径**（`core/model`）导入（审计 Y2 · 派活前写死的口径）。
+ *
+ * ⚠️ 若它们**只**住在带 ajv 的入口（`core/index.ts`）→ player 为了读 `facingIndex`
+ *   必须 import `core` → ajv 进移动端 bundle → **X6 的收益当场归零**。
+ */
+const FACING_PRIMITIVES = [
+  'facingIndex',
+  'facingToPoints',
+  'FACING_8_LABELS',
+  'getFacingDiscrete',
+  'flipFacing',
+  'recordFacingOverride',
+  'swapLeftRight',
+];
 
 /** @typedef {{ status: 'pass' | 'skip' | 'fail', detail: string }} StepResult */
 
@@ -1046,24 +1124,55 @@ function stepNoExplicitAny() {
 }
 
 /**
- * ⑧ TS 单测。
+ * ⑧ TS 单测（门禁 ③）。
  *
- * ⚠️ 审计 J5：「测试文件数为 0」记为 **skip**（并打印原因），不记为「通过」——
- *    否则「测试被删光」不会让门禁变红。
- *    **T05 首批测试落地后（2026-12-24）：本步升级为 fail** ——
- *    测试文件数为 0 现在**直接判失败**（测试被删光 = 门禁变红），不再 skip。
- *    **2026-12-26（审计 X4）：判据改成「逐包」** —— 「跨包求和 > 0」会让
- *    「只清空一个包的测试」仍然假绿 → 现在**逐包**跑并统计每包的文件数（空包**可观测**）。
+ * ⚠️ 判据是「**谁必须被测**」+「**每包预期多少测试**」，**不是**「谁碰巧有 `test` 脚本」
+ *   （审计 Y1 / Y3）：
+ *   · **基线登记**（`scripts/gate-baseline.json`，仓内、门禁可读）列出**必须带测试的包**
+ *     与**每包的预期测试文件数 / 用例数**；
+ *   · 登记了的包**没有 `test` 脚本** → **门禁红**（审计 Y1：删一行 json 就能让那个包的测试
+ *     —— 连同 X7 的消费者守门 —— 一起消失，而门禁**照样全绿**）；
+ *   · **实际测试文件数 / 用例数与基线不符** → **门禁红**（审计 Y3：「删掉一半」也必须红）；
+ *   · workspace 里出现**未登记**的包 → **门禁红**（新包默认不会被测 —— 审计 J5 / M7 同族）。
+ *
+ * ⚠️ **一次性缓存目录**（审计 Y8）：vitest 的 fs 模块缓存会让「坏掉的 exports 映射」在本地
+ *   **假绿**（热缓存命中旧模块）→ 这里给每个包用**每次运行都清空**的缓存目录 → 守门永远冷启动。
  *
  * @returns {StepResult}
  */
 function stepVitest() {
-  // ⚠️ 审计 X4：**逐包**跑 —— 判据**不是**「跨包求和 > 0」（那个判据下「只清空一个包的测试」仍然假绿，
-  //    J5 的洞就在 tool-web 上原样留着）→ 逐包执行 `pnpm --filter <包> test`：
-  //      · 任一包的 vitest 退出非 0（测试被删光 / 有用例失败）→ **门禁红**；
-  //      · 每个包各自的测试文件数都被统计 → **空包可观测**（下面的 emptyPackages）。
-  // ⚠️ **包清单从 workspace 配置推导**（`pnpm ls -r --depth -1 --json`）——
-  //    **不手写包名**（审计 K1 的教训：手写的清单会与实际 workspace 漂移）。
+  // ① 基线登记（审计 Y1 / Y3）—— 读不到 / 解析不了 → **红**，不得静默通过。
+  let baseline;
+  try {
+    baseline = JSON.parse(readFileSync(TEST_BASELINE_PATH, 'utf8'));
+  } catch (error) {
+    return {
+      status: 'fail',
+      detail:
+        '读不到门禁基线登记 ' + TEST_BASELINE_PATH + ' —— ' + String(error) + '；' +
+        '**「谁必须被测」的判据必须有一份仓内可读的登记**（审计 Y1 / Y3），不得静默通过。',
+    };
+  }
+  const entries = Array.isArray(baseline?.packages) ? baseline.packages : null;
+  if (entries === null) {
+    return {
+      status: 'fail',
+      detail: TEST_BASELINE_PATH + ' 的格式不对（需要 `packages` 数组）—— 门禁基线必须可读。',
+    };
+  }
+  const baselineByName = new Map();
+  for (const entry of entries) {
+    if (typeof entry?.name !== 'string') continue;
+    if (typeof entry?.testFiles !== 'number' || typeof entry?.testCases !== 'number') {
+      return {
+        status: 'fail',
+        detail: '门禁基线里 ' + entry.name + ' 缺 `testFiles` / `testCases` —— 登记必须可核对。',
+      };
+    }
+    baselineByName.set(entry.name, entry);
+  }
+
+  // ② workspace 包清单（从 workspace 配置推导 —— **不手写包名**，审计 K1 的教训）。
   const list = run('pnpm ls -r --depth -1 --json', { quiet: true });
   if (!list.ok) {
     return {
@@ -1080,7 +1189,7 @@ function stepVitest() {
       detail: '`pnpm ls -r --depth -1 --json` 的输出不是合法 JSON。\n' + list.output,
     };
   }
-  const withTests = [];
+  const workspacePackages = new Map();
   for (const pkg of packages) {
     if (typeof pkg?.name !== 'string' || typeof pkg?.path !== 'string') continue;
     // 根包自己的 `test` 脚本是**聚合入口**（`pnpm -r test`）→ 必须跳过，否则自递归。
@@ -1091,46 +1200,104 @@ function stepVitest() {
     } catch {
       return { status: 'fail', detail: `读取 ${pkg.name} 的 package.json 失败 —— 无法判断它有没有测试。` };
     }
-    if (manifest.scripts?.test === undefined) continue;
-    withTests.push(pkg.name);
+    workspacePackages.set(pkg.name, { path: pkg.path, manifest });
   }
-  if (withTests.length === 0) {
+
+  // ③ **每个 workspace 包都必须登记**（审计 Y1 / M7 同族：新包默认不会被测）。
+  const unregistered = [...workspacePackages.keys()].filter((name) => !baselineByName.has(name));
+  if (unregistered.length > 0) {
     return {
       status: 'fail',
-      detail: 'workspace 里**没有任何带 `test` 脚本的包** —— 测试入口整体消失（审计 J5 / X4）。',
+      detail:
+        '以下 workspace 包**没有登记**在 ' + TEST_BASELINE_PATH + '：' + unregistered.join('、') + ' —— ' +
+        '新包默认不会被测（审计 J5 / M7：「登记了」≠「会被做」≠「会被验」）；请把它登记进去。',
     };
   }
+
+  // ④ 登记了的包：必须在、且**必须有 `test` 脚本**（审计 Y1）。
+  for (const [name, entry] of baselineByName) {
+    const found = workspacePackages.get(name);
+    if (found === undefined) {
+      return {
+        status: 'fail',
+        detail: '门禁基线登记的包 ' + name + ' 在 workspace 里**不存在** —— 登记与事实不符。',
+      };
+    }
+    if (found.manifest.scripts?.test === undefined) {
+      return {
+        status: 'fail',
+        detail:
+          '包 ' + name + ' **没有 `test` 脚本** —— 该包的测试（连同 X7 的消费者守门）已经整体消失，' +
+          '而门禁仍会全绿（审计 Y1：删一行 json 就能关掉一整个包的守门）。',
+      };
+    }
+    if (typeof entry.path === 'string') {
+      const actualPath = relative(ROOT, found.path).split('\\').join('/');
+      if (actualPath !== entry.path) {
+        return {
+          status: 'fail',
+          detail:
+            '门禁基线登记的 ' + name + ' 的路径是 ' + entry.path + '，实际在 ' + actualPath +
+            ' —— 登记与事实不符（包被搬过家，登记没跟着改）。',
+        };
+      }
+    }
+  }
+
+  // ⑤ 逐包跑 + **比对基线**（审计 X4 / Y3）+ **一次性缓存目录**（审计 Y8）。
+  //    ⚠️ **为什么必须冷缓存**：vitest 的 fs 模块缓存会让「坏掉的 exports 映射」在本地**假绿**
+  //      （热缓存命中旧模块）→ 本地失去预警，坏映射随提交进仓（审计 Y8 的原始复现）。
+  //    → 两道保险：① 每个包用**本次运行专属**的缓存目录；② 顺手删掉该包的**默认** fs 模块缓存目录
+  //      （`node_modules/.vitest-cache`）—— 就算将来 pnpm 不再转发那个参数，也不会命中热缓存。
+  const cacheRoot = join(ROOT, 'workspace', '.vitest-fs-cache');
+  rmSync(cacheRoot, { recursive: true, force: true });
   const counts = [];
-  const emptyPackages = [];
-  for (const name of withTests) {
-    const result = run(`pnpm --filter ${name} test`, { quiet: true });
+  for (const [name, entry] of baselineByName) {
+    const found = workspacePackages.get(name);
+    const packageDir = found === undefined ? ROOT : found.path;
+    rmSync(join(packageDir, 'node_modules', '.vitest-cache'), { recursive: true, force: true });
+    const cacheDir = join(cacheRoot, name.replace(/[^\w.-]/g, '_')).split('\\').join('/');
+    // ⚠️ **不要写成 `test -- --flag`**：pnpm 在 cmd.exe 下会把第二个 `--` 也传给脚本
+    //    （实测 vitest 收到 `vitest run -- --fsModuleCachePath=…` → 参数被当成**文件名过滤器** →
+    //    缓存参数**没生效** → 热缓存 → 假绿）。写成 `test --flag` 才是「参数直接给脚本」。
+    const result = run('pnpm --filter ' + name + ' test --fsModuleCachePath=' + cacheDir, { quiet: true });
     if (!result.ok) {
       return {
         status: 'fail',
         detail:
-          `包 \`${name}\` 的 TS 单测未通过（退出码非 0）—— 可能是**测试被删光**（vitest 无测试文件即退出非 0）` +
+          '包 ' + name + ' 的 TS 单测未通过（退出码非 0）—— 可能是**测试被删光**（vitest 无测试文件即退出非 0）' +
           '或有用例失败。\n' + result.output,
       };
     }
-    const match = /Test Files\s+(\d+) passed/.exec(result.output);
-    const files = match === null ? 0 : Number(match[1]);
-    counts.push({ name, files });
-    if (files === 0) emptyPackages.push(name);
+    const fileMatch = /Test Files\s+(\d+) passed/.exec(result.output);
+    const caseMatch = /Tests\s+(\d+) passed/.exec(result.output);
+    if (fileMatch === null || caseMatch === null) {
+      return {
+        status: 'fail',
+        detail: '无法从 ' + name + ' 的 vitest 输出里解析测试文件数 / 用例数 —— 门禁无法核对基线。\n' + result.output,
+      };
+    }
+    const files = Number(fileMatch[1]);
+    const cases = Number(caseMatch[1]);
+    if (files !== entry.testFiles || cases !== entry.testCases) {
+      return {
+        status: 'fail',
+        detail:
+          '包 ' + name + ' 的测试规模与**基线不符**：实际 ' + files + ' 个测试文件 / ' + cases + ' 个用例，' +
+          '基线是 ' + entry.testFiles + ' 个测试文件 / ' + entry.testCases + ' 个用例 —— ' +
+          '**少了 = 测试被删**（审计 Y3：删一半也必须红）；**多了 = 基线过期**（请更新 ' +
+          TEST_BASELINE_PATH + '）。',
+      };
+    }
+    counts.push({ name, files, cases });
   }
-  if (emptyPackages.length > 0) {
-    return {
-      status: 'fail',
-      detail:
-        `以下包的测试文件数为 0：${emptyPackages.join('、')} —— ` +
-        '**测试被删光必须让门禁变红**（审计 J5 / X4）。',
-    };
-  }
-  const total = counts.reduce((sum, item) => sum + item.files, 0);
+  const totalFiles = counts.reduce((sum, item) => sum + item.files, 0);
+  const totalCases = counts.reduce((sum, item) => sum + item.cases, 0);
   return {
     status: 'pass',
     detail:
-      `TS 单测通过（${counts.length} 个包，共 ${total} 个测试文件）：` +
-      `${counts.map((item) => item.name + ' ' + item.files).join('、')}。`,
+      'TS 单测通过（' + counts.length + ' 个包，共 ' + totalFiles + ' 个测试文件 / ' + totalCases + ' 个用例，' +
+      '与基线一致）：' + counts.map((item) => item.name + ' ' + item.files + ' 文件 / ' + item.cases + ' 用例').join('、') + '。',
   };
 }
 
@@ -1482,6 +1649,353 @@ function stepSharedLayerRedLines() {
 }
 
 /**
+ * 收集一个 TS 文件的**运行期**依赖（相对模块 / 裸包名 / JSON 文件）。
+ *
+ * ⚠️ **只算运行期依赖**：`import type { … } from 'ajv'` 是**类型**导入 →
+ *   编译后被**整条擦除** → 不会把 ajv 拖进 bundle（`verbatimModuleSyntax` 下同款）。
+ *   → 把它算成运行期依赖会**误报**（门禁宁严勿松，但**误报**同样是错）。
+ *
+ * @param {string} file 相对仓库根的文件路径
+ * @returns {{ relative: string[], packages: string[], jsonFiles: string[] }}
+ */
+function collectModuleDependencies(file) {
+  const raw = readFileSync(join(ROOT, file), 'utf8');
+  // ⚠️ **剥注释、保留字符串**（模块说明符就在字符串里）。
+  const code = stripCommentsAndStrings(raw, { keepStrings: true });
+  const relativeDeps = [];
+  const packages = [];
+  const jsonFiles = [];
+
+  /**
+   * 记一条依赖。
+   *
+   * @param {string} specifier 模块说明符
+   */
+  const record = (specifier) => {
+    if (specifier === '') return;
+    if (specifier.startsWith('.')) {
+      relativeDeps.push(specifier);
+      return;
+    }
+    if (specifier.endsWith('.json')) {
+      jsonFiles.push(specifier);
+      return;
+    }
+    const parts = specifier.split('/');
+    const pkgName = specifier.startsWith('@')
+      ? parts.slice(0, 2).join('/')
+      : (parts[0] ?? specifier);
+    if (!packages.includes(pkgName)) packages.push(pkgName);
+  };
+
+  // `import … from 'x'` / `export … from 'x'`（含 `import type` / `export type`）
+  const fromRe = /\b(import|export)\s+([^;]*?)\s+from\s*['"]([^'"]+)['"]/g;
+  let match = fromRe.exec(code);
+  while (match !== null) {
+    const clause = match[2] ?? '';
+    const specifier = match[3] ?? '';
+    if (!isTypeOnlyClause(clause)) record(specifier);
+    match = fromRe.exec(code);
+  }
+  // 副作用导入：`import 'x'`
+  const sideEffectRe = /\bimport\s*['"]([^'"]+)['"]/g;
+  match = sideEffectRe.exec(code);
+  while (match !== null) {
+    record(match[1] ?? '');
+    match = sideEffectRe.exec(code);
+  }
+  // 动态导入：`import('x')`
+  const dynamicRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  match = dynamicRe.exec(code);
+  while (match !== null) {
+    record(match[1] ?? '');
+    match = dynamicRe.exec(code);
+  }
+  return { relative: relativeDeps, packages, jsonFiles };
+}
+
+/**
+ * 判断一条 import / export 子句是不是**纯类型**的。
+ *
+ * @param {string} clause 子句文本（如 `type { A }` / `{ type A, B }` / `*`）
+ * @returns {boolean} 是否纯类型
+ */
+function isTypeOnlyClause(clause) {
+  const trimmed = clause.trim();
+  if (trimmed.startsWith('type ')) return true;
+  if (trimmed.startsWith('{')) {
+    const close = trimmed.lastIndexOf('}');
+    const inner = trimmed.slice(1, close < 0 ? trimmed.length : close);
+    const bindings = inner
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item !== '');
+    if (bindings.length === 0) return false;
+    return bindings.every((item) => item.startsWith('type '));
+  }
+  return false;
+}
+
+/**
+ * 解析相对模块说明符 → 仓库内的文件（TS 约定：源码写 `.js`，实际文件是 `.ts`）。
+ *
+ * @param {string} fromFile 引入方（相对仓库根）
+ * @param {string} specifier 相对说明符
+ * @returns {string | null} 相对仓库根的文件路径（解析不到 = null）
+ */
+function resolveRelativeModule(fromFile, specifier) {
+  const base = resolve(ROOT, dirname(fromFile), specifier);
+  const candidates = [
+    base.replace(/\.js$/, '.ts'),
+    base.replace(/\.js$/, '.tsx'),
+    join(base, 'index.ts'),
+    base,
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return relative(ROOT, candidate).split('\\').join('/');
+  }
+  return null;
+}
+
+/**
+ * 从入口出发，收集**可达**的模块与它们的外部依赖。
+ *
+ * @param {string} entryFile 入口文件（相对仓库根）
+ * @returns {{ files: string[], packages: { name: string, from: string }[], jsonFiles: { file: string, from: string }[] }}
+ */
+function collectReachableModules(entryFile) {
+  const files = [];
+  const packages = [];
+  const jsonFiles = [];
+  const queue = [entryFile];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    if (files.includes(current)) continue;
+    files.push(current);
+    const deps = collectModuleDependencies(current);
+    for (const specifier of deps.relative) {
+      const resolved = resolveRelativeModule(current, specifier);
+      if (resolved === null) continue; // 解析不到（路径拼错）—— 由类型检查 / 其它门禁负责
+      if (!queue.includes(resolved)) queue.push(resolved);
+    }
+    for (const pkg of deps.packages) {
+      packages.push({ name: pkg, from: current });
+    }
+    for (const json of deps.jsonFiles) {
+      jsonFiles.push({ file: json, from: current });
+    }
+  }
+  return { files, packages, jsonFiles };
+}
+
+/**
+ * 静态计算一个模块**导出**的名字集合（不做类型解析）。
+ *
+ * @param {string} file 模块文件（相对仓库根）
+ * @param {Set<string>} [visited] 已访问（防环）
+ * @returns {Set<string>} 导出名
+ */
+function collectExportNames(file, visited = new Set()) {
+  if (visited.has(file)) return new Set();
+  visited.add(file);
+  const raw = readFileSync(join(ROOT, file), 'utf8');
+  const code = stripCommentsAndStrings(raw, { keepStrings: true });
+  const names = new Set();
+
+  // `export function foo` / `export const foo` / `export class foo` / `export interface foo` / `export type foo`
+  const declRe =
+    /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/g;
+  let match = declRe.exec(code);
+  while (match !== null) {
+    names.add(match[1]);
+    match = declRe.exec(code);
+  }
+
+  // `export { a, b as c }`（本地 / 带 from）
+  const listRe = /\bexport\s*(?:type\s*)?\{([^}]*)\}(?:\s*from\s*['"]([^'"]+)['"])?/g;
+  match = listRe.exec(code);
+  while (match !== null) {
+    for (const part of (match[1] ?? '').split(',')) {
+      const trimmed = part.trim();
+      if (trimmed === '') continue;
+      const pieces = trimmed.split(/\s+as\s+/);
+      const name = (pieces[1] ?? pieces[0] ?? '').trim().replace(/^type\s+/, '');
+      if (name !== '') names.add(name);
+    }
+    match = listRe.exec(code);
+  }
+
+  // `export * from './x'` → 并入 x 的导出名
+  const starRe = /\bexport\s*\*\s*from\s*['"]([^'"]+)['"]/g;
+  match = starRe.exec(code);
+  while (match !== null) {
+    const specifier = match[1] ?? '';
+    if (specifier.startsWith('.')) {
+      const resolved = resolveRelativeModule(file, specifier);
+      if (resolved !== null) {
+        for (const name of collectExportNames(resolved, visited)) {
+          if (name !== 'default') names.add(name);
+        }
+      }
+    }
+    match = starRe.exec(code);
+  }
+  return names;
+}
+/**
+ * ⑰ 门禁 ⑭ 共享层导入边界（审计 X6 / Y2）。
+ *
+ * ⚠️ **三道子判据**：
+ *   ① **无 ajv 的入口必须真的无 ajv**：`core/model.ts` 的**可达模块集**里不得出现
+ *      `ajv` / `ajv-formats` / 任何 JSON（schema JSON）—— 这是「产品端不拖 ajv」的**结构**保证；
+ *   ② **player / 产品端不得 import 带 ajv 的入口**：白名单只有 `@material/material/core/model`；
+ *      `@material/material/core`（含解析器）与 `@material/material/core/validate`（校验器）**都不准**；
+ *   ③ **朝向原语必须有无 ajv 的家**（审计 Y2 的派活前口径）：它们**不得只**住在带 ajv 的入口上。
+ *
+ * @returns {StepResult}
+ */
+function stepImportBoundary() {
+  // ① 无 ajv 入口的可达集。
+  const graph = collectReachableModules(CORE_MODEL_ENTRY);
+  const ajvHits = graph.packages.filter((item) => AJV_PACKAGE_NAMES.includes(item.name));
+  const jsonHits = graph.jsonFiles;
+  if (ajvHits.length > 0 || jsonHits.length > 0) {
+    const details = [
+      ...ajvHits.map((item) => item.name + '（来自 ' + item.from + '）'),
+      ...jsonHits.map((item) => 'JSON ' + item.file + '（来自 ' + item.from + '）'),
+    ];
+    return {
+      status: 'fail',
+      detail:
+        CORE_MODEL_ENTRY + ' 的可达模块里出现了 ajv / schema JSON：' + details.join('、') + ' —— ' +
+        '「无 ajv 的入口」当场失真（审计 X6 / Y2）：产品端与 player 一 import 它，ajv 就进移动端 bundle。',
+    };
+  }
+
+  // ② player / 产品端的 import 白名单。
+  const scanned = [];
+  const violations = [];
+  const playerFiles = collectTsFiles('packages/material/src/player');
+  const webFiles = existsSync(join(ROOT, 'web')) ? collectTsFiles('web') : [];
+  for (const file of [...playerFiles, ...webFiles]) {
+    scanned.push(file);
+    const deps = collectModuleDependencies(file);
+    for (const pkg of deps.packages) {
+      if (AJV_PACKAGE_NAMES.includes(pkg)) {
+        violations.push(file + ' 直接 import 了 ' + pkg);
+      }
+    }
+    const raw = readFileSync(join(ROOT, file), 'utf8');
+    const code = stripCommentsAndStrings(raw, { keepStrings: true });
+    const specifierRe = /['"](@material\/material\/core[^'"]*)['"]/g;
+    let match = specifierRe.exec(code);
+    while (match !== null) {
+      const specifier = match[1] ?? '';
+      if (!PLAYER_ALLOWED_CORE_SPECIFIERS.includes(specifier)) {
+        violations.push(file + ' import 了 ' + specifier);
+      }
+      match = specifierRe.exec(code);
+    }
+  }
+  if (violations.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '共享层 / 产品端 import 了**带 ajv 的入口**：' + violations.join('、') + ' —— ' +
+        '只准 import ' + PLAYER_ALLOWED_CORE_SPECIFIERS.join(' / ') + '（审计 X6 / Y2）。',
+    };
+  }
+
+  // ③ 朝向原语必须有无 ajv 的家。
+  const modelExports = collectExportNames(CORE_MODEL_ENTRY);
+  const indexExports = collectExportNames(CORE_INDEX_ENTRY);
+  const facingViolations = [];
+  for (const name of FACING_PRIMITIVES) {
+    const inModel = modelExports.has(name);
+    const inIndex = indexExports.has(name);
+    if (inModel) continue; // 已有无 ajv 的家 ✓
+    if (!inIndex) continue; // 还没实现（T06 未开工）✓
+    facingViolations.push(name);
+  }
+  if (facingViolations.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '朝向原语只住在**带 ajv 的入口**（' + CORE_INDEX_ENTRY + '）上：' + facingViolations.join('、') + ' —— ' +
+        'player 为了读它们必须 import core → ajv 进移动端 bundle → X6 的收益当场归零；' +
+        '它们必须住在**无 ajv 的子路径**（core/model）里（审计 Y2 · 计划 §4.4 / 附录 B 的 T06 条目）。',
+    };
+  }
+
+  const webNote =
+    webFiles.length > 0
+      ? '产品端 web/ 扫了 ' + webFiles.length + ' 个文件'
+      : '产品端 web/ 尚不存在（阶段 ⑨）→ 该侧暂无源码可扫';
+  return {
+    status: 'pass',
+    detail:
+      '导入边界合规：' + CORE_MODEL_ENTRY + ' 的可达集（' + graph.files.length + ' 个模块）不含 ajv / schema JSON；' +
+      'player / 产品端扫了 ' + scanned.length + ' 个文件，只 import ' +
+      PLAYER_ALLOWED_CORE_SPECIFIERS.join(' / ') + '；朝向原语都有无 ajv 的家（' + webNote + '）。',
+  };
+}
+
+/**
+ * ⑱ 门禁 ⑮ 包 `exports` 映射完整性（静态核对 —— 与缓存无关）。
+ *
+ * ⚠️ **为什么要有它**（审计 Y8）：X7 的消费者守门在 vitest 的**热 fs 模块缓存**下会被掩盖
+ *   （exports 映射改坏 → 本地照样绿）→ 本地失去预警，坏映射随提交进仓。
+ *   → 这里**静态**核对 `exports` 的每个目标文件**存在** —— **与任何缓存无关**。
+ *
+ * @returns {StepResult}
+ */
+function stepExportsMap() {
+  const pkgRoot = 'packages/material';
+  const manifestPath = join(ROOT, pkgRoot, 'package.json');
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    return {
+      status: 'fail',
+      detail: '读取 ' + manifestPath + ' 失败 —— 无法核对 exports 映射：' + String(error),
+    };
+  }
+  const exportsMap = manifest.exports ?? {};
+  const subpaths = Object.keys(exportsMap);
+  if (subpaths.length === 0) {
+    return { status: 'fail', detail: 'packages/material/package.json 没有 exports 映射 —— 消费者无法按包名导入。' };
+  }
+  const missing = [];
+  let checked = 0;
+  for (const [subpath, target] of Object.entries(exportsMap)) {
+    const targets = typeof target === 'string' ? { default: target } : target;
+    for (const [condition, file] of Object.entries(targets)) {
+      if (typeof file !== 'string' || !file.startsWith('.')) continue;
+      checked += 1;
+      if (!existsSync(join(ROOT, pkgRoot, file))) {
+        missing.push(subpath + '（' + condition + '）→ ' + file);
+      }
+    }
+  }
+  if (missing.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        'exports 映射指向**不存在的文件**：' + missing.join('、') + ' —— ' +
+        '消费者按包名导入会直接失败（审计 Y8：本地门禁必须在**不依赖缓存**的条件下抓住它）。',
+    };
+  }
+  return {
+    status: 'pass',
+    detail:
+      'exports 映射完整（' + subpaths.length + ' 条子路径，核对 ' + checked +
+      ' 个目标文件，全部存在）：' + subpaths.join('、') + '。',
+  };
+}
+
+/**
  * ⑰ 门禁清单完整性自检。
  *
  * ⚠️ **门禁不得被删掉**（审计 H3 / H16：「跳过必须打印原因，不得静默通过，**也不得把门禁删掉**」——
@@ -1555,14 +2069,103 @@ function stepGateRegistry() {
         '登记表里有非法 state（计数只认三个合法取值）。',
     };
   }
+
+  // ⑲ **实读计划 §12.1**（审计 Y4）—— 原先那句「与计划 §12.1 一致」是**硬编码的字面量**，
+  //    自检**不读计划** → 改了计划不改登记表，它**照旧**说「一致」。
+  //    → 现在真的去读计划：清单条目数 + **机器可读**的分类计数行都要对得上；
+  //      **读不到 / 解析失败 → 红**（不得静默通过）。
+  const plan = readPlanGateSection();
+  if (!plan.ok) {
+    return { status: 'fail', detail: plan.detail };
+  }
+  if (plan.listed !== GATE_REGISTRY.length) {
+    return {
+      status: 'fail',
+      detail:
+        `计划 §12.1 的门禁清单有 ${plan.listed} 条，登记表有 ${GATE_REGISTRY.length} 道 —— ` +
+        '**门禁清单必须与计划一致**（审计 H3 / H16：门禁不得被删掉；Y4：这条必须**实读**计划）。',
+    };
+  }
+  const planCounts = plan.counts;
+  const mismatch = [];
+  if (planCounts['常开'] !== counts['常开']) mismatch.push(`常开 ${planCounts['常开']} ≠ ${counts['常开']}`);
+  if (planCounts['条件启用'] !== counts['条件启用']) {
+    mismatch.push(`条件启用 ${planCounts['条件启用']} ≠ ${counts['条件启用']}`);
+  }
+  if (planCounts['待落地'] !== counts['待落地']) mismatch.push(`待落地 ${planCounts['待落地']} ≠ ${counts['待落地']}`);
+  if (planCounts['合计'] !== GATE_REGISTRY.length) {
+    mismatch.push(`合计 ${planCounts['合计']} ≠ ${GATE_REGISTRY.length}`);
+  }
+  if (mismatch.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '计划 §12.1 的**机器可读计数行**与登记表对不上：' + mismatch.join('、') + ' —— ' +
+        '**「与计划 §12.1 一致」这句话必须是真的**（审计 Y4）。',
+    };
+  }
   return {
     status: 'pass',
     detail:
       `门禁登记表完整：${GATE_REGISTRY.length} 道` +
-      `（常开 ${counts['常开']} / 条件启用 ${counts['条件启用']} / 待落地 ${counts['待落地']}），与计划 §12.1 一致。`,
+      `（常开 ${counts['常开']} / 条件启用 ${counts['条件启用']} / 待落地 ${counts['待落地']}），` +
+      `**已实读** \`后台工具实施计划.md\` §12.1（清单 ${plan.listed} 条 + 机器可读计数行）—— 一致。`,
   };
 }
 
+/**
+ * **实读** \`后台工具实施计划.md\` 的 §12.1，取出门禁清单条目数与**机器可读**的分类计数。
+ *
+ * ⚠️ **读不到 / 解析失败 → 必须红**（审计 Y4）—— 不得静默通过、不得回退到「假设一致」。
+ *
+ * @returns {{ ok: boolean, detail?: string, listed?: number, counts?: Record<string, number> }}
+ */
+function readPlanGateSection() {
+  let raw;
+  try {
+    raw = readFileSync(PLAN_DOC_PATH, 'utf8');
+  } catch (error) {
+    return {
+      ok: false,
+      detail:
+        '读不到 ' + PLAN_DOC_PATH + ' —— ' + String(error) + '；门禁自检**必须实读计划**（审计 Y4），不得静默通过。',
+    };
+  }
+  const heading = '### 12.1';
+  const start = raw.indexOf(heading);
+  if (start < 0) {
+    return { ok: false, detail: '计划里找不到 §12.1 —— 门禁自检无法核对清单（审计 Y4）。' };
+  }
+  const rest = raw.slice(start + heading.length);
+  const endMatch = /\n#{2,3} /.exec(rest);
+  const section = endMatch === null ? rest : rest.slice(0, endMatch.index);
+  const textBlock = /~~~text\r?\n([\s\S]*?)\r?\n~~~/.exec(section);
+  if (textBlock === null) {
+    return { ok: false, detail: '计划 §12.1 里找不到 ~~~text 门禁清单块 —— 无法核对（审计 Y4）。' };
+  }
+  const listed = (textBlock[1].match(/^\s*\d+\.\s/gm) ?? []).length;
+  const countMatch =
+    /门禁分类计数[^\n]*?常开\s*(\d+)\s*\/\s*条件启用\s*(\d+)\s*\/\s*待落地\s*(\d+)\s*\/\s*合计\s*(\d+)/.exec(
+      section,
+    );
+  if (countMatch === null) {
+    return {
+      ok: false,
+      detail:
+        '计划 §12.1 里找不到「门禁分类计数（机器可读）」那一行 —— 门禁自检**必须实读计划**（审计 Y4），不得静默通过。',
+    };
+  }
+  return {
+    ok: true,
+    listed,
+    counts: {
+      常开: Number(countMatch[1]),
+      条件启用: Number(countMatch[2]),
+      待落地: Number(countMatch[3]),
+      合计: Number(countMatch[4]),
+    },
+  };
+}
 /** @type {{ id: string, title: string, run: () => StepResult }} */
 const STEPS = [
   { id: 'env', title: '环境准备（uv sync --all-packages --locked）', run: stepEnvSync },
@@ -1581,7 +2184,9 @@ const STEPS = [
   { id: 'gate-online-renderer', title: 'CI 门禁 ③ 线上渲染器校验', run: stepOnlineRenderer },
   { id: 'gate-doc-example', title: 'CI 门禁 ⑤ 文档示例可校验', run: stepDocExampleSchema },
   { id: 'gate-redlines', title: '门禁 ⑬ 共享层红线 grep', run: stepSharedLayerRedLines },
-  { id: 'gate-registry', title: '门禁清单完整性自检', run: stepGateRegistry },
+  { id: 'gate-import-boundary', title: '门禁 ⑭ 共享层导入边界（ajv-free 入口）', run: stepImportBoundary },
+  { id: 'gate-exports-map', title: '门禁 ⑮ 包 exports 映射完整性', run: stepExportsMap },
+  { id: 'gate-registry', title: '门禁清单完整性自检（实读计划 §12.1）', run: stepGateRegistry },
 ];
 
 const ICONS = { pass: '[通过]', skip: '[跳过]', fail: '[失败]' };

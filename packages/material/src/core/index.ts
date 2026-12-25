@@ -8,7 +8,8 @@
  * 不算 UI 框架 / 状态管理库；共享层**允许**依赖 `ajv`（仅用于解析期校验，不读时钟、不发网络）。
  *
  * ⚠️ **本入口含解析器 → 含 `ajv`**（审计 X6）：只要「解析 + 校验整个包」才用这个入口
- *   （**工具端**）。产品端与 `@material/player` 只用**无 ajv** 的 `@material/material/core/model`；
+ *   （**工具端的导入 / 入库边界**）。产品端与 `@material/player` 只用**无 ajv** 的
+ *   `@material/material/core/model`（类型 + stride + errors + track + **读包路径 `readMaterial`**）；
  *   单独要校验器时用 `@material/material/core/validate`。
  *   → 本文件**不再**无条件 `export * from './schema.js'`（那会让每个消费者都带上 ajv）。
  *
@@ -16,7 +17,7 @@
  * **T06 待做**（`facingIndex` / `flipFacing` / `recordFacingOverride` / `swapLeftRight` / `getFacingDiscrete`）。
  */
 // 生成物：schema → TS 类型（T04 的产出；**禁止手改**，改 schema 后重新生成）。
-// 无 ajv 的那部分（类型 / stride / errors / track）—— 产品端与 player 的入口。
+// 无 ajv 的那部分（类型 / stride / errors / track / 读包路径）—— 产品端与 player 的入口。
 export * from './model.js';
 // ⚠️ `parser.ts` 的运行时 `Material`（`实施方案.md` §4.2）与生成物的 `Material`（**包**类型）同名
 //    → 这里**必须显式再导出**：显式导出优先于 `export *`（否则两处同名 → 编译期报歧义）。

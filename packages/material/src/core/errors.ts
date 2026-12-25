@@ -75,6 +75,25 @@ export class HardCheckError extends MaterialError {
   }
 }
 
+/**
+ * 读包路径的**运行期收窄**失败（包的基本形状不对 —— 不是 schema 校验失败）。
+ *
+ * ⚠️ **与 `SchemaValidationError` 的区别**（别混）：
+ *   · `SchemaValidationError` = **ajv 整包校验**不通过（导入边界，`core/validate`）；
+ *   · `PackageShapeError` = 读包路径**要用的字段**缺失 / 类型不对（`core/read` 的运行期收窄）。
+ *   两者**不重叠**：读包路径**不做** ajv 校验，所以它自己的形状问题必须自己报（否则会炸成
+ *   `Cannot read properties of undefined` —— 指不到病根）。
+ */
+export class PackageShapeError extends MaterialError {
+  /** 出错字段路径（JSON 指针风格，如 `/choreo/tracks[0]/kind`）。 */
+  readonly path: string;
+
+  constructor(path: string, detail: string) {
+    super(`素材包基本形状不对：${path} —— ${detail}`, 'PackageShapeError');
+    this.path = path;
+  }
+}
+
 /** 运动数据（`.bin`）的问题：缺文件、长度不符等。 */
 export class TrackDataError extends MaterialError {
   /** 涉及的成员 id。 */

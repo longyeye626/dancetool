@@ -1,0 +1,19 @@
+{
+  "$comment": "门禁基线登记（审计 Y1 / Y3）—— 「谁必须被测」与「每包预期多少测试」的唯一真相源。门禁 ③（TS 单测）逐条比对：少了 = 测试被删（红）；多了 = 基线过期（红，请更新本文件）。新增包必须登记，否则门禁红（审计 J5 / M7 同族：新包默认不会被测）。",
+  "packages": [
+    {
+      "name": "@material/material",
+      "path": "packages/material",
+      "testFiles": 4,
+      "testCases": 41,
+      "note": "导入路径 31 例（版本分派 / ajv 整包校验 / 12 条硬校验 / 轨长 / 往返等价）+ 读包路径 9 例（审计 Y2 的无 ajv 读包路径）+ ajv 惰性编译探针 1 例（import ≠ 编译）"
+    },
+    {
+      "name": "tool-web",
+      "path": "tool-web",
+      "testFiles": 1,
+      "testCases": 7,
+      "note": "X7 消费者冒烟守门（exports 映射 / 子路径可解析 / 读包路径）—— 删掉它 = X7 的守门整体消失（审计 Y1）"
+    }
+  ]
+}
