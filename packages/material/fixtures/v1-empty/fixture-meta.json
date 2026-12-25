@@ -1,0 +1,7 @@
+{
+  "fixture": "v1-empty",
+  "generator": "make-fixtures.ts@1",
+  "fps": 30,
+  "frame_count": 0,
+  "tracks": []
+}

@@ -4,9 +4,9 @@
     {
       "name": "@material/material",
       "path": "packages/material",
-      "testFiles": 5,
-      "testCases": 81,
-      "note": "导入路径 31 例（版本分派 / ajv 整包校验 / 12 条硬校验 / 轨长 / 往返等价）+ 读包路径 9 例（审计 Y2 的无 ajv 读包路径）+ ajv 惰性编译探针 1 例（import ≠ 编译）+ **朝向原语 40 例**（T06：8 个扇区边界各一条 / 舞者口径 / 唯一实现路径 / getFacingDiscrete / flipFacing / recordFacingOverride / swapLeftRight 手性 + 不登记 / C2 的覆盖记录字段反例 / 区间越界）"
+      "testFiles": 6,
+      "testCases": 124,
+      "note": "导入路径 31 例（版本分派 / ajv 整包校验 / 12 条硬校验 / 轨长 / 往返等价）+ 读包路径 9 例（审计 Y2 的无 ajv 读包路径）+ ajv 惰性编译探针 1 例（import ≠ 编译）+ **朝向原语 40 例**（T06：8 个扇区边界各一条 / 舞者口径 / 唯一实现路径 / getFacingDiscrete / flipFacing / recordFacingOverride / swapLeftRight 手性 + 不登记 / C2 的覆盖记录字段反例 / 区间越界）+ **fixture 43 例**（T07：4 个 fixture 过 parseMaterial / readMaterial ≡ parseMaterial 逐字段一致 / 每个 fixture 各一条反例（错误类型 + 字段路径）/ 不变式 ⑧（按 facing_overrides 跳过，且断言被跳过的帧**确实违反**）/ 半开区间（帧 29 / 45 必被检查）/ 接地（脚趾）/ 右手系 / scale 整段常量 / facing 不落扇区边界（AA1）/ 元数据三方一致 / 确定性（连跑两次 + 与入库产物逐字节一致））"
     },
     {
       "name": "tool-web",

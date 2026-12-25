@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "fixture_empty__other__edit01",
+  "song": {
+    "version_type": "other"
+  },
+  "source": {
+    "kind": "editorial",
+    "url": "https://example.com/fixtures/v1-empty",
+    "license": "owned"
+  },
+  "beats": {
+    "bpm": 120,
+    "offset": 0,
+    "beats": [
+      0
+    ],
+    "downbeats": [
+      0
+    ],
+    "eight_counts": []
+  },
+  "choreo": {
+    "fps": 30,
+    "frame_count": 0,
+    "tracks": [],
+    "members": []
+  },
+  "annotations": {
+    "sections": [],
+    "cues": []
+  }
+}

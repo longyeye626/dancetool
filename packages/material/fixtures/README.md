@@ -61,6 +61,11 @@ packages/material/fixtures/
   **fixture 不落地这些文件**，只填字段以验证「字段齐全」路径。
 - `.gitignore` 只对 `packages/material/fixtures/**/*.bin` 反选（审计 L1 整改后）——
   二进制入库，媒体文件仍然全局忽略。
+  ⚠️ **实测过**：`git status --ignored` 里 `.bin` **没有**出现在忽略清单 → `v1-full/motion/*.bin` 等**真的入库**
+  （「登记表说入库、实际没入库」是本项目最贵的那类洞）。
+- ✅ **生成器已落地**（T07）：`make-fixtures.ts`；命令 = **`pnpm -F @material/material fixtures`**
+  （`packages/material/package.json` 的 npm 脚本）。**幂等**：连跑两次 `git diff` 必须为空。
+  落地细节见 §11。
 
 ---
 
@@ -184,6 +189,11 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 - `+X = 角色左手方向`；`l_` 关节的 x 为正、`r_` 关节的 x 为负（参考姿态即如此）。
 - ⚠️ **手性一旦写进 `.bin` 与视觉基线，事后改 = 全量重做**（`实施方案.md` §9.1）——
   所以 fixture 入库前必须先过镜像守门测试（`AGENTS.md` §9「渲染画面与源视频帧左右叠加」）。
+  ⚠️ **时序澄清（T07 落地时登记 · 审计 H14 的依赖倒置）**：这条守门的**断言对象是「渲染画面」**
+  → 需要渲染器（T08 的 player + T09 的 `renderAt`）→ **T07 阶段无法执行**。
+  **T07 的做法** = 交付**「正对镜头的假人偶」数据**（`v1-minimal`，见 §7.1）+ **数据级**的手性守门
+  （`l_*` 在 +X / `r_*` 在 −X / 双肩严格关于 YZ 平面对称 / 不变式 ⑧）；
+  **镜像守门 ① 的实现留在 T10**（那里顺序本来就正确）→ **不得**把「T07 已入库」当成「已过镜像守门」。
 - ⚠️ **视觉回归发现不了镜像**：一张镜像的基线照样是绿的 → 镜像守门与视觉回归**两道都要有**，
   不能互相替代（`AGENTS.md` §9 / 计划 §4.7）。
 
@@ -203,6 +213,10 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 - 生成物**提交进仓库**（不能靠脚本临时生成）——否则门禁每次跑出来的都不一样
   （`实施方案.md` §9.2.1）。
 - 重新生成必须**幂等**：`pnpm -F @material/material fixtures` 连跑两次，`git diff` 必须为空。
+- ⚠️ **落地补充（T07）**：`Math.sin` / `Math.cos` **也**不能用 —— 它们的**末位**在不同 JS 引擎上可能差 1 ulp
+  → 同一命令在两台机器上可能产出**差几个字节**的二进制 → CI 的 diff 门禁反复变红。
+  → 生成器改用**只含四则运算的泰勒级数** `dsin` / `dcos`（归约到 `[-π/2, π/2]` 后取到 `x²¹` 项
+  → 截断误差 < 1e-15）→ **逐平台逐位一致**；坐标写入前再**量化到 1e-4**（抹掉双精度末位噪声）。
 
 ---
 
@@ -271,6 +285,10 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
 | **必须缺省** | `stage_rotation`、`choreo.duration`、`choreo.members`、`choreo.formation_events`、`annotations`、`derived` |
 
 ⚠️ **`stage_rotation` 必须缺省**（`实施方案.md` §9.2.1 明写）—— 验证「可选字段缺失不崩」。
+
+📌 **它就是「正对镜头的假人偶」测试数据**（T07 落地时登记）：**站立、静态、`facing = 0`、身体朝 +Z**
+（成员 `solo`）→ 供 **T10 的镜像守门 ①**（断言「解剖学左手出现在画面右侧」）当输入。
+⚠️ **本 fixture 只提供*数据*** —— 镜像守门 ① 的**实现**在 **T10**（断言对象是渲染画面 → 需要 T08 / T09）。
 
 ⚠️ `choreo.members` **缺省**是刻意的：`members[]` 查不到 `member_id` 时，
 渲染端显示 `member_id` 本身（计划 §4.3 规则 6）—— 这条降级路径要有样本。
@@ -413,4 +431,37 @@ fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证�
 | `AGENTS.md` §5.4 授权凭证实体不入包 | §2（`license_evidence` 只记相对路径，实体在 `workspace/`） |
 | `AGENTS.md` §6 目录约定 | §2（`fixtures/` 下只有 4 个具名 fixture + 规格 + 生成器 + `__snapshots__/`） |
 | `AGENTS.md` §9 陷阱清单 | §4.2 / §5.1 / §5.2 / §5.3（手性、接地、scale 记录、镜像守门不能被视觉回归替代） |
+
+---
+
+## 11. 实现落地记录（T07 · 2026-12-26）
+
+> 本节登记**规格与实现之间需要对齐的事实** —— 目的是**不让规格与实现各说各话**。
+> 落点清单与验收判据见 `后台工具实施计划.md` 的「✅ T07 实施记录」。
+
+**A. 生成器**
+
+| 项 | 事实 |
+|---|---|
+| 位置 / 命令 | `packages/material/fixtures/make-fixtures.ts`；**`pnpm -F @material/material fixtures`** |
+| 确定性 | 自带 **LCG**（固定种子 + 固定遍历顺序 → 逐关节置信度可复现）；**禁止 `Math.random`**；**连 `Math.sin` / `Math.cos` 也不用** → 自实现**只含四则运算的泰勒级数** `dsin` / `dcos`（归约到 `[-π/2, π/2]` 后取到 `x²¹` 项 → 截断误差 < 1e-15）→ **逐平台逐位一致**；坐标写入前**量化到 1e-4** |
+| 偏移常量 | 全部取自 **`core/stride.ts`**（本文件**不**硬编码 77 / 3 / 19 / 57 / 76） |
+| ajv | **不引入**（只 import **无 ajv** 的 `core/stride.ts` + `core/material.types.ts` 的**类型**）→ **校验放在测试里**（`packages/material/test/fixtures.test.ts` 走带 ajv 的 `parseMaterial`） |
+| 幂等 | 每次先清掉该 fixture 的 `motion/` → 连跑两次 `git diff` **为空**（实测） |
+| 字节序 | **little-endian float32**（用 `DataView.setFloat32(..., true)` 显式写，**不**依赖平台字节序） |
+
+**B. 四个 fixture 的「规格 → 实现」对齐点**
+
+| fixture | 规格里的「刻意缺省」 | 实现 |
+|---|---|---|
+| `v1-minimal` | `stage_rotation` / `choreo.duration` / `choreo.members` / `choreo.formation_events` / `annotations` / `derived` | **全部缺省** ✓；3 帧；**静态站立**（摆臂 = 0）→ 它就是 §7.1 末尾登记的「正对镜头的假人偶」 |
+| `v1-full` | —— | 全字段；`center` 轨**摆臂**（§4.1 的合法变换），`left` / `right` 是 root 轨（走位按 §7.2 的表）；覆盖区间 = 第 30 ~ 44 帧 |
+| `v1-no-formation` | root 轨 / `formation_events` / `stage_rotation` / `derived` | **全部缺省** ✓；另**刻意缺省** `choreo.duration` 与 `annotations` —— §7.3 的字段表里**没有**这两项 → 按「**探针只写表里有的字段**」的规矩**不补**（补了 = 替规格补字段 = 恒真断言） |
+| `v1-empty` | —— | `choreo.duration` 同样**不补**；`annotations` 只给 `sections: []` 与 `cues: []`（`point_part` 缺省）；**没有 `motion/` 目录** |
+
+**C. 仍然开放的事项**
+
+- **镜像守门 ① 未实现**（属 **T10**）—— 见 §5.2 的时序澄清；T07 只给**数据** + **数据级**的手性守门。
+- **审计 AA1 的写入侧口径未动**（「点位在**落盘值**上算」+ 写入侧先量化 / 先吸附）→ **T08 开工前必须清**。
+  本批只保证 fixture 的 `facing` 取**扇区中心**（0 与 π），且**写盘后仍离边界 ≥ 1e-3 弧度**。
 

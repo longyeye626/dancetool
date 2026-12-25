@@ -1,0 +1,219 @@
+{
+  "schema_version": 1,
+  "id": "fixture_full__music_show__edit01",
+  "stage_rotation": 0,
+  "song": {
+    "title": "Fixture Full",
+    "title_ko": null,
+    "artist": "Fixture Artist",
+    "group": "Fixture Group",
+    "version_type": "music_show",
+    "official_url": "https://example.com/fixtures/v1-full/song",
+    "choreographer": null,
+    "release_date": "2026-12-26",
+    "tags": [
+      "fixture",
+      "music_show"
+    ]
+  },
+  "source": {
+    "kind": "editorial",
+    "url": "https://example.com/fixtures/v1-full",
+    "license": "owned",
+    "license_note": null,
+    "license_evidence": "license/authorization.eml",
+    "contributor": null,
+    "reviewer": "fixture_author",
+    "reviewed_at": "2026-12-26",
+    "captured_at": "2026-12-26"
+  },
+  "beats": {
+    "bpm": 120,
+    "offset": 0,
+    "beats": [
+      0,
+      0.5,
+      1,
+      1.5,
+      2,
+      2.5,
+      3,
+      3.5
+    ],
+    "downbeats": [
+      0,
+      2
+    ],
+    "eight_counts": [
+      {
+        "index": 1,
+        "start": 0,
+        "end": 4,
+        "beat_start": 0,
+        "beat_end": 7,
+        "label": "1"
+      }
+    ]
+  },
+  "choreo": {
+    "fps": 30,
+    "duration": 4,
+    "frame_count": 120,
+    "tracks": [
+      {
+        "member_id": "center",
+        "kind": "full",
+        "skeleton": {
+          "format": "bin_f32_v1",
+          "layout": "xyz_conf_facing",
+          "joint_names": [
+            "hips",
+            "spine",
+            "chest",
+            "neck",
+            "head",
+            "l_shoulder",
+            "l_elbow",
+            "l_wrist",
+            "r_shoulder",
+            "r_elbow",
+            "r_wrist",
+            "l_hip",
+            "l_knee",
+            "l_ankle",
+            "l_toe",
+            "r_hip",
+            "r_knee",
+            "r_ankle",
+            "r_toe"
+          ],
+          "joint_roles": {
+            "hips": "torso",
+            "spine": "torso",
+            "chest": "torso",
+            "neck": "torso",
+            "head": "head",
+            "l_shoulder": "arm",
+            "l_elbow": "arm",
+            "l_wrist": "hand",
+            "r_shoulder": "arm",
+            "r_elbow": "arm",
+            "r_wrist": "hand",
+            "l_hip": "leg",
+            "l_knee": "leg",
+            "l_ankle": "leg",
+            "l_toe": "foot",
+            "r_hip": "leg",
+            "r_knee": "leg",
+            "r_ankle": "leg",
+            "r_toe": "foot"
+          },
+          "joint_parents": {
+            "hips": null,
+            "spine": "hips",
+            "chest": "spine",
+            "neck": "chest",
+            "head": "neck",
+            "l_shoulder": "chest",
+            "l_elbow": "l_shoulder",
+            "l_wrist": "l_elbow",
+            "r_shoulder": "chest",
+            "r_elbow": "r_shoulder",
+            "r_wrist": "r_elbow",
+            "l_hip": "hips",
+            "l_knee": "l_hip",
+            "l_ankle": "l_knee",
+            "l_toe": "l_ankle",
+            "r_hip": "hips",
+            "r_knee": "r_hip",
+            "r_ankle": "r_knee",
+            "r_toe": "r_ankle"
+          }
+        },
+        "data": "motion/center.bin",
+        "start_index": 0
+      },
+      {
+        "member_id": "left",
+        "kind": "root",
+        "data": "motion/left.root.bin",
+        "start_index": 0
+      },
+      {
+        "member_id": "right",
+        "kind": "root",
+        "data": "motion/right.root.bin",
+        "start_index": 0
+      }
+    ],
+    "members": [
+      {
+        "member_id": "center",
+        "name": "成员A",
+        "role": "center"
+      },
+      {
+        "member_id": "left",
+        "name": "成员B",
+        "role": "left"
+      },
+      {
+        "member_id": "right",
+        "name": "成员C",
+        "role": "right"
+      }
+    ],
+    "formation_events": [
+      {
+        "t": 1,
+        "type": "formation_change",
+        "note": "一字变 V 形"
+      },
+      {
+        "t": 2,
+        "type": "formation_change",
+        "note": "V 形变横排"
+      }
+    ]
+  },
+  "annotations": {
+    "sections": [
+      {
+        "label": "chorus",
+        "name": "副歌",
+        "start": 0,
+        "end": 4
+      }
+    ],
+    "point_part": {
+      "start": 1,
+      "end": 2
+    },
+    "cues": [
+      {
+        "t": 0,
+        "type": "count_in",
+        "note": "预备拍"
+      },
+      {
+        "t": 2,
+        "type": "cue",
+        "note": "进副歌"
+      }
+    ],
+    "facing_overrides": [
+      {
+        "member_id": "center",
+        "start": 1,
+        "end": 1.5,
+        "reason": "manual_flip"
+      }
+    ]
+  },
+  "derived": {
+    "landscape_video": "derived/landscape.mp4",
+    "portrait_video": "derived/portrait.mp4",
+    "formation_image": "derived/formation.png",
+    "cover": "derived/cover.jpg"
+  }
+}

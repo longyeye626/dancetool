@@ -1,0 +1,18 @@
+{
+  "fixture": "v1-no-formation",
+  "generator": "make-fixtures.ts@1",
+  "fps": 30,
+  "frame_count": 60,
+  "tracks": [
+    {
+      "member_id": "solo",
+      "kind": "full",
+      "data": "motion/solo.bin",
+      "start_index": 0,
+      "frames": 60,
+      "stride": 77,
+      "bytes": 18480,
+      "scale": 1
+    }
+  ]
+}

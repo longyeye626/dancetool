@@ -1,0 +1,36 @@
+{
+  "fixture": "v1-full",
+  "generator": "make-fixtures.ts@1",
+  "fps": 30,
+  "frame_count": 120,
+  "tracks": [
+    {
+      "member_id": "center",
+      "kind": "full",
+      "data": "motion/center.bin",
+      "start_index": 0,
+      "frames": 120,
+      "stride": 77,
+      "bytes": 36960,
+      "scale": 1
+    },
+    {
+      "member_id": "left",
+      "kind": "root",
+      "data": "motion/left.root.bin",
+      "start_index": 0,
+      "frames": 120,
+      "stride": 3,
+      "bytes": 1440
+    },
+    {
+      "member_id": "right",
+      "kind": "root",
+      "data": "motion/right.root.bin",
+      "start_index": 0,
+      "frames": 120,
+      "stride": 3,
+      "bytes": 1440
+    }
+  ]
+}

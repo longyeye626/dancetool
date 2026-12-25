@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "id": "fixture_no_formation__live__edit01",
+  "song": {
+    "version_type": "live"
+  },
+  "source": {
+    "kind": "editorial",
+    "url": "https://example.com/fixtures/v1-no-formation",
+    "license": "owned"
+  },
+  "beats": {
+    "bpm": 120,
+    "offset": 0,
+    "beats": [
+      0
+    ],
+    "downbeats": [
+      0
+    ],
+    "eight_counts": []
+  },
+  "choreo": {
+    "fps": 30,
+    "frame_count": 60,
+    "tracks": [
+      {
+        "member_id": "solo",
+        "kind": "full",
+        "skeleton": {
+          "format": "bin_f32_v1",
+          "layout": "xyz_conf_facing",
+          "joint_names": [
+            "hips",
+            "spine",
+            "chest",
+            "neck",
+            "head",
+            "l_shoulder",
+            "l_elbow",
+            "l_wrist",
+            "r_shoulder",
+            "r_elbow",
+            "r_wrist",
+            "l_hip",
+            "l_knee",
+            "l_ankle",
+            "l_toe",
+            "r_hip",
+            "r_knee",
+            "r_ankle",
+            "r_toe"
+          ],
+          "joint_roles": {
+            "hips": "torso",
+            "spine": "torso",
+            "chest": "torso",
+            "neck": "torso",
+            "head": "head",
+            "l_shoulder": "arm",
+            "l_elbow": "arm",
+            "l_wrist": "hand",
+            "r_shoulder": "arm",
+            "r_elbow": "arm",
+            "r_wrist": "hand",
+            "l_hip": "leg",
+            "l_knee": "leg",
+            "l_ankle": "leg",
+            "l_toe": "foot",
+            "r_hip": "leg",
+            "r_knee": "leg",
+            "r_ankle": "leg",
+            "r_toe": "foot"
+          },
+          "joint_parents": {
+            "hips": null,
+            "spine": "hips",
+            "chest": "spine",
+            "neck": "chest",
+            "head": "neck",
+            "l_shoulder": "chest",
+            "l_elbow": "l_shoulder",
+            "l_wrist": "l_elbow",
+            "r_shoulder": "chest",
+            "r_elbow": "r_shoulder",
+            "r_wrist": "r_elbow",
+            "l_hip": "hips",
+            "l_knee": "l_hip",
+            "l_ankle": "l_knee",
+            "l_toe": "l_ankle",
+            "r_hip": "hips",
+            "r_knee": "r_hip",
+            "r_ankle": "r_knee",
+            "r_toe": "r_ankle"
+          }
+        },
+        "data": "motion/solo.bin",
+        "start_index": 0
+      }
+    ],
+    "members": [
+      {
+        "member_id": "solo",
+        "name": "成员A",
+        "role": "solo"
+      }
+    ]
+  }
+}

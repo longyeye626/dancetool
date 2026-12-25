@@ -109,8 +109,15 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 > （**新建 `core/facing.ts`** → 7 个朝向原语住在**无 ajv 的** `core/model` 子路径，门禁 ⑭ ③ 实测**绿**；
 > 首批朝向单测 **40 例**：8 个扇区边界各一条 / `swapLeftRight` 的手性 / 覆盖记录四字段 / C2 反例）——
 > 逐条见 `后台工具实施计划.md` 头部的「✅ T06 实施记录」。
-> **下一棒：T07（造 4 个 fixture（右手系）+ 造出「正对镜头的假人偶」测试数据）**。
-> ⚠️ **T08 开工前必须清 Z1 / Z2**（第二十七轮的 2 个 P2，**本轮未清**）。
+> **T07（造 4 个 fixture（右手系）+「正对镜头的假人偶」测试数据）已于 2026-12-26 落地**：
+> 确定性生成器 `packages/material/fixtures/make-fixtures.ts`（**自带 LCG** + **泰勒级数** sin/cos ——
+> **不用 `Math.random` / `Math.sin`**）+ 4 个 fixture（`v1-minimal` / `v1-full` / `v1-no-formation` /
+> `v1-empty`；含 `package.json` + `motion/*.bin` + `fixture-meta.json`）+ 首批 fixture 单测 **43 例** ——
+> 逐条见 `后台工具实施计划.md` 头部的「✅ T07 实施记录」。
+> **下一棒：T08（`@material/player`：Transport（宿主注入时钟）+ ViewState + 场景 + 人偶剪影 +
+> resolvePresentation（用户 > deviceTier）+ resolveFraming）**。
+> ⚠️ **T08 开工前必须清 Z1 / Z2**（第二十七轮的 2 个 P2，**本轮未清**）**+ AA1**
+> （第二十八轮的 P2：float32 落盘后 4/8 的扇区边界会翻 → **写入侧口径**必须先钉死）。
 
 ## 文档
 
@@ -155,6 +162,10 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 `FACING_8_LABELS` / `Facing8` / `getFacingDiscrete` / `flipFacing` / `recordFacingOverride` /
 `swapLeftRight` —— **住在无 ajv 的 `core/model` 子路径**；区间参数一律**帧**，落包才换算成秒；
 覆盖记录**由 core 维护登记**）；
-fixture 本体、素材库、导出与发布**均未开始**（T07 / T11 / T26 起）。
+**T07（4 个 fixture 本体 + 确定性生成器）已于 2026-12-26 落地**
+（`packages/material/fixtures/make-fixtures.ts` + `v1-minimal` / `v1-full` / `v1-no-formation` / `v1-empty`，
+含 `package.json` + `motion/*.bin` + `fixture-meta.json`；首批 fixture 单测 **43 例** ——
+逐条见 `后台工具实施计划.md` 头部的「✅ T07 实施记录」）；
+素材库、导出与发布**均未开始**（T11 / T26 起）。
 实施顺序见 `实施方案.md` §9，红线见 `AGENTS.md`。
 
