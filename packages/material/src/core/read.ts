@@ -31,12 +31,22 @@ import {
 } from './errors.js';
 import { FLOAT32_BYTES, strideOf } from './stride.js';
 import { FullTrack, RootTrack } from './track.js';
-import type { TrackView } from './track.js';
-import type { Skeleton, V1 } from './material.types.js';
+import type { TrackContext, TrackView } from './track.js';
+import type { Annotations, FacingOverride, Skeleton, V1 } from './material.types.js';
 import type { Material, ParseWarning } from './runtime.js';
 
 /** 本解析器认识的格式版本（`AGENTS.md` §3.4 规则 8：版本逻辑只在一处实现）。 */
 export const SCHEMA_VERSION_V1 = 1;
+
+/**
+ * `annotations` + **必有**的覆盖记录登记口。
+ *
+ * ⚠️ 包的 `annotations` 整体可选（老素材可能没有），但 **core 维护登记口**（审计 F7）
+ *   → 运行时的 `annotations` 必定带一个 `facing_overrides` 数组（空数组 = 本包无覆盖）。
+ */
+interface AnnotationsWithOverrides extends Annotations {
+  facing_overrides: FacingOverride[];
+}
 
 /**
  * 读包路径：把**已入库**的素材包读成运行时对象（**无 ajv**）。
@@ -82,10 +92,12 @@ export function finalizeMaterial(
 ): Material {
   // ④ 12 条硬校验 → ⑤ 轨长校验 → 组装（顺序与导入路径一致，不可颠倒）。
   runHardChecks(v1, warnings);
-  const tracks = buildTracks(v1, motion);
+  // core 维护覆盖记录（审计 F7）→ 登记口 = **包内 `annotations.facing_overrides` 的同一个数组对象**。
+  const annotations = buildAnnotations(v1);
+  const tracks = buildTracks(v1, motion, annotations.facing_overrides);
   const choreo = { ...v1.choreo, tracks };
   return {
-    pkg: v1,
+    pkg: { ...v1, annotations },
     schemaVersion: v1.schema_version,
     id: v1.id,
     stageRotation: v1.stage_rotation ?? 0,
@@ -97,9 +109,25 @@ export function finalizeMaterial(
     duration: v1.choreo.frame_count / v1.choreo.fps,
     warnings,
     motion: { ...motion },
-    ...(v1.annotations !== undefined ? { annotations: v1.annotations } : {}),
+    annotations,
     ...(v1.derived !== undefined ? { derived: v1.derived } : {}),
   };
+}
+
+/**
+ * 建 `annotations` —— **覆盖记录的登记口**（core 维护，审计 F7）。
+ *
+ * ⚠️ **为什么总是建**：轨道视图需要一个**可写的登记口**，而登记口必须**就是包内
+ *   `annotations.facing_overrides`**（否则登记的记录落不进包 → 包内**不可识别**）。
+ *   → 本函数**复制**一份（原包不被就地改写），并把副本同时交给 `pkg` 与运行时对象
+ *     （**同一个对象** → 运行时登记的记录立刻出现在包里）。
+ *
+ * @param v1 已收窄的包
+ * @returns 带登记口的 `annotations`（`facing_overrides` 必定存在）
+ */
+function buildAnnotations(v1: V1): AnnotationsWithOverrides {
+  const overrides: FacingOverride[] = [...(v1.annotations?.facing_overrides ?? [])];
+  return { ...v1.annotations, facing_overrides: overrides };
 }
 
 /** 读包里的 `schema_version`（不是对象 → `undefined`）。 */
@@ -295,8 +323,13 @@ export function runHardChecks(v1: V1, warnings: ParseWarning[]): void {
  * （不补帧、不做渲染期兜底；`AGENTS.md` §3.3）。
  * ⚠️ **这是轨长校验的唯一执行者**（导入路径与读包路径都调它）→ 不会变成两份真相源。
  */
-export function buildTracks(v1: V1, motion: Record<string, ArrayBuffer>): TrackView[] {
+export function buildTracks(
+  v1: V1,
+  motion: Record<string, ArrayBuffer>,
+  facingOverrides: FacingOverride[],
+): TrackView[] {
   const frameCount = v1.choreo.frame_count;
+  const context: TrackContext = { fps: v1.choreo.fps, facingOverrides };
   const tracks: TrackView[] = [];
   for (const track of v1.choreo.tracks) {
     const startIndex = track.start_index ?? 0;
@@ -331,10 +364,20 @@ export function buildTracks(v1: V1, motion: Record<string, ArrayBuffer>): TrackV
         throw new TrackDataError(track.member_id, track.data, 'full 轨缺少 skeleton（schema 已保证必填）');
       }
       tracks.push(
-        new FullTrack(track.member_id, startIndex, expectedFrames, track.data, values, skeleton),
+        new FullTrack(
+          track.member_id,
+          startIndex,
+          expectedFrames,
+          track.data,
+          values,
+          skeleton,
+          context,
+        ),
       );
     } else {
-      tracks.push(new RootTrack(track.member_id, startIndex, expectedFrames, track.data, values));
+      tracks.push(
+        new RootTrack(track.member_id, startIndex, expectedFrames, track.data, values, context),
+      );
     }
   }
   return tracks;

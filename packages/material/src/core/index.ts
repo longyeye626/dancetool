@@ -14,7 +14,9 @@
  *   → 本文件**不再**无条件 `export * from './schema.js'`（那会让每个消费者都带上 ajv）。
  *
  * 当前状态：阶段 ① —— **T05 已落地**（解析器 / 轨道视图 / 12 条硬校验）；
- * **T06 待做**（`facingIndex` / `flipFacing` / `recordFacingOverride` / `swapLeftRight` / `getFacingDiscrete`）。
+ * **T06 已落地**（`facingIndex` / `facingToPoints` / `FACING_8_LABELS` / `getFacingDiscrete` /
+ * `flipFacing` / `recordFacingOverride` / `swapLeftRight` —— **住在无 ajv 的 `core/model` 子路径**，
+ * 门禁 ⑭ ③ 守着这条）。
  */
 // 生成物：schema → TS 类型（T04 的产出；**禁止手改**，改 schema 后重新生成）。
 // 无 ajv 的那部分（类型 / stride / errors / track / 读包路径）—— 产品端与 player 的入口。

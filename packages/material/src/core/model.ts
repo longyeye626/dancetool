@@ -1,5 +1,5 @@
 /**
- * `@material/material/core/model` —— **不含 ajv** 的 core 子路径（类型 + stride + errors + track + 读包路径）。
+ * `@material/material/core/model` —— **不含 ajv** 的 core 子路径（类型 + stride + errors + track + 朝向原语 + 读包路径）。
  *
  * ⚠️ **给谁用**（审计 X6 / Y2）：产品端（移动优先）与 `@material/player`（共享渲染器）
  *   只需要**类型**、**轨道视图**与**读包路径** —— **不需要** schema 校验 ——
@@ -21,6 +21,8 @@ export * from './material.types.js';
 export * from './stride.js';
 export * from './errors.js';
 export * from './track.js';
+// 朝向原语（**无 ajv**）—— 8 点方位 / 覆盖记录 / 左右对调（审计 Y2 的派活前口径 · T06）。
+export * from './facing.js';
 // 读包路径（**无 ajv**）—— 版本分派 + 降级 + 12 条硬校验 + 轨长校验 + 组装。
 export * from './read.js';
 // ⚠️ **显式导出优先于 `export *`**：`.material.types.js` 里也有一个叫 `Material` 的名字

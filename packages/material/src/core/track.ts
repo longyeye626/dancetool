@@ -13,6 +13,14 @@
  */
 import { TrackAccessError } from './errors.js';
 import {
+  appendFacingOverride,
+  checkFacingFrameRange,
+  flipFacing as flipFacingRange,
+  getFacingDiscrete as getFacingDiscreteOf,
+  swapLeftRight as swapLeftRightOn,
+} from './facing.js';
+import type { Facing8, FacingOverrideReason } from './facing.js';
+import {
   CONF_OFFSET,
   FACING_OFFSET,
   FULL_STRIDE,
@@ -21,7 +29,25 @@ import {
   ROOT_STRIDE,
   XYZ_STRIDE,
 } from './stride.js';
-import type { Skeleton } from './material.types.js';
+import type { FacingOverride, Skeleton } from './material.types.js';
+
+/**
+ * 轨道视图的**共享上下文**（core 内部）—— 帧率与覆盖记录登记口。
+ *
+ * ⚠️ **为什么打包在一起**：帧率与登记口都是「**该轨所在的那个包**」的属性，
+ *   拆成两个位置参数会让构造函数的参数列表长到看不清谁是谁。
+ */
+export interface TrackContext {
+  /** 帧率（`choreo.fps`）—— 帧 → 秒换算用（换算**只**发生在 `facing.ts` 的一处）。 */
+  readonly fps: number;
+  /**
+   * 覆盖记录登记口（**同一个数组对象** → 写进去的就是包内 `annotations.facing_overrides`）。
+   *
+   * ⚠️ **core 维护登记**（审计 F7）：调用方（UI / 脚本）**不该**自己往包里写覆盖记录 ——
+   *   绕过登记 → 不变式 ⑧ **必然假红**，而且包里**不可识别**。
+   */
+  readonly facingOverrides: FacingOverride[];
+}
 
 /** 三维坐标（米）。 */
 export interface Vec3 {
@@ -58,6 +84,38 @@ export interface TrackViewBase {
   getRoot(frame: number): RootPosition;
   /** 写该帧的走位（地面投影）。 */
   setRoot(frame: number, x: number, z: number): void;
+  /**
+   * 读该帧的 8 点方位（**舞者口径**：1 正前 / 2 前右 / 3 右 / 4 后右 / 5 后 / 6 后左 / 7 左 / 8 前左）。
+   *
+   * @param frame 全局帧号
+   * @returns 8 点方位文案
+   */
+  getFacingDiscrete(frame: number): Facing8;
+  /**
+   * 区间内每帧 `facing += π`（归一化到 **(-π, π]**）；**关节坐标不动**。
+   *
+   * ⚠️ **自动追加一条覆盖记录**（`reason = manual_flip`）—— 登记职责在 core，不在 UI
+   *   （审计 F7）：绕过登记 → 不变式 ⑧ **必然假红**（不是「可能」）。
+   *
+   * @param startFrame 区间起始**全局帧号**（闭）
+   * @param endFrame 区间结束**全局帧号**（开）
+   */
+  flipFacing(startFrame: number, endFrame: number): void;
+  /**
+   * 登记一段「`facing` 被覆盖」的区间（写进 `annotations.facing_overrides`，**带 `member_id`**）。
+   *
+   * ⚠️ **8 点离散覆盖没有单独原语** —— 实现为「**逐帧 `setFacing(frame, angle)` +
+   *   一次 `recordFacingOverride(startFrame, endFrame, 'manual_point')`」。
+   *
+   * @param startFrame 区间起始**全局帧号**（闭）
+   * @param endFrame 区间结束**全局帧号**（开）
+   * @param reason 覆盖原因（`manual_flip` / `manual_point` / `temporal_disambig`）
+   */
+  recordFacingOverride(
+    startFrame: number,
+    endFrame: number,
+    reason: FacingOverrideReason,
+  ): void;
 }
 
 /** full 轨：19 关节全身（世界坐标，含走位与垂直起伏）。 */
@@ -75,6 +133,18 @@ export interface FullTrackView extends TrackViewBase {
   getConfidence(frame: number, joint: number): number;
   /** 写某关节的置信度（0 ~ 1）。 */
   setConfidence(frame: number, joint: number, v: number): void;
+  /**
+   * 交换 `l_` / `r_` 关节的**槽位值**，并同步 `facing += π`。
+   *
+   * ⚠️ **不是「交换 + X 取反」**（对矢状面对称的人体那几乎等于什么都没做）；
+   *   ⚠️ **`facing` 必须同步 `+= π`**（否则朝向箭头与 8 点文案错半圈，且**不报错**）；
+   *   ⚠️ **不登记覆盖记录**（审计 G3：交换后肩向量取反、`facing` 同步 `+π` → 两者仍自洽
+   *     → 不变式 ⑧ 依然成立 → 登记只会让断言白白跳过一个**本该被检查**的区间）。
+   *
+   * @param startFrame 区间起始**全局帧号**（闭）
+   * @param endFrame 区间结束**全局帧号**（开）
+   */
+  swapLeftRight(startFrame: number, endFrame: number): void;
 }
 
 /** root 轨：只存走位与朝向（降采样成员）。 */
@@ -98,6 +168,10 @@ abstract class TrackBase implements TrackViewBase {
   readonly data: string;
   /** 轨道数据（float32 视图，直接落在解析期校验过的那块 `ArrayBuffer` 上 → 原地修改会被序列化带出）。 */
   protected readonly values: Float32Array;
+  /** 帧率（帧 → 秒换算用；换算**只**发生在 `facing.ts` 的一处）。 */
+  protected readonly fps: number;
+  /** 覆盖记录登记口（**同一个数组对象** → 包内 `annotations.facing_overrides`）。 */
+  protected readonly facingOverrides: FacingOverride[];
 
   constructor(
     memberId: string,
@@ -105,12 +179,15 @@ abstract class TrackBase implements TrackViewBase {
     frameCount: number,
     data: string,
     values: Float32Array,
+    context: TrackContext,
   ) {
     this.memberId = memberId;
     this.startIndex = startIndex;
     this.frameCount = frameCount;
     this.data = data;
     this.values = values;
+    this.fps = context.fps;
+    this.facingOverrides = context.facingOverrides;
   }
 
   /** 全局帧号 → 轨内帧号（越界抛错）。 */
@@ -154,6 +231,51 @@ abstract class TrackBase implements TrackViewBase {
 
   abstract setRoot(frame: number, x: number, z: number): void;
 
+  /**
+   * 读该帧的 8 点方位（实现见 `facing.ts` 的同名自由函数 —— **函数式内核 + 薄方法**）。
+   *
+   * @param frame 全局帧号
+   * @returns 8 点方位文案
+   */
+  getFacingDiscrete(frame: number): Facing8 {
+    return getFacingDiscreteOf(this, frame);
+  }
+
+  /**
+   * 区间内每帧 `facing += π`（实现见 `facing.ts` 的同名自由函数）。
+   *
+   * @param startFrame 区间起始**全局帧号**（闭）
+   * @param endFrame 区间结束**全局帧号**（开）
+   */
+  flipFacing(startFrame: number, endFrame: number): void {
+    flipFacingRange(this, startFrame, endFrame);
+  }
+
+  /**
+   * 登记一段覆盖区间（**帧 → 秒的换算只在这一处发生**，见 `facing.ts` 的 `appendFacingOverride`）。
+   *
+   * ⚠️ 这是 **core 内部持有登记口**的那一层 —— 调用方**不该**自己往包里写覆盖记录。
+   *
+   * @param startFrame 区间起始**全局帧号**（闭）
+   * @param endFrame 区间结束**全局帧号**（开）
+   * @param reason 覆盖原因（三值枚举）
+   */
+  recordFacingOverride(
+    startFrame: number,
+    endFrame: number,
+    reason: FacingOverrideReason,
+  ): void {
+    checkFacingFrameRange(this, startFrame, endFrame);
+    appendFacingOverride(
+      this.facingOverrides,
+      this.memberId,
+      startFrame,
+      endFrame,
+      this.fps,
+      reason,
+    );
+  }
+
   /** 关节号校验（0 ~ 18）。 */
   protected checkJoint(joint: number): void {
     if (!Number.isInteger(joint) || joint < 0 || joint >= JOINT_COUNT) {
@@ -175,9 +297,20 @@ export class FullTrack extends TrackBase implements FullTrackView {
     data: string,
     values: Float32Array,
     skeleton: Skeleton,
+    context: TrackContext,
   ) {
-    super(memberId, startIndex, frameCount, data, values);
+    super(memberId, startIndex, frameCount, data, values, context);
     this.skeleton = skeleton;
+  }
+
+  /**
+   * 交换 `l_` / `r_` 关节的**槽位值**，并同步 `facing += π`（实现见 `facing.ts`）。
+   *
+   * @param startFrame 区间起始**全局帧号**（闭）
+   * @param endFrame 区间结束**全局帧号**（开）
+   */
+  swapLeftRight(startFrame: number, endFrame: number): void {
+    swapLeftRightOn(this, startFrame, endFrame);
   }
 
   getPosition(frame: number, joint: number): Vec3 {
@@ -248,6 +381,17 @@ export class FullTrack extends TrackBase implements FullTrackView {
 /** root 轨的运行时实现。 */
 export class RootTrack extends TrackBase implements RootTrackView {
   readonly kind = 'root';
+
+  constructor(
+    memberId: string,
+    startIndex: number,
+    frameCount: number,
+    data: string,
+    values: Float32Array,
+    context: TrackContext,
+  ) {
+    super(memberId, startIndex, frameCount, data, values, context);
+  }
 
   getFacing(frame: number): number {
     const local = this.localFrame(frame);

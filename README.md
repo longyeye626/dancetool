@@ -105,9 +105,12 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 > **Y2 = 结构与运行期闭环**（`core/model` 运行期 ajv 实例 **0**，正控 `core/index` 为 **9**）**+ 边界留洞**
 > → 新增 **2 个 P2 + 7 个 P3**（Z1 ~ Z9）：**Z1** 读包路径的收窄子集未登记（32 个非法值里 30 个静默穿过）·
 > **Z2** 门禁 ⑭ 漏 `require()` 风格 → 逐条见 `AUDIT.md` §2B / §4.0B。
-> **下一棒仍是 T06**（口径已写死且门禁 ⑭ 第 ③ 条**实测能红**）；**T08 开工前必须清 Z1 / Z2**。
-> **下一棒：T06（@material/core：朝向原语 —— `facingIndex` / `flipFacing` / `recordFacingOverride` /
-> `swapLeftRight`；区间参数一律**帧**）**。
+> **T06（`@material/core` 的朝向原语）已于 2026-12-26 落地**
+> （**新建 `core/facing.ts`** → 7 个朝向原语住在**无 ajv 的** `core/model` 子路径，门禁 ⑭ ③ 实测**绿**；
+> 首批朝向单测 **40 例**：8 个扇区边界各一条 / `swapLeftRight` 的手性 / 覆盖记录四字段 / C2 反例）——
+> 逐条见 `后台工具实施计划.md` 头部的「✅ T06 实施记录」。
+> **下一棒：T07（造 4 个 fixture（右手系）+ 造出「正对镜头的假人偶」测试数据）**。
+> ⚠️ **T08 开工前必须清 Z1 / Z2**（第二十七轮的 2 个 P2，**本轮未清**）。
 
 ## 文档
 
@@ -148,6 +151,10 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 校验层拆成**独立子路径** + **无 ajv** 的 model 子路径；
 **第二十六轮 Y1 ~ Y8 已整改**：新增**无 ajv 的读包路径** `readMaterial`（产品端 / player 读包
 不必 import 解析器）+ 门禁 ⑭ 导入边界 / ⑮ exports 映射 / TS 单测**基线比对**）；
+**T06（`@material/core` 的朝向原语）已于 2026-12-26 落地**（`facingIndex` / `facingToPoints` /
+`FACING_8_LABELS` / `Facing8` / `getFacingDiscrete` / `flipFacing` / `recordFacingOverride` /
+`swapLeftRight` —— **住在无 ajv 的 `core/model` 子路径**；区间参数一律**帧**，落包才换算成秒；
+覆盖记录**由 core 维护登记**）；
 fixture 本体、素材库、导出与发布**均未开始**（T07 / T11 / T26 起）。
 实施顺序见 `实施方案.md` §9，红线见 `AGENTS.md`。
 

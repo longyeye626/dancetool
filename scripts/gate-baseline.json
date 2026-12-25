@@ -4,9 +4,9 @@
     {
       "name": "@material/material",
       "path": "packages/material",
-      "testFiles": 4,
-      "testCases": 41,
-      "note": "导入路径 31 例（版本分派 / ajv 整包校验 / 12 条硬校验 / 轨长 / 往返等价）+ 读包路径 9 例（审计 Y2 的无 ajv 读包路径）+ ajv 惰性编译探针 1 例（import ≠ 编译）"
+      "testFiles": 5,
+      "testCases": 81,
+      "note": "导入路径 31 例（版本分派 / ajv 整包校验 / 12 条硬校验 / 轨长 / 往返等价）+ 读包路径 9 例（审计 Y2 的无 ajv 读包路径）+ ajv 惰性编译探针 1 例（import ≠ 编译）+ **朝向原语 40 例**（T06：8 个扇区边界各一条 / 舞者口径 / 唯一实现路径 / getFacingDiscrete / flipFacing / recordFacingOverride / swapLeftRight 手性 + 不登记 / C2 的覆盖记录字段反例 / 区间越界）"
     },
     {
       "name": "tool-web",
