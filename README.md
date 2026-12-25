@@ -29,6 +29,8 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 > **T02（定 fixture 规格 + 五道 CI 门禁）已于 2026-12-16 落地**（**先于 schema 定稿**）：
 > fixture 规格 = `packages/material/fixtures/README.md`；门禁登记表 + **门禁清单完整性自检** +
 > **门禁 ⑬ 共享层红线 grep** = `scripts/check.mjs`；门禁 ⑤ 的校验器 = 根 `package.json` 的 `ajv` / `ajv-formats`。
+> （**共享层另有一份运行期依赖**：`@material/material` 的 `dependencies` 里也有 `ajv` / `ajv-formats`
+> —— 见 `packages/material/package.json`；校验层在**独立子路径** `@material/material/core/validate`）
 > **第十四轮（2026-12-16）复审 T02**：**T02 验收通过**（门禁链 17 步 = 9 通过 / 8 跳过 / 0 失败），
 > 新增 **1 个 P2 + 5 个 P3**（N1 ~ N6）—— 逐条见 `AUDIT.md` §2（N1 ~ N6）；
 > **N1 ~ N6 已于 2026-12-16 整改完成**（本轮**改了规格 + 改了代码**，**未动 schema、未造 fixture**）——
@@ -87,7 +89,13 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 > **生成物入库**（TS 类型 / Pydantic 模型）+ **M4 / M7**（npm 依赖加在根 package.json；三道门禁从 skip
 > **升级为 fail**）—— 门禁链 **17 步 = 13 通过 / 4 跳过 / 0 失败** ✓
 > （逐条见 `后台工具实施计划.md` 头部的「✅ T04 实施记录」）。
-> **下一棒：T05（@material/core：stride 常量 / `parseV1` / `serialize` + 首批单测）**。
+> **T05（`@material/core` 解析器 + 首批 TS 单测）已于 2026-12-24 落地**
+> （**降级 ② 排在 ajv 之前** → 缺 `downbeats` 时**降级而不是报错**；12 条硬校验**逐条有反例**；
+> **2026-12-26（第二十五轮 X1 ~ X9）已整改**：降级**只覆盖「字段缺失」**（`downbeats: []` 交给 ajv 拒收）、
+> ⑤ 改**严格升序**、校验层拆成**独立子路径**（`@material/material/core/validate`）
+> ＋**无 ajv** 的 `@material/material/core/model`）。
+> **下一棒：T06（@material/core：朝向原语 —— `facingIndex` / `flipFacing` / `recordFacingOverride` /
+> `swapLeftRight`；区间参数一律**帧**）**。
 
 ## 文档
 
@@ -95,7 +103,7 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 |---|---|
 | [实施方案.md](./实施方案.md) | 完整方案：产品形态、素材包 Schema、共享渲染层 API、工具与产品端设计、里程碑与风险 |
 | [AGENTS.md](./AGENTS.md) | 项目红线：**21 条**不可更改的技术决策、数据契约、许可与法务红线、目录约定、实施顺序与陷阱清单 |
-| [AUDIT.md](./AUDIT.md) | 审计报告（最新：**第二十三轮** · T04 实施审计 + V1 ~ V3 新发现），逐轮记录发现与整改落点 |
+| [AUDIT.md](./AUDIT.md) | 审计报告（最新：**第二十五轮** · T05 的实施复审 + X1 ~ X9 新发现），逐轮记录发现与整改落点 |
 | [后台工具实施计划.md](./后台工具实施计划.md) | 工具端实施步骤（**正文已同步至方案当前版本**，并已按第七 ~ 二十三轮审计收尾；只做规划，不含实现） |
 
 ## 一句话架构
@@ -119,9 +127,13 @@ K-pop 扒舞工具：把一段舞蹈视频，变成一个「只有动作结构�
 **T01 工程基座已就位**（uv + pnpm 双 workspace、`@material/material` 三子路径空壳、`services` 三包、
 `scripts/check.mjs`、工具前端空壳）；**T02（fixture 规格 + 五道 CI 门禁）已落地**
 （规格 = `packages/material/fixtures/README.md`；门禁登记表 + 完整性自检 + 门禁 ⑬ = `scripts/check.mjs`；
-门禁链 **17 步**：常开 7 / 条件启用 3 / 待落地 3，每条 skip 都打印原因）；
+门禁链 **17 步**：**常开 8 / 条件启用 2 / 待落地 3**，每条 skip 都打印原因）；
 **T03（`schema/material.schema.json` v1）已落地**（`实施方案.md` §13.3-A 的 A-1 ~ A-14 全部落地 ——
 门禁 ⑤「文档示例可校验」随之**自动转常开并通过**）；
-fixture 本体、类型 / 模型生成器与素材**均未开始**（T04 / T07 / T11 起）。
+**T04（类型 / 模型生成器）已于 2026-12-23 落地**（两个生成器 + **生成物入库**：TS 类型 / Pydantic 模型）；
+**T05（`@material/core` 解析器 + 首批 TS 单测）已于 2026-12-24 落地**
+（**2026-12-26 第二十五轮 X1 ~ X9 已整改**：降级只覆盖「字段缺失」、⑤ 改**严格升序**、
+校验层拆成**独立子路径** + **无 ajv** 的 model 子路径）；
+fixture 本体、素材库、导出与发布**均未开始**（T07 / T11 / T26 起）。
 实施顺序见 `实施方案.md` §9，红线见 `AGENTS.md`。
 

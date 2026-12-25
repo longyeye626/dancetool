@@ -3,14 +3,17 @@
  *
  * ⚠️ **执行顺序（不可颠倒）**：
  *   ① **版本分派**（`AGENTS.md` §3.4 规则 7 / 规则 8）：`schema_version` 未识别 → 抛 `UnsupportedSchemaVersionError`；
- *   ② **降级**（硬校验 ②：`beats.downbeats` 缺失 / 为空 → 按 `beats[]` 下标 % 4 == 0 推定强拍 + 记 warning）；
- *   ③ **ajv 整包校验**（schema 表达得了的约束全在这一层，审计 V3 的方案 A）；
+ *   ② **降级**（硬校验 ②：`beats.downbeats` **字段缺失** → 按 `beats[]` 下标 % 4 == 0 推定强拍 + 记 warning）；
+ *   ③ **ajv 整包校验**（schema 表达得了的约束全在这一层，审计 V3 的方案 A；
+ *      校验器在**独立子路径** `./validate.js`、**惰性编译**，审计 X6）；
  *   ④ **12 条硬校验**（`实施方案.md` §3.2 —— schema 表达不了的那部分）；
  *   ⑤ **轨长校验**（轨长必须 = `choreo.frame_count − tracks[].start_index`，且必须等于 `.bin` 的实际帧数）。
  *
  * ⚠️ **为什么 ② 必须排在 ③ 之前**：否则「缺 `downbeats`」的包会被 ajv 当场拒掉，
  * 硬校验 ② 的「**降级而不是报错**」口径就**永不触发**（两份清单都写明降级优先）。
- * ⚠️ 这是**唯一**一条排在 ajv 之前的处理，且它**只补 `beats.downbeats`**；其余必填字段一律由 ajv 拒收。
+ * ⚠️ 这是**唯一**一条排在 ajv 之前的处理，且它**只补 `beats.downbeats` 的「字段缺失」**；
+ * 其余必填字段、以及 `downbeats: []`（空数组，schema 的 `minItems: 1` 判非法）与形状不对的
+ * `downbeats`（如 `downbeats: 5`）一律由 ajv 拒收（审计 X2 裁决 A：**解析器不得比 schema 更宽容**）。
  *
  * ⚠️ **错误必须可定位**（计划 §4.4）：每个错误都带**字段路径**或**帧号**与期望值，不抛笼统的 `Invalid material`。
  */
@@ -22,7 +25,7 @@ import {
 } from './errors.js';
 import type { ErrorObject } from 'ajv';
 
-import { validateMaterialSchema } from './schema.js';
+import { materialSchemaErrors, validateMaterialSchema } from './validate.js';
 import { FLOAT32_BYTES, strideOf } from './stride.js';
 import { FullTrack, RootTrack } from './track.js';
 import type { TrackView } from './track.js';
@@ -181,9 +184,13 @@ function readSchemaVersion(pkg: unknown): unknown {
 }
 
 /**
- * 硬校验 ② 的降级：`beats.downbeats` 缺失 / 为空 → 按「`beats[]` 下标 % 4 == 0」推定强拍。
+ * 硬校验 ② 的降级：`beats.downbeats` **字段缺失** → 按「`beats[]` 下标 % 4 == 0」推定强拍。
  *
  * ⚠️ 口径（`实施方案.md` §3.2 ② / 计划 §4.4 ②）：**降级而不是报错** —— 记 warning，不崩。
+ * ⚠️ **「缺」≠「空」**（审计 X2 裁决 A）：只有**字段缺失**（`undefined`）才降级；
+ *   `downbeats: []`（空数组）被 schema 的 `minItems: 1` 判非法 → **交给 ajv 拒收**
+ *   （不静默改成合法 —— 否则**解析器比 schema 更宽容**，绕过「schema 是唯一真相源」）；
+ *   形状不对（如 `downbeats: 5`）同样交给 ajv 拒收。
  */
 function degradeDownbeats(pkg: unknown, warnings: ParseWarning[]): unknown {
   if (typeof pkg !== 'object' || pkg === null) return pkg;
@@ -191,17 +198,15 @@ function degradeDownbeats(pkg: unknown, warnings: ParseWarning[]): unknown {
   if (typeof beats !== 'object' || beats === null) return pkg;
   const block = beats as { beats?: unknown; downbeats?: unknown };
   const downbeats = block.downbeats;
-  // ⚠️ **形状不对就交给 ajv 拒收**（例如 `downbeats: 5`）——
-  //   降级只覆盖「缺失」与「空数组」两种情况，否则会把**非法**的包悄悄改成合法的。
-  if (downbeats !== undefined && !Array.isArray(downbeats)) return pkg;
-  if (Array.isArray(downbeats) && downbeats.length > 0) return pkg;
+  // ⚠️ 只有「字段缺失」才降级：存在值（含空数组 `[]` 与形状不对的 5）一律原样交给 ajv。
+  if (downbeats !== undefined) return pkg;
   const grid = block.beats;
   if (!Array.isArray(grid) || grid.length === 0) return pkg; // 无从推定 → 交给 ajv 拒收
   const derived = grid.filter((_, index) => index % 4 === 0);
   warnings.push({
     code: 'downbeats_degraded',
     message:
-      'beats.downbeats 缺失或为空 → 已按「beats[] 下标 % 4 == 0」推定强拍（降级，不是错误）。' +
+      'beats.downbeats 字段缺失 → 已按「beats[] 下标 % 4 == 0」推定强拍（降级，不是错误）。' +
       '⚠️ 落包应写「吸附到 beats[] 后的拍时间」（硬校验 ⑫）。',
   });
   return {
@@ -226,10 +231,16 @@ function locateSchemaIssue(error: ErrorObject): string {
   return base === '' ? '/' : base;
 }
 
-/** ajv 整包校验（schema 表达得了的约束全在这一层）。 */
+/**
+ * ajv 整包校验（schema 表达得了的约束全在这一层）。
+ *
+ * ⚠️ 校验器住在**独立子路径** `./validate.js`（审计 X6：产品端 / player 不该拖进 ajv），
+ *   且**惰性编译** —— 校验器实例是模块作用域的，编译是第一次校验时才发生。
+ */
 function validateAgainstSchema(pkg: unknown): V1 {
   if (validateMaterialSchema(pkg)) return pkg as V1;
-  const issues = (validateMaterialSchema.errors ?? []).map((error) => ({
+  // ⚠️ ajv 的 `errors` 只在**最近一次**校验后有值 → 必须紧接着取（审计 X6 的惰性编译改动）。
+  const issues = materialSchemaErrors().map((error) => ({
     path: locateSchemaIssue(error),
     message: error.message ?? '不符合 schema',
   }));
@@ -278,17 +289,17 @@ function runHardChecks(v1: V1, warnings: ParseWarning[]): void {
     }
   }
 
-  // ⑤ beats[] 必须升序（非升序即报错）。
+  // ⑤ beats[] 必须**严格升序**（非严格升序即报错；审计 X5 裁决 A：重复拍时间也算非升序）。
   for (let index = 1; index < beats.beats.length; index += 1) {
     const previous = beats.beats[index - 1];
     const current = beats.beats[index];
     if (previous === undefined || current === undefined) continue;
-    if (current < previous) {
-      throw new HardCheckError(
-        '⑤ beats[] 升序',
-        `beats.beats[${index}]`,
-        `拍时间必须非递减：${current} < 前一拍的 ${previous}`,
-      );
+    if (current <= previous) {
+      const detail =
+        current === previous
+          ? `拍时间必须严格升序：重复拍时间 ${current} == 前一拍的 ${previous}`
+          : `拍时间必须严格升序：${current} < 前一拍的 ${previous}`;
+      throw new HardCheckError('⑤ beats[] 严格升序', `beats.beats[${index}]`, detail);
     }
   }
 

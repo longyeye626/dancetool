@@ -17,7 +17,7 @@
 //   ⑫ CI 门禁 ① fixture 视觉回归（条件启用：T07 ~ T10 落地后转常开）
 //   ⑬ CI 门禁 ② 跨宿主 parity（条件启用：阶段 ⑨ 产品端就位后转常开）
 //   ⑭ CI 门禁 ③ 线上渲染器校验（条件启用：阶段 ⑨ + 线上发布后转常开）
-//   ⑮ CI 门禁 ⑤ 文档示例可校验（条件启用：T03 schema 定稿后转常开）
+//   ⑮ CI 门禁 ⑤ 文档示例可校验（常开：T03 已于 2026-12-17 定稿 → 每次都跑）
 //   ⑯ 门禁 ⑬ 共享层红线 grep（AGENTS.md §4 —— 常开）
 //   ⑰ 门禁清单完整性自检（§12.1 的 13 道一道不少 —— 常开）
 //
@@ -172,7 +172,9 @@ const GATE_REGISTRY = [
     title: 'vitest run（TS 单测）',
     state: '常开',
     steps: ['vitest'],
-    note: 'T05 首批测试已落地 → 测试文件数为 0 **记 fail**（审计 J5：测试被删光必须让门禁变红）。',
+    note:
+      'T05 首批测试已落地 → 测试文件数为 0 **记 fail**（审计 J5：测试被删光必须让门禁变红）；' +
+      '**逐包**执行 + 逐包统计（审计 X4：跨包求和会让「只清空一个包」仍然假绿）。',
   },
   {
     no: '§12.1-4',
@@ -226,9 +228,11 @@ const GATE_REGISTRY = [
     no: '⑤',
     id: 'doc-example-schema',
     title: '文档示例可校验（实施方案 §3.2 的示例 package.json 过 schema）',
-    state: '条件启用',
+    state: '常开',
     steps: ['gate-doc-example'],
-    note: 'schema 定稿前无法校验（§13.3-A 的 A-1 ~ A-14 未落地 → T03）；T03 落地后自动转常开。',
+    note:
+      'schema 已于 2026-12-17 定稿（T03：顶层 oneOf 版本骨架就位）→ **每次都跑**；' +
+      '文档示例通不过 schema 即失败（审计 X8：状态标签曾停留在「条件启用」）。',
   },
   {
     no: '⑪',
@@ -1048,22 +1052,86 @@ function stepNoExplicitAny() {
  *    否则「测试被删光」不会让门禁变红。
  *    **T05 首批测试落地后（2026-12-24）：本步升级为 fail** ——
  *    测试文件数为 0 现在**直接判失败**（测试被删光 = 门禁变红），不再 skip。
+ *    **2026-12-26（审计 X4）：判据改成「逐包」** —— 「跨包求和 > 0」会让
+ *    「只清空一个包的测试」仍然假绿 → 现在**逐包**跑并统计每包的文件数（空包**可观测**）。
  *
  * @returns {StepResult}
  */
 function stepVitest() {
-  const result = run('pnpm -r test', { quiet: true });
-  if (!result.ok) return { status: 'fail', detail: 'TS 单测未通过（见上方输出）。' };
-  const counts = [...result.output.matchAll(/Test Files\s+(\d+)/g)].map((m) => Number(m[1]));
-  const total = counts.reduce((sum, n) => sum + n, 0);
-  if (total === 0) {
+  // ⚠️ 审计 X4：**逐包**跑 —— 判据**不是**「跨包求和 > 0」（那个判据下「只清空一个包的测试」仍然假绿，
+  //    J5 的洞就在 tool-web 上原样留着）→ 逐包执行 `pnpm --filter <包> test`：
+  //      · 任一包的 vitest 退出非 0（测试被删光 / 有用例失败）→ **门禁红**；
+  //      · 每个包各自的测试文件数都被统计 → **空包可观测**（下面的 emptyPackages）。
+  // ⚠️ **包清单从 workspace 配置推导**（`pnpm ls -r --depth -1 --json`）——
+  //    **不手写包名**（审计 K1 的教训：手写的清单会与实际 workspace 漂移）。
+  const list = run('pnpm ls -r --depth -1 --json', { quiet: true });
+  if (!list.ok) {
+    return {
+      status: 'fail',
+      detail: '`pnpm ls -r --depth -1 --json` 失败 —— 无法确定要跑哪些包的测试。\n' + list.output,
+    };
+  }
+  let packages;
+  try {
+    packages = JSON.parse(list.output);
+  } catch {
+    return {
+      status: 'fail',
+      detail: '`pnpm ls -r --depth -1 --json` 的输出不是合法 JSON。\n' + list.output,
+    };
+  }
+  const withTests = [];
+  for (const pkg of packages) {
+    if (typeof pkg?.name !== 'string' || typeof pkg?.path !== 'string') continue;
+    // 根包自己的 `test` 脚本是**聚合入口**（`pnpm -r test`）→ 必须跳过，否则自递归。
+    if (resolve(pkg.path) === ROOT) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(join(pkg.path, 'package.json'), 'utf8'));
+    } catch {
+      return { status: 'fail', detail: `读取 ${pkg.name} 的 package.json 失败 —— 无法判断它有没有测试。` };
+    }
+    if (manifest.scripts?.test === undefined) continue;
+    withTests.push(pkg.name);
+  }
+  if (withTests.length === 0) {
+    return {
+      status: 'fail',
+      detail: 'workspace 里**没有任何带 `test` 脚本的包** —— 测试入口整体消失（审计 J5 / X4）。',
+    };
+  }
+  const counts = [];
+  const emptyPackages = [];
+  for (const name of withTests) {
+    const result = run(`pnpm --filter ${name} test`, { quiet: true });
+    if (!result.ok) {
+      return {
+        status: 'fail',
+        detail:
+          `包 \`${name}\` 的 TS 单测未通过（退出码非 0）—— 可能是**测试被删光**（vitest 无测试文件即退出非 0）` +
+          '或有用例失败。\n' + result.output,
+      };
+    }
+    const match = /Test Files\s+(\d+) passed/.exec(result.output);
+    const files = match === null ? 0 : Number(match[1]);
+    counts.push({ name, files });
+    if (files === 0) emptyPackages.push(name);
+  }
+  if (emptyPackages.length > 0) {
     return {
       status: 'fail',
       detail:
-        '当前没有任何 TS 测试文件 —— T05 首批测试已落地，**测试被删光必须让门禁变红**（审计 J5）。',
+        `以下包的测试文件数为 0：${emptyPackages.join('、')} —— ` +
+        '**测试被删光必须让门禁变红**（审计 J5 / X4）。',
     };
   }
-  return { status: 'pass', detail: `TS 单测通过（${total} 个测试文件）。` };
+  const total = counts.reduce((sum, item) => sum + item.files, 0);
+  return {
+    status: 'pass',
+    detail:
+      `TS 单测通过（${counts.length} 个包，共 ${total} 个测试文件）：` +
+      `${counts.map((item) => item.name + ' ' + item.files).join('、')}。`,
+  };
 }
 
 /**

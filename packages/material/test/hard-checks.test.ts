@@ -65,11 +65,19 @@ describe('硬校验 ② · downbeats 缺失时**降级**（不报错，记 warni
     expect(material.beats.downbeats).toEqual([0, 2]);
   });
 
-  it('downbeats **形状不对**（不是数组）→ 交给 schema 拒收（降级只覆盖「缺失」与「空数组」）', () => {
+  it('downbeats **形状不对**（不是数组）→ 交给 schema 拒收（降级只覆盖「字段缺失」，审计 X2 裁决 A）', () => {
     const pkg = makeBasePackage();
     const malformed = { ...pkg, beats: { ...pkg.beats, downbeats: 5 } };
 
     expect(() => parseMaterial(malformed, makeBaseMotion())).toThrow(SchemaValidationError);
+  });
+
+  it('downbeats **空数组**（`[]`）→ 不降级，交给 schema 拒收（「缺」≠「空」，解析器不得比 schema 更宽容）', () => {
+    const pkg = makeBasePackage();
+    const empty = { ...pkg, beats: { ...pkg.beats, downbeats: [] } };
+
+    // schema 的 minItems: 1 判它非法 → 必须抛 SchemaValidationError（不是降级放行）。
+    expect(() => parseMaterial(empty, makeBaseMotion())).toThrow(SchemaValidationError);
   });
 });
 
@@ -93,10 +101,19 @@ describe('硬校验 ④ · choreo.tracks 允许为空数组（许可型）', () 
   });
 });
 
-describe('硬校验 ⑤ · beats[] 必须升序', () => {
+describe('硬校验 ⑤ · beats[] 必须**严格**升序（审计 X5 裁决 A：重复拍时间也算非升序）', () => {
   it('拍时间倒序 → 报错', () => {
     const pkg = makeBasePackage();
     pkg.beats.beats.reverse();
+
+    expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(HardCheckError);
+    expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(/⑤/);
+  });
+
+  it('重复拍时间（非严格升序）→ 报错（否则两个拍序号映射到同一时间 → 8 拍组可能零长度）', () => {
+    const pkg = makeBasePackage();
+    // [0, 0.5, 0.5, 1.5, …]：下标 1 与 2 时间相同。
+    pkg.beats.beats = [0, 0.5, 0.5, 1.5, 2, 2.5, 3, 3.5];
 
     expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(HardCheckError);
     expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(/⑤/);

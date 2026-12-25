@@ -85,6 +85,17 @@ function toTuple(node: JsonValue): JsonValue {
   }
   const prefix = node['prefixItems'];
   if (Array.isArray(prefix)) {
+    // ⚠️ 审计 W1：`prefixItems` 与**非 `false`** 的 `items` 同时存在时（2020-12 里 items 是
+    //    「元组之后的额外元素」的 schema），draft-07 的元组形式表达不了它 → 下面写 out['items']
+    //    会把 items 静默丢掉。→ **显式抛错**，而不是静默丢弃约束（与 V1 同一族：机械变换必须
+    //    显式拒绝它表达不了的形状）。
+    const extraItems = node['items'];
+    if (extraItems !== undefined && extraItems !== false) {
+      throw new Error(
+        'generate-types: 同一 schema 节点同时出现 prefixItems 与非 false 的 items —— ' +
+          'draft-07 元组形式无法无损表达「额外元素」的约束，拒绝静默丢弃（审计 W1）',
+      );
+    }
     out['items'] = toTuple(prefix);
   }
   return out;

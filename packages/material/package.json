@@ -9,6 +9,14 @@
       "types": "./src/core/index.ts",
       "default": "./src/core/index.ts"
     },
+    "./core/model": {
+      "types": "./src/core/model.ts",
+      "default": "./src/core/model.ts"
+    },
+    "./core/validate": {
+      "types": "./src/core/validate.ts",
+      "default": "./src/core/validate.ts"
+    },
     "./player": {
       "types": "./src/player/index.ts",
       "default": "./src/player/index.ts"
