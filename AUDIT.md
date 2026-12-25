@@ -1,22 +1,25 @@
-# DanceTool 审计报告（第二十六轮 · 2026-12-26 · Y1 ~ Y8 · **第二十五轮整改（X1 ~ X9 + W1）的复审**）
+# DanceTool 审计报告（第二十七轮 · 2026-12-26 · Z1 ~ Z9 · **第二十六轮整改（Y1 ~ Y8）的复审**）
 
-> **审计对象**：提交 `648bbd5`（2026-12-26，`fix: 第二十五轮整改（X1 ~ X9 + W1 · T05 的实施复审）`）—— **20 个文件 / +499 −98**（父提交 = `b91ff10` 第二十五轮审计报告）：
-> `AUDIT.md`（§0.13 + §4.0 台账）、`README.md`、`packages/material/package.json`（`exports` 增两条子路径）、
-> `packages/material/src/core/{index,model,validate,schema,parser,material.types}.ts`、`packages/material/src/player/index.ts`、
-> `packages/material/test/hard-checks.test.ts`、`schema/material.schema.json`（**只改 description**）、
-> `scripts/check.mjs`（TS 单测步改逐包）、`scripts/generate-types.ts`（`toTuple` 守卫）、
-> `services/pipeline/src/pipeline/generated/material_models.py`、`tool-web/{package.json,tsconfig.json,test/core-consumer.test.ts}`、
-> `实施方案.md`（§3.2 + §13.9）、`后台工具实施计划.md`（§4.4 + §12.1 + 附录 B + 头部整改记录）。
-> **审计基准**：*第二十五轮 AUDIT.md* 的 **X1 ~ X9 + W1**（§2 / §4.0）+ `AGENTS.md` **§3.1 / §3.3 / §3.4 / §3.5 / §4 / §8 / §9 / §11** + `实施方案.md` **§3.2（12 条硬校验）/ §4.2** + `后台工具实施计划.md` **§4.4 / §12.1 / 附录 B** + `schema/material.schema.json`（唯一真相源）+ `scripts/check.mjs`
+> **审计对象**：提交 `8d5a745`（2026-12-26，`fix: 第二十六轮整改（Y1 ~ Y8 · 门禁强度与 ajv-free 读包路径）`）—— **16 个文件 / +1787 −429**（父提交 = `ae49d05` 第二十六轮审计报告）：
+> `AUDIT.md`（§0.13 落点补记 / §0.16 整改执行记录 / §3A / §4.0A）、`README.md`、
+> `packages/material/src/core/{errors,index,model,parser,read,runtime}.ts`、`packages/material/src/player/index.ts`、
+> `packages/material/test/{lazy-compile,read}.test.ts`、`scripts/check.mjs`、`scripts/gate-baseline.json`（**新**）、
+> `tool-web/test/core-consumer.test.ts`、`实施方案.md`（§4.2 / §13.8 校正 / §13.10）、
+> `后台工具实施计划.md`（§4.2 / §4.4 / §12.1 / 附录 B / 头部整改记录）。
+> **审计基准**：*第二十六轮 AUDIT.md* 的 **Y1 ~ Y8**（§2A / §4.0A）+ `AGENTS.md` **§3.1 / §3.3 / §3.4 / §3.5 / §4 / §8 / §9 / §11** + `实施方案.md` **§3.2（12 条硬校验）/ §4.2** + `后台工具实施计划.md` **§4.2 / §4.4 / §12.1 / 附录 B** + `schema/material.schema.json`（唯一真相源）+ `scripts/check.mjs`
 > **审计日期**：2026-12-26
-> **状态**：*本轮只写入本文件* 与**因审计动作而过期的指针**（`后台工具实施计划.md` 头部一句 + `README.md` 的「最新轮次」一行）；**未修改任何实现代码 / schema / 规格正文**；探针与临时改动已全部还原，§3A 有实测。
+> **状态**：*本轮只写入本文件* 与**因审计动作而过期的指针**（`后台工具实施计划.md` 头部一句 + `README.md` 的「最新轮次」一行）；**未修改任何实现代码 / schema / 规格正文**；探针与临时改动已全部还原（`git status` 干净），§3B 有实测。
 >
-> ⚠️ **实施方的整改执行记录（§0.6 ~ §0.13）原文保留** —— 本文件是**审计轨迹**，各轮的**发现与判定原文一律不改写**，只把**状态类**表述就地更新（审计 D5 确立的口径）。
-> ⚠️ **第二十五轮的发现原文（X1 ~ X9）也原文保留**（§2），只更新 §4.0 台账的**状态列**。
+> ⚠️ **实施方的整改执行记录（§0.7 ~ §0.16）原文保留** —— 本文件是**审计轨迹**，各轮的**发现与判定原文一律不改写**，只把**状态类**表述就地更新（审计 D5 确立的口径）。
+> ⚠️ **第二十五 / 二十六轮的发现原文（X1 ~ X9 + W1 / Y1 ~ Y8）也原文保留**（§2 / §2A），只更新 §4.0A 台账的**状态列**。
 > ⚠️ **第二十轮的发现原文（T1 ~ T3）也原文保留**（**附录 A**）。
 > ⚠️ **本轮未推进 T06 及以后**（朝向原语 / player / fixture 本体均未开始）。
-> ⚠️ **本轮未执行任何整改** —— §5A 的动作**待批准**。
-> ⚠️ **本轮问题编号沿用未用字母 `Y`**（第二十五轮用 `X`；全仓扫描确认 `Y1 ~ Y8` **未被占用**）。
+> ⚠️ **本轮未执行任何整改** —— §5B 的动作**待批准**。
+> ⚠️ **本轮问题编号沿用未用字母 `Z`**（第二十五轮用 `X`、第二十六轮用 `Y`；**全仓扫描确认 `Z1 ~ Z9` 未被占用** —— `grep "\bZ[0-9]{1,2}\b"` 全仓命中 **0** 处）。
+>
+> 🔎 **本轮的一句话**：**Y1 / Y3 / Y4 / Y5 / Y6 / Y7 / Y8 = 真闭环**（我自己做的翻转探针全部按预期变红）；
+> **Y2 的结构闭环、运行期也成立**（`core/model` 运行期 ajv 实例 **0**，正控 `core/index` 为 **9**）——
+> 但**「读包路径保证什么」这份清单没有登记**（**Z1**），**门禁 ⑭ 漏掉 `require()` 风格**（**Z2**）。
 
 
 ---
@@ -464,6 +467,126 @@ schema 形状校验（门禁 ⑤ 同款）: 通过
 > · **朝向原语尚未实现**（T06）→ 门禁 ⑭ 的第 ③ 条子判据当前是**空跑**（它守的是「不许只住在带 ajv 的入口」这条口径）。
 
 ---
+
+### 0.17 第二十七轮判据核对表（Y1 ~ Y8 + 本批新引入面 · **逐条实测**，不采信 §0.16 的「✅ 闭环」标记）
+
+> **方法**：**自己造探针翻转**（改坏 → 必须红 → 复原 → 必须绿），不读实施方的自检结论。
+> 探针脚本与临时改动全部在 `workspace/`（已 gitignore）与**临时测试文件**里，**结束前已删除并还原**（§3B 有 `git status` 证据）。
+> ⚠️ **注意**：本轮**重新实现了门禁的「只跑某一步」的探针副本**（`workspace/probe/check-probe.mjs`，由 `scripts/check.mjs` 派生）——
+> 因为门禁自检**要求「常开」门禁必须有实现步骤**（`stepGateRegistry` 的 paperGates 检查）→ 抽掉别的步骤会让自检**假红**（探针自身的事故，非被审对象的事故）。
+
+| 判据 | 实测方法 | 观察 | 判定 |
+|---|---|---|---|
+| **Y1「谁必须被测」** | 6 个自翻转探针 | A1 删 `@material/material` 的 `test` 脚本 → **红**（「没有 `test` 脚本」）；A2 从 `gate-baseline.json` 删掉该包 → **红**（「没有登记」）；A3 把包改名 → **红**；A4 workspace 里新增未登记包 → **红**；F1 把基线文件改名 → **红**（「读不到门禁基线登记」）；F2 把 `test` 脚本换成空跑 → **红** | ✅ **真闭环** |
+| **Y3「每包预期多少测试」** | B1 / B2 / B3 / F3 | B1 删一个测试文件 → **红**（3 文件 / 32 例 ≠ 基线 4 / 41）；B2 多一个测试文件 → **红**（5 / 42 ≠ 4 / 41）；**B3 把基线同步改成 3 / 32 → 门禁全绿**（基线本身是仓内可改的台账 → **Z6**）；F3 把一个用例改成 `.skip` → 41 → **40 passed** → **红**（跳过用例也算「少」） | ✅ **判据闭环**（台账性质见 **Z6**） |
+| **Y4「自检真读计划」** | 5 个自翻转探针 | C1 改 **§12.1 内**的机器可读计数行 → **红**；C4 删掉 §12.1 清单的第 15 条 → **红**（14 ≠ 15）；C3 破坏 §12.1 的 `~~~text` 块 → **红**；C2 把计划文件改名 → **红**（「读不到 …不得静默通过」）；**改「另一份副本」（`:662`）→ 门禁全绿**（→ **Z5**） | ✅ **真闭环**（副本漂移见 **Z5**） |
+| **Y5 `core/schema.ts` 降级** | 读文件 + 全仓 grep | `schema.ts` 只剩 `export { materialSchemaErrors, validateMaterialSchema } from './validate.js'` → **无第二份 Ajv 实例**；`new Ajv2020` 全仓**只有一处**（`validate.ts`）；计划 `:540/:598/:932` 与 `实施方案.md:3197` 的措辞**已改成「deprecated 兼容别名；ajv 实例在 `core/validate.ts`」** | ✅ **闭环**（附带：**仓内无任何代码 import 它** → 死代码，见 **Z9**） |
+| **Y6 措辞收窄** | 读计划 `:594` | 「两份清单**口径一致**（**逐字**只在 **X1** 的分层注成立；**X2 / X5 语义一致、段落划分与末尾括注不同**）」 | ✅ **闭环** |
+| **Y7 导出面清单** | 读 `实施方案.md:971-989` | 5 行清单（哪条子路径**带** ajv / **不带** ajv / 谁用）+「**独立子路径 ≠ 不带 ajv**」+「朝向原语必须住在 `core/model`」 | ✅ **闭环**（清单**未覆盖** `core/model` 的**实际**导出面 → **Z9**） |
+| **Y8「exports 完整性 + 冷缓存」** | 破坏 `exports["./core/model"]` | **热缓存**（工作区根 `node_modules/.vitest-cache`）下消费者测试 **7 / 7 全绿、exit 0（假绿复现 ✓）**；**冷缓存**（本次运行专属目录）下 → **1 failed、exit 1（红 ✓）**；静态门禁 ⑮ 同样 **红** → **机制真实且承重** | ✅ **机制闭环**（**归因错** → **Z8**） |
+| **Y2「ajv-free 读包路径」** | 静态 import 图 + **运行期探针（含正控）** | `core/model.ts` 可达集 **6 个模块**、**0 个 ajv / 0 个 JSON**；运行期 `import core/model` → **ajv 实例 0 / 编译 0**；**正控** `import core/index` → **实例 9**（证明探针确实能看见 ajv 被加载）；`core/model` 不导出 `validateMaterialSchema` | ✅ **结构与运行期都成立** |
+| **门禁 ⑭ 三条子判据** | 5 个自翻转探针 | ① `import … from 'ajv'` → **红**；`import('ajv/dist/2020.js')` → **红**；② player `import '@material/material/core'` → **红**；③ 把 `facingIndex` / `flipFacing` 放进 `core/index.ts` → **红**（→ **第 ③ 条不是空跑，它有真触发器**） | ✅ **已武装**（**`require()` 风格 → 绿** → **Z2**） |
+| **门禁 ⑮** | 破坏 exports | 静态核对 → **红** ✓ | ✅ **生效**（覆盖面窄 → **Z4**） |
+| **门禁整体** | **自己跑** `node scripts/check.mjs` | **19 步 / 16 通过 / 3 跳过 / 0 失败 / exit 0**；3 个跳过项 = 视觉回归 / parity / 线上渲染器校验，**每条都打印了原因** ✓；门禁 ⑬ **扫 12 个文件**（本批新增的 `read.ts` / `runtime.ts` / `model.ts` **都在范围内**）✓ | ✅ **与实施方声明逐字一致** |
+| **登记一致性** | **自己数** | `GATE_REGISTRY` **15 道**（常开 10 / 条件启用 2 / 待落地 3）= `EXPECTED_GATE_IDS` 15 = 计划 §12.1 清单 **15 条** + 机器可读计数行 `常开 10 / 条件启用 2 / 待落地 3 / 合计 15` | ✅ **一致**（副本漂移见 **Z5**） |
+| **契约与 §11** | `git diff ae49d05..8d5a745` | `schema/material.schema.json` **0 行改动** ✓；生成物（`material.types.ts` / `material_models.py`）**未出现在改动清单里**，且门禁 ④「生成物与仓库一致」**重生成后仍一致** → **未手改** ✓；`schema_version` **未递增** ✓；`AGENTS.md` **未动** → **R1 ~ R21 一条未动** ✓ | ✅ **通过** |
+| **`--passWithNoTests` 残留** | 全仓 `package.json` grep + F4 | **0 残留** ✓；F4 实测：即使把它加回来，**基线比对仍会红**（测试文件数 / 用例数对不上）→ 该守门已**不依赖**这个开关 | ✅ **通过** |
+
+### 0.18 实施方「Y1 ~ Y8 全部闭环」声明 vs 本轮实测（**真闭环 / 过度声称**）
+
+| 实施方声明（§0.16 / 提交信息） | 本轮实测 | 判定 |
+|---|---|---|
+| 「门禁从 17 步扩到 **19 步 = 16 通过 / 3 跳过 / 0 失败**」 | **逐字复现** ✓（我自己跑的，exit 0；3 个跳过项**都打印了原因**） | ✅ **属实** |
+| 「门禁登记表 **13 → 15 道**（⑭ 导入边界 + ⑮ exports），计划 §12.1 同批登记并新增**机器可读计数行**」 | 15 / 15 / 计数行**逐项对得上** ✓ | ✅ **属实** |
+| 「**Y1**：登记了的包没有 `test` 脚本 → 红；workspace 里出现未登记的包 → 红」 | 6 个翻转探针**全红** ✓ | ✅ **属实** |
+| 「**Y2**：ajv 只在 `parseMaterial`；门禁 ⑭ 静态守三件事」 | ajv **确实**只在 `validate.ts`（`parseMaterial` 经它调用）✓；⑭ 三条**都实测能红** ✓；`core/model` 运行期 **ajv 实例 0** ✓ | ✅ **属实**（**但「读包路径保证什么」没登记** → **Z1**；**⑭ 漏 `require()`** → **Z2**） |
+| 「**Y3**：每包登记预期测试文件数 / 用例数，门禁逐条比对」 | ✓（B1 / B2 / F3 全红） | ✅ **属实** |
+| 「**Y4**：自检**实读**计划 §12.1（条目数 + 机器可读计数行），读不到 / 解析失败 → 红」 | ✓（C1 / C2 / C3 / C4 全红） | ✅ **属实**（**另一份副本没人看** → **Z5**） |
+| 「**Y5** / **Y6** / **Y7**」 | ✓ 三处措辞 / 清单均已落到文档 | ✅ **属实** |
+| 「**Y8**：新门禁 ⑮ + vitest 步冷缓存；并修掉『pnpm 在 cmd.exe 下多传一个 `--` → 缓存参数失效 → 热缓存 → 假绿』」 | **冷缓存确实承重**（热缓存假绿已复现、冷缓存变红）✓；但「pnpm 多传一个 `--`」这半个归因**在本机复现不出来** —— 两种写法（`test --fsModuleCachePath=…` 与 `test -- --fsModuleCachePath=…`）**都**把参数送到了 vitest（两个缓存目录各 18 个条目、内容 hash 完全相同） | ⚠️ **结论对、归因错** → **Z8** |
+| 「数据契约**字段集零变化** → 不递增 `schema_version`、§11 红线顺序不触发」 | ✓（git diff 空 + 门禁 ④ 重生成一致） | ✅ **属实** |
+| 「测试 48 例（`@material/material` 4 文件 / 41 例 + `tool-web` 1 文件 / 7 例）」 | ✓ **逐字复现** | ✅ **属实** |
+| （隐含）**本批只做整改，没有引入新的洞** | **有 2 个新 P2**：**Z1**（读包路径的收窄子集未登记 + `Material.pkg` 的类型**承诺了运行期没有的东西**）、**Z2**（门禁 ⑭ 的静态分析**不认识 `require()`** → 「core/model 无 ajv」可被一行代码绕过） | ❌ **不成立**（不是「声明了没有洞」，而是**本批新增的守门与新 API 各自留了一个洞**） |
+
+### 0.19 第二十七轮新发现汇总（**编号沿用未用字母 `Z`**）
+
+| 级别 | 数量 | 编号 |
+|---|---|---|
+| **P0** | **0** | ——（连续第十四轮无 P0） |
+| **P1** | **0** | ——（连续第十四轮无 P1） |
+| **P2** | **2** | **Z1**（读包路径的「运行期收窄」是 schema 的一份**更弱的第二契约**，而 `Material.pkg` 仍被类型成 `V1` → **32 个 schema-illegal 值里 30 个静默穿过**，类型系统**承诺了运行期没有强制的东西**）、**Z2**（门禁 ⑭ 的静态 import 图**不认识 `require()` 风格** → 「`core/model` 的可达集不含 ajv」这条保证**可以被一行代码绕过**且**门禁照样绿**） |
+| **P3** | **7** | **Z3**（门禁 ⑭ ① **不跨包**追依赖）、**Z4**（门禁 ⑮ **只覆盖 `packages/material`**、且只核对「已登记的目标文件存在」→ **漏一个子路径 = 一个洞**）、**Z5**（计划的「机器可读计数行」有**两份副本**，门禁**只查一份**）、**Z6**（`gate-baseline.json` 是**仓内可改的台账** —— 删测试 + 改基线 = 门禁全绿）、**Z7**（测试基包 `makeBasePackage()` 的 `joint_names` 是**共享常量引用** → 就地改它会**污染同一文件里的后续用例**）、**Z8**（Y8 的「pnpm `--` 陷阱」归因**复现不出来**；**承重的是冷缓存本身**）、**Z9**（`core/model` 对外导出了**内部流水线零件**（可绕过收窄）+ §4.2 的导出面清单**与实际导出面不一致**） |
+
+### 0.20 读包路径的**非法值穿透清单**（本轮最关键的新问题 · **实测矩阵** · 逐条可复现）
+
+> **判据来源**：`AGENTS.md` §3.1 / §3.2 / §3.3 / §3.4 规则 7 + `schema/material.schema.json`（唯一真相源）。
+> **方法**：自写探针（`packages/material/test/` 下的临时用例，**已删**）对**基包的深拷贝**逐个改字段 → 调 `readMaterial` → 记录「抛错 / 静默穿过」；**每个用例独立深拷贝**（否则见 **Z7**）。
+
+**A 组 —— 读包路径**确实**拦住的（21 / 21 ✓）**：`schema_version` 缺失 / `2` / `"1"` / `1.5` → `UnsupportedSchemaVersionError`（**§3.4 规则 7 守住** ✓）；`beats.beats` 空 / 非数字 → `PackageShapeError`；`choreo.fps ≤ 0` / `frame_count` 非非负整数 → `PackageShapeError`；`joint_names` 长度 ≠ 19 / 元素非字符串 → `PackageShapeError`；`track.kind` 非法 / `start_index` 负 → `PackageShapeError`；`beats[]` 非严格升序 → 硬校验 **⑤**；`eight_counts` 拍序号越界 → **⑩**；孤立成员 → **⑨**；覆盖记录指向不存在成员 → **⑪**；覆盖区间倒置 → **⑦**；`choreo.duration` 与 `frame_count ÷ fps` 不符 → **⑧**；`.bin` 长度不符 → `TrackDataError`（**§3.3 轨长公式守住** ✓）。
+
+**B 组 —— schema 判非法、读包路径**静默穿过**（30 / 32 穿过）**：
+
+| # | 非法值（schema 判非法） | 读包路径 | 下游会怎样（**不报错**） |
+|---|---|---|---|
+| B1 | `song` = `{}`（缺 `version_type`） | **穿过** | 产品端取 `song.version_type` → `undefined` → 版本徽章 / 文案空白 |
+| B2 | `song.version_type` = `"bogus"`（不在 enum） | **穿过** | 枚举分支落空 → **默认分支**静默生效 |
+| B3 | `source.license` = `"public-domain"`（不在 enum） | **穿过** | **权属状态显示错**（AGENTS §5.4「今天不记两年后补不上」） |
+| B4 | `source.kind` = `"pirated"`（不在 enum） | **穿过** | 同上，来源类型错 |
+| B5 | `source.url` = `"not a uri"`（不是 URI） | **穿过** | 链接不可点 / 指向别处 |
+| B6 | `id` = `"not a valid id"`（不合 `^[a-z0-9_]+__…__edit[0-9]{2,}$`） | **穿过** | 素材名 / 缓存键 / 路由参数全错 |
+| B7 | 未知顶层字段 | **穿过** | 无害（但 `additionalProperties: false` 的意图落空） |
+| B8 | `joint_names` = **19 个任意名字**（如全是 `left_leg`） | **穿过** | **渲染器画出错的人**（关节名 → 索引的映射全乱） |
+| B9 | `joint_names` **顺序颠倒**（hips ↔ spine）+ `joint_parents` = `{}` | **穿过** | 同上（**只有 `joint_parents` 在场时**才会被 ① 顺带发现） |
+| B10 | `joint_names` **全是 `hips`**（重复） | **穿过** | 同上 |
+| B11 | `joint_roles` **整个缺失** | **穿过** | **移动端小屏降级丢错关节**（AGENTS §3.2「降级依赖语义」） |
+| B12 | `joint_roles.head` = `"leg"`（角色错） | **穿过** | 同上，**头部被当腿** → 降级裁错 |
+| B13 | `joint_parents` = `{}`（空） | **穿过** | 父子关系丢失 → 骨架无层级 |
+| B14 | `eight_counts[0]` **缺 `beat_start` / `beat_end`** | **穿过** | **8 拍编号 = `undefined` / NaN**（D6「拍序号 = `beats[]` 下标」失守） |
+| B15 | `eight_counts` = `[{}]`（整条空） | **穿过** | 同上 |
+| B16 | `eight_counts[0].index` = `0`（schema 要 ≥ 1） | **穿过** | **8 拍编号从 0 起** → 与教学口径（1 起）**整体错一位** |
+| B17 | `eight_counts[0].start/end` = `"abc"`（字符串） | **穿过** | 区间文案 = `abc` |
+| B18 | `beats.bpm` = `0`（schema 要 > 0） | **穿过** | **拍网格与声明 bpm 矛盾** → 节拍↔时间映射错 |
+| B19 | `beats.bpm` = `-5` | **穿过** | 同上（更糟：负 bpm） |
+| B20 | `beats.offset` = `-3`（schema 要 ≥ 0） | **穿过** | **拍时间整体前移** → 8 拍编号错位 |
+| B21 | `beats[]` 含**负时间** | **穿过** | 同上 |
+| B22 | `choreo.fps` = `30.5`（schema 要整数） | **穿过** | `duration` = 1.967…（非整帧） |
+| B23 | `choreo.fps` = `100000`（schema 上限 240） | **穿过** | **`duration` = 0.0006 s → 播放器几乎立刻结束 → 画面全空** |
+| B24 | `choreo.duration` = `"abc"`（字符串） | **穿过** | `Material.duration` 对（按 fps 算），但 **`pkg.choreo.duration` 是字符串** → 谁读它谁 NaN |
+| B25 | `stage_rotation` = `"abc"`（非数字） | **穿过** | **`Material.stageRotation` = `"abc"`**（类型声明是 `number`）→ 溯源 / 换算 NaN |
+| B26 | `track.data` = `"../../evil.bin"`（路径穿越）**并提供对应 buffer** | **穿过** | **包外路径被原样接受** → 取到包外的字节（由取数层决定要不要拼 URL） |
+| B27 | `track.data` = `"https://evil.example/x.bin"`（绝对 URL） | **穿过**（无 buffer 时才被 `TrackDataError` 顺带挡住） | 同上 |
+| B28 | `facing_overrides[0].reason` = `"bogus"`（不在 enum） | **穿过** | **T06 的覆盖记录类型失真**（`manual_flip` / `manual_point` / `temporal_disambig` 三态分不开） |
+| B29 | `facing_overrides[0]` **缺 `start` / `end`** | **穿过** | **不变式 ⑧「按记录跳过被覆盖区间」的区间是 `undefined`** → **该跳的帧没跳 / 跳错** |
+| B30 | `choreo.members[0].name` = `5`（非字符串） | **穿过** | 队形图上的名字 = `5` |
+| B31 | `choreo.formation_events[0].t` = `"x"` | **穿过** | 队形变化点时间排序乱 |
+
+> **诚实登记（重要）**：B 组的**全部**取值**都会被导入边界的 ajv 拒收**（`parseMaterial` → `SchemaValidationError`）——
+> 我逐条对照了 `schema/material.schema.json` 的对应约束（enum / `minimum` / `exclusiveMinimum` / `pattern` / `required` / `prefixItems`）。
+> → **「产品端从 CDN 读到一个**没走过导入边界**的包」是这套设计的前提**（`read.ts` 文件头也这么写）。
+> **但前提一旦不成立（手改包 / CDN 被改 / 旧工具产出 / 产品端自己按 URL 读包），后果是「错误数据 + 不报错」**，
+> 而**类型系统此时还告诉下游「这是一个合法的 v1 包」**（`Material.pkg: V1`）→ 这就是 **Z1**。
+
+### 0.21 第二十七轮的**施工指令**（**本轮结论段**）
+
+> ## ✅ 通过，允许进入下一棒：**T06**
+>
+> **理由**：本批 **Y1 / Y3 / Y4 / Y5 / Y6 / Y7 / Y8 = 真闭环**（我自己翻转探针全红）；**Y2 的结构与运行期都成立**
+> （`core/model` 运行期 ajv 实例 **0**，正控 `core/index` 为 **9**）；**契约零变化**（schema 未动 / 生成物未手改 / `schema_version` 未递增）；
+> **门禁 19 步 = 16 通过 / 3 跳过 / 0 失败**，与声明**逐字一致**；**T06 的派活口径已写死且可执行**（计划 §4.4 `:1018-1023` + 附录 B **T06** `:2316-2322`，
+> 门禁 ⑭ 第 ③ 条**实测能红**）。
+>
+> **不阻塞 T06，但必须在 T08 开工前清掉的 2 个 P2**（**T08 = player / 产品端真正消费 `readMaterial` 的那一棒**）：
+> **Z1**（读包路径的收窄子集未登记 + `Material.pkg` 的类型承诺）· **Z2**（门禁 ⑭ 漏 `require()` 风格）—— 落点见 **§5B**。
+>
+> **T06 的两条验收条件**（**开工即可，验收前必须满足**）：见 **§7B**。
+
+| 项 | 判定 | 理由 |
+|---|---|---|
+| **T05** | ✅ **通过** | 本批是**整改批**，未触碰 T05 的交付面（stride 常量 / 两种视图 / `parseV1` / 往返等价 / ① ~ ⑫ 反例分型 / 先 ajv 后 12 条）；**12 条硬校验与轨长校验仍只有一份实现**（`read.ts` 的 `runHardChecks` / `buildTracks`，`parser.ts` **无副本** ✓）；T05 的验收判据**未被回退** |
+| **T06** | 🚧 **有条件通过（可以开工）** | 条件 **C1 / C2**（§7B）。C1 = **朝向原语必须住在 `core/model`**（口径**已写死**、门禁**已实测能红**）；C2 = `recordFacingOverride` 写出的覆盖记录**字段必须齐全**（读包路径只查 ⑦⑪，**不查** `reason` 枚举与 `start`/`end` 是否存在 → **Z1** 的 B28 / B29） |
+| **T07** | 🚧 **有条件通过（按序可开工）** | 本轮**无一条 Z 落在 T07 面上**；条件 = fixture 必须**经导入边界（`parseMaterial`）校验入库**（T07 既有判据），且**不得**用「读包路径能读」当作「包合法」的证据（**Z1**） |
+| **T08 / T09** | 🚧 **必须先清 Z1 / Z2**（另加 Z3 / Z4 / Z9 的登记） | T08 是**真正消费 `readMaterial` 的那一棒** → **Z1 的收窄子集必须先登记并补齐**；T08 之后 ajv 才会真的进移动端 bundle → **Z2 的 `require()` 漏检必须先补** |
+| **R1 ~ R21** | ✅ **一条未动** | `AGENTS.md` **未出现在本提交的改动清单里**；`schema/material.schema.json` **0 行改动** → 契约的**约束集合零变化**；`schema_version` 未递增（v1 未发布，§3.4 规则 2 允许） |
 
 ## 1. 第二十五轮独立复核 —— 确认没问题的部分（可复现 · **原文保留**）
 
@@ -915,6 +1038,209 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 
 **整改落点**：`scripts/check.mjs` —— 加一条**静态**检查（逐条核对 `exports` 的每个目标文件**存在**），它与缓存无关；或让门禁的 vitest 步用**一次性缓存目录**。
 
+## 2B. 第二十七轮新发现（逐条 · **Z1 ~ Z9** · 2026-12-26）
+
+### Z1 〔P2〕读包路径的「运行期收窄」是 schema 的一份**更弱的第二契约**，而 `Material.pkg` 仍被类型成 `V1` → **30 个非法值静默穿过**（照这样写会产出错误数据且不报错）
+
+**位置**：① `packages/material/src/core/read.ts` 的 `narrowV1()`（收窄）与其末尾 `return root as unknown as V1;`（**类型断言**）
+② `packages/material/src/core/runtime.ts` 的 `Material.pkg: V1`（**运行时对象把包类型原样声明出去**）
+③ `packages/material/src/core/material.types.ts:14`（生成物 `export type Material = V1;`）与 `:256`（`joint_names` = **19 个字面量的元组**）
+④ `实施方案.md` §3.2 / 计划 §4.4（**只说「其余约束交给 ajv」，没登记「读包路径到底保证什么」**）
+
+**触发条件**：产品端 / player 用 `readMaterial` 读到一个**没走过导入边界**的包 —— 手改过的包、CDN 上被改过的包、
+旧工具产出的包，或**产品端自己「按 URL 读一个包」**的流程（该流程一旦落地，就是 §0.20 B 组 31 个值的入口）。
+
+**可观察影响（**实测，不是推断**）**：§0.20 的 **32 个 schema-illegal 变体里 30 个静默穿过**，其中会造成**错误数据且不报错**的：
+- `joint_names` 不是规范 19 名 / 顺序颠倒 / 重复 → **渲染器画出错的人**（B8 / B9 / B10）；
+- `joint_roles` 缺失或角色错 → **移动端小屏降级丢错关节**（B11 / B12）；
+- `eight_counts` 缺 `beat_start` / `beat_end`、`index` = 0 → **8 拍编号 = `undefined` / 整体错一位**（B14 ~ B16）；
+- `choreo.fps` = 100000 → **`duration` = 0.0006 s** → 播放器几乎立刻结束 → **画面全空**（B23）；
+- `beats.bpm` = 0 / `offset` 负 / 拍时间含负值 → **拍网格与声明矛盾、8 拍编号错位**（B18 ~ B21）；
+- `track.data` = `"../../evil.bin"` → **包外路径被原样接受**（B26）；
+- `facing_overrides` 缺 `start`/`end`、`reason` 不在 enum → **不变式 ⑧ 的「按记录跳过区间」区间是 `undefined`**（B28 / B29）；
+- `stage_rotation` = `"abc"` → **`Material.stageRotation` 是字符串**（类型声明是 `number`）（B25）；
+- `choreo.duration` = `"abc"` → `pkg.choreo.duration` 是字符串 → 读它的人算 NaN（B24）。
+
+**为什么会「不报错」**：`narrowV1` 的**最后一行是 `return root as unknown as V1;`** —— 一个**跨过整份 schema 的断言**。
+于是 `Material.pkg` 的静态类型是 `V1`（= 生成物对 schema 的投影），而运行期只检查了
+「版本号 / 几个容器在不在 / 几个基本类型 / `joint_names` 的**长度** / `kind` / `start_index`」——
+**类型系统因此向所有下游承诺了一份运行期没有强制的东西**。这正是本项目反复处罚的形状：
+「几层各说各话、都不报错」（对照 **X2**：「解析器不得比 schema 更宽容」；**X1**：清单与实现对不上）。
+
+**证据**：
+- 探针矩阵（§0.20）：**A 组 21/21 拦下**，**B 组 30/32 静默穿过**（唯二被拦的是「顺序颠倒」（靠 ① **顺带**发现）与
+  「绝对 URL」（靠「没有对应 buffer」**顺带**发现）—— **两个都不是对字段本身的检查**）；
+- `packages/material/src/core/read.ts`：`narrowV1` 只查 `schema_version` / `id` / `song` / `source`（**只查「是对象」**）/
+  `beats.beats`（非空 + 数字）/ `beats.downbeats`（数字数组）/ `beats.eight_counts`（**只查「是数组」**）/
+  `choreo.fps`（> 0）/ `choreo.frame_count`（非负整数）/ `tracks[].{member_id,kind,data,start_index}` /
+  `skeleton.joint_names`（**长度 = 19 + 元素是字符串**）—— **其余一律不查**；
+- `packages/material/src/core/runtime.ts`：`readonly pkg: V1;`；
+- `packages/material/src/core/material.types.ts:256`：`joint_names` 是 **19 个 `const` 字面量的元组** → **类型说「只能是这 19 个、这个顺序」，运行期只查了「19 个字符串」**。
+
+**整改落点**（**三选一，或组合** —— 实施方决定，但必须落进 `实施方案.md` §3.2 / 计划 §4.4）：
+1. **登记 + 收窄类型**（最小）：把「读包路径保证的子集」**逐字段写进** `实施方案.md` §3.2 与计划 §4.4；
+   并把 `Material.pkg` 的类型从 `V1` 改成**显式表示「已收窄但未过 schema」**的类型（如 `ReadPackage`），
+   让下游**编译期就知道**哪些字段的取值范围**没有被验证过**；
+2. **补齐收窄**：把**读包路径会透传给下游**的字段（`joint_names` 的**规范 19 名 + 顺序**、`joint_roles` 的存在与角色枚举、
+   `eight_counts[]` 的元素形状、`fps` 的整数与上限、`bpm`/`offset` 的范围、`beat_start`/`beat_end` 的存在与整数、
+   `data` 的 `relative_path` 形状、几个 `enum` 值）**纳入 `narrowV1`**（**用与 schema 同源的判据**，别手抄第二份 —— 见 **Z9**）；
+3. **把前提变成可执行的约束**：让「包已过导入边界」成为**可校验的事实**（例如发布时带校验戳 / 产品端只接受工具端签发的包），
+   而不是**写在文件头的注释**。
+
+> ⚠️ **不建议**的修法：把 ajv 塞回读包路径 —— 那会让 **X6 的收益当场归零**（Y2 的全部意义就在这里）。
+
+### Z2 〔P2〕门禁 ⑭ 的静态 import 图**不认识 `require()` 风格** → 「`core/model` 的可达集不含 ajv」**可以被一行代码绕过**，门禁**照样绿**
+
+**位置**：`scripts/check.mjs` 的 `collectModuleDependencies()`（只识别 `import … from` / `import 'x'` / `import('x')` 三种语法）
+与 `stepImportBoundary()` 的第 ① 条子判据。
+
+**触发条件**：在 `core/model.ts` **可达**的任一模块里写
+`require('ajv')`（或 `createRequire(import.meta.url)('ajv')` —— **Node ESM 里合法**，且 `@types/node` 让它在 TS 里**类型检查通过**）。
+
+**可观察影响**：ajv **进移动端 bundle**（≈ +40 KB gzip）→ **X6 / Y2 的收益当场归零**；
+而**门禁 ⑭ 仍然报「导入边界合规」** → **没有任何东西会变红**。这与 **Y1** 是同一族形状：
+「**登记了 ≠ 会被做 ≠ 会被验**」—— 这里断在最后一环。
+
+**证据**（**实测翻转**，每个都是改 `core/stride.ts`（`core/model` 可达）后跑门禁 ⑭，随后 `git checkout` 复原）：
+
+| 注入方式 | 门禁 ⑭ 的判定 | 是否该红 |
+|---|---|---|
+| `import Ajv2020 from 'ajv/dist/2020.js';` | **[失败]**「可达模块里出现了 ajv（来自 …/stride.ts）」 | ✅ 红 |
+| `export const p = async () => (await import('ajv/dist/2020.js')).default;`（**动态**） | **[失败]**（同上） | ✅ 红 |
+| `declare const require: (id: string) => unknown; export const p = require('ajv');` | **[通过]**「导入边界合规 … 不含 ajv / schema JSON」 | ❌ **绿（洞）** |
+| `import { createRequire } from 'node:module'; const r = createRequire(import.meta.url); export const p = r('ajv');` | **[通过]**（同上） | ❌ **绿（洞）** |
+
+**整改落点**：
+- `scripts/check.mjs` 的 `collectModuleDependencies()`：**补 `require('…')` 与 `createRequire(...)` 两种写法**的识别；
+- **或**（更严、更省事）：在门禁 ⑭ ① 里加一条**硬规则** ——
+  「`core/model` 的可达模块里**禁止出现 `require` / `createRequire`**」（本仓是纯 ESM，这两种写法在本仓**没有合法用途**），
+  并给这条规则配一条**反例用例**（否则又是一条「没人证明在拦」的约束）。
+
+### Z3 〔P3〕门禁 ⑭ ① **只在本包内**追模块图 —— **跨包**的传递依赖不在守门范围（边界**未登记**）
+
+**位置**：`scripts/check.mjs` 的 `collectReachableModules()` / `collectModuleDependencies()`（裸包名**只记名字，不进包**）。
+
+**触发条件**：`core/model.ts` 的可达模块 import 了一个**别的 workspace 包**，而那个包自己 import 了 ajv。
+
+**可观察影响**：门禁 ⑭ **照样绿** —— 「产品端不拖 ajv」这条保证**只对「本包内可达的文件」成立**。
+当前仓里只有 3 个包、只有 `@material/material` 带 ajv，所以**今天没有实际暴露**；但 **产品端 `web/` 落地后**，
+这个口子会变成「一个包名就能把 ajv 拖进移动端」。
+
+**证据**：探针 —— 在 `core/stride.ts` 里 `import { x } from 'dancetool';`（根包，其 `devDependencies` 含 ajv）→ 门禁 ⑭ **[通过]**。
+
+**整改落点**：`scripts/check.mjs` 的门禁 ⑭ ① 扩成「**本包 + 直接依赖的 workspace 包**」的可达集分析；
+**或**（最小）把这条边界**如实写进** `GATE_REGISTRY` 的 `note` 与 `实施方案.md` §4.2 的导出面清单（**别让「保证」大于「实际守住的」**）。
+
+### Z4 〔P3〕门禁 ⑮ **只覆盖 `packages/material`**，且只核对「**已登记的**目标文件存在」→ **漏一个子路径 = 一个洞**
+
+**位置**：`scripts/check.mjs` 的 `stepExportsMap()`（`const pkgRoot = 'packages/material';` 写死；只遍历 `manifest.exports` 里**已登记**的子路径）。
+
+**触发条件**：① 将来某个包（产品端 `web/` / 新增包）也带 `exports` 映射 → ⑮ **不查**；
+② 新增一个子路径（如 `@material/material/core/facing`）**忘了登记进 `exports`** → ⑮ **不报**（它只查「登记了的」）；
+③ 把某个子路径指到一个**存在但错误**的文件（如 `./core/model` → `./src/core/stride.ts`）→ ⑮ **不报**（它只查「存在」）。
+
+**可观察影响**：坏映射**要等到消费者 import 时才炸**（而且是在**别的包**的测试里炸，不在 ⑮ 里）——
+**正是 Y8 想堵的那一类**，只是换了条路径。
+
+**证据**：探针 —— `exports["./core/model"]` 指向 `./src/core/stride.ts`（**存在**）→ 门禁 ⑮ **[通过]**。
+
+**整改落点**：`scripts/check.mjs` 的 `stepExportsMap()`：
+① 扫**全部 workspace 包**的 `exports`（不是写死 `packages/material`）；
+② **反向**核对「`src/` 下每个可作为子路径的入口文件**都已在 `exports` 里登记**」（或至少登记一份「子路径 ↔ 文件」的清单）；
+③ （可选）核对「每个子路径指向的文件**导出了该子路径被期望导出的名字**」。
+
+### Z5 〔P3〕计划的「机器可读计数行」有**两份副本**，门禁 ⑲ **只查其中一份** → 另一份会**静默漂移**
+
+**位置**：`后台工具实施计划.md` **`:662`**（整改记录里的「§12.1 的清单与**机器可读计数行**（`常开 10 / 条件启用 2 / 待落地 3 / 合计 15`）**同批**更新」）
+与 **`:2087`**（§12.1 内的**那一行**）。
+
+**触发条件**：将来门禁增减一道 → 只改 §12.1（门禁会红，逼你改）→ 顺手改 `:662` 或忘了改。
+
+**可观察影响**：`:662` 那份**永远没人看** → **计划自己跟自己不一致**，而门禁 ⑲ 报「**已实读**…一致」→
+**「与计划一致」这句话只对一半计划成立**（与 **Y6**「不许留一个做不到的声明」是同一族）。
+
+**证据**：探针 —— 改 **`:2087`**（§12.1 内）→ 门禁 **[失败]**「常开 11 ≠ 10、合计 16 ≠ 15」；
+改 **`:662`**（§12.1 外）→ 门禁 **[通过]**「已实读 … 一致」。
+
+**整改落点**：把 `:662` 的计数串改成**引用**（如「计数行见 §12.1」），**不重复写数字**；
+**或**把门禁 ⑲ 的核对范围扩到「计划里出现的**每一处**机器可读计数行」。
+
+### Z6 〔P3〕`scripts/gate-baseline.json` 是**仓内可改的台账** —— 「删测试 + 改基线」= 门禁全绿（**事实登记，非缺陷**）
+
+**事实**：门禁守的是「**实际规模 相对于 基线 的漂移**」，**不是**「测试不许少」。
+基线文件本身**在仓内、任何人可改**，且**没有第二份参照物**（没有「基线的基线」）。
+
+**证据**：探针 B3 —— 删掉 `packages/material/test/read.test.ts` **并**把基线改成 `3 文件 / 32 例` → 门禁 **[通过]**
+「TS 单测通过（2 个包，共 4 个测试文件 / 39 个用例，与基线一致）」。
+
+**为什么仍然算「真闭环」**：本仓的**控制点不是门禁本身，而是**「基线变更必须进**提交**」——
+`git diff` / 评审 / `AGENTS.md` §7.2 的提交前检查（§7.2「提交前跑：类型检查 + 单测 + fixture 渲染检查」）
+**能看见基线被改过**；而 Y1 之前那种「**删一行 json 就让整个包的守门消失**」现在会**当场变红**（A2 / F1 实测）——
+**这是量级上的改善**。
+
+**整改落点**（**建议，不阻塞**）：
+- 在 `scripts/gate-baseline.json` 的 `$comment` 与本文件 §4.0B **如实登记**这一事实（「基线 = 仓内可改的受控台账」）；
+- 若要更硬：把基线的期望值与**另一条独立口径**交叉核对（例如「每个登记包必须**有** `test` 脚本**且**该脚本必须真的跑 vitest」——
+  F2 探针已证明「空跑脚本」会红，这条**已经成立**，可以写进基线的 `note` 作为**第二道**交叉）。
+
+### Z7 〔P3〕测试基包 `makeBasePackage()` 的 `joint_names` 是**共享常量引用**（不是副本）→ 就地改它会**污染同一文件里的后续用例**
+
+**位置**：`packages/material/test/helpers/base-package.ts` 的 `makeBasePackage()` —— `joint_names: JOINT_NAMES`（**未复制**），
+而 `joint_roles: { ...JOINT_ROLES }` / `joint_parents: { ...JOINT_PARENTS }`（**明确复制了**）。
+
+**触发条件**：任何测试**就地修改** `pkg.choreo.tracks[0].skeleton.joint_names` 的**元素**（而不是整体替换数组）。
+
+**可观察影响**：该文件里**后续所有用例**都用被污染的数组 → **大面积假红**（错误信息指向 `joint_names[0]`，与真实被测字段无关）→
+**测试变成噪声**。helper 的注释写着「每次调用都返回**全新的对象**（测试就地改字段，**互不污染**）」—— **这一句对 `joint_names` 不成立**。
+
+**证据**：我自己的探针**被它坑过一次** —— 把 `joint_names[0]` 改成 `5` 之后，同一文件里**后续 25 个用例**全部抛
+「`/choreo/tracks[0]/skeleton/joint_names[0]` 必须是字符串，实际 number」→ **第一次跑出来的矩阵整片失真**（改用深拷贝后才拿到正确结果）。
+
+**整改落点**：`packages/material/test/helpers/base-package.ts` 的 `makeBasePackage()` → `joint_names: [...JOINT_NAMES]`
+（并把注释里「互不污染」这句**改成真的**）。
+
+### Z8 〔P3〕Y8 的「pnpm 在 cmd.exe 下多传一个 `--` → 缓存参数失效」这半个归因**在本机复现不出来** —— **承重的是冷缓存本身**
+
+**实测**：本机（pnpm 12.28.0 / vitest 5.1.2）两种写法**都**把参数送到了 vitest：
+
+| 命令写法 | 缓存目录 | 结果 |
+|---|---|---|
+| `pnpm --filter @material/material test --fsModuleCachePath=…/cacheA` | `cacheA` | **18 个条目** ✓ |
+| `pnpm --filter @material/material test -- --fsModuleCachePath=…/cacheB` | `cacheB` | **18 个条目**（**内容 hash 与 cacheA 完全相同**）✓ |
+
+**而「冷缓存」确实是承重的那一半**（这才是 Y8 的真内容，本轮**已复现**）：
+
+| 场景（`exports["./core/model"]` 被破坏） | 结果 |
+|---|---|
+| **热缓存**（工作区根 `node_modules/.vitest-cache`） | 消费者测试 **7 / 7 全绿、exit 0** → **假绿复现 ✓** |
+| **冷缓存**（本次运行专属目录） | **1 failed、exit 1** → **红 ✓** |
+| 静态门禁 ⑮ | **红 ✓** |
+
+**影响**：整改**结论对**（冷缓存 + 静态门禁真的堵住了假绿），但**归因写错** → 将来若有人「按这个理由」去改回 `test -- --flag`，
+**理由会指向一个不存在的失效点**；而且**真正承重的那一半（冷缓存）**在门禁注释里**没有留下可复现的证据**。
+
+**整改落点**：`scripts/check.mjs` 的 `stepVitest()` 注释与计划 §12.1 的 Y8 说明：
+把「pnpm 多传一个 `--`」的表述改成「**每次运行用专属的冷缓存目录**（+ 删默认 fs 模块缓存目录）→ **热缓存会让坏 exports 假绿**（复现步骤见 AUDIT.md §0.18 / §2B Z8）」，
+并把**本报告里的复现步骤**（破坏 exports → 热缓存绿 / 冷缓存红）写进注释——**让下一个人能自己复现**。
+
+### Z9 〔P3〕`core/model` 对外导出了**内部流水线零件**（可绕过收窄）+ `实施方案.md` §4.2 的导出面清单**与实际导出面不一致**
+
+**位置**：① `packages/material/src/core/model.ts:25`（`export * from './read.js';`）
+—— `read.ts` 里的 `finalizeMaterial` / `runHardChecks` / `buildTracks` / `degradeDownbeats` / `readSchemaVersion` **全部**被 `export *` 带出去；
+② `实施方案.md` §4.2 的导出面清单（`:976` 写的是「类型 + stride + errors + track + **读包路径 `readMaterial`**」）。
+
+**触发条件**：下游（或将来的 T08 实现者）直接调 `finalizeMaterial(v1, motion, warnings)` —— 它**不跑 `narrowV1`** →
+**Z1 的收窄被整段跳过**；或者读 `pkg` 时以为它是「已校验的 v1 包」。
+
+**证据**：运行期探针打印 `core/model` 的**实际导出清单**（28 个名字）→
+含 `buildTracks,degradeDownbeats,finalizeMaterial,readSchemaVersion,runHardChecks` —— **§4.2 的清单里一个都没有**。
+（另：**`core/schema.ts` 在仓内**无任何代码 import**、也不在 `exports` 里 → **不可达的死代码**；
+「保留是为了不打断旧路径的 import」这条理由在**本仓不成立**（包从未发布），可一并处置。）
+
+**整改落点**：
+- 把内部件从 `core/model` 的**导出面**里收起来（改成 `read.ts` 内部用 + 只在 `read.ts` 内部引用），**或**
+- 在 §4.2 的导出面清单里**补齐**这 5 个名字，并**写明「它们是内部件，不得绕过 `readMaterial`」**；
+- `core/schema.ts`：删除（**Y5 的意图已由「ajv 实例在 `validate.ts`」实现**，别名无人引用）或在注释里写明「**无人引用**」。
 ## 3. 跨文件状态（实测，2026-12-25 · 第二十五轮）
 
 | 文档 / 目录 | 状态 | 残留 |
@@ -992,6 +1318,24 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 
 **本轮**未**改动任何实现代码 / schema / 规格正文** —— 只写了 `AUDIT.md` 与**因审计动作而过期的指针**（计划头部一句 + README 的「最新轮次」一行）。
 
+## 3B. 跨文件状态（实测，2026-12-26 · 第二十七轮）
+
+| 项 | 本轮实测 | 判定 |
+|---|---|---|
+| **`schema/material.schema.json`** | `git diff ae49d05..8d5a745 -- schema/material.schema.json` = **空**（一行未动）✓ | ✅ |
+| **生成物**（`material.types.ts` / `material_models.py`） | **不在**本提交的改动清单里；门禁 ④「生成物与仓库一致」**重生成后 `git diff` 仍为空** → **未手改** ✓ | ✅ |
+| **`schema_version`** | **未递增** ✓（schema 未动 → `AGENTS.md` §3.4 规则 2 不触发；v1 尚未发布） | ✅ |
+| **`AGENTS.md`（R1 ~ R21）** | **不在**本提交的改动清单里 → 红线**一条未动** ✓ | ✅ |
+| **`packages/material/package.json`** | `exports` **5 条**子路径（`./core` / `./core/model` / `./core/validate` / `./player` / `./tool`）；`test` = `vitest run`（**无** `--passWithNoTests`）；`dependencies` = `{ajv, ajv-formats, three}` ✓ | ✅ |
+| **`packages/material/src/core/`** | 新增 `read.ts` / `runtime.ts`；`parser.ts` 由 374 行缩到 ~150 行 —— **12 条硬校验 / 轨长校验只剩一份实现**（`read.ts` 的 `runHardChecks` / `buildTracks`；`parser.ts` **零副本** ✓） | ✅ |
+| **`core/model.ts` 的可达集** | **6 个模块**（`material.types` / `stride` / `errors` / `track` / `read` / `runtime`）—— **0 个 ajv / 0 个 JSON** ✓；**运行期** ajv 实例 **0**、编译 **0**（正控 `core/index` → **9**）✓ | ✅ |
+| **`core/schema.ts`** | **无第二份 Ajv 实例** ✓（只 `export … from './validate.js'`）；但仓内**无任何代码 import**它 → **不可达的死代码**（→ **Z9**） | ⚠️ |
+| **`scripts/check.mjs`** | **19 步**；`GATE_REGISTRY` **15 道**（常开 10 / 条件启用 2 / 待落地 3）；门禁 ⑬ 扫 **12 个文件**（新文件在内）；门禁 ⑭ 可达集 6 个模块 | ✅ |
+| **`scripts/gate-baseline.json`（新）** | 2 个包 / 5 个测试文件 / 48 个用例 —— 与实测**一致** ✓；**本身是仓内可改的台账**（→ **Z6**） | ⚠️ |
+| **`packages/material/test/`** | **4 文件 / 41 例**（新增 `read.test.ts` 9 例 + `lazy-compile.test.ts` 1 例）；基包的 `joint_names` 是**共享引用**（→ **Z7**） | ⚠️ |
+| **`tool-web/test/core-consumer.test.ts`** | 7 例 ✓；但它在**热 fs 模块缓存**下**会假绿**（破坏 exports 仍 7/7 绿 —— 本轮**已复现**）→ 这正是 Y8 要堵的（→ **Z8**） | ⚠️ |
+| **全仓 `--passWithNoTests`** | **0 残留** ✓（且 F4 实测：即使加回来，基线比对仍会红） | ✅ |
+| **探针复原** | 临时测试文件已删（`mavis-trash`）、`packages/material/package.json` / `core/*.ts` / 计划 / 基线全部 `git checkout` 复原 → **`git status` 干净** ✓ | ✅ |
 ## 4. 归档：历轮结论的闭环台账
 
 > 各轮的**状态类**表述随整改推进会过期，已就地覆盖（见文首说明）。
@@ -1035,7 +1379,24 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 > **X1 ~ X9 + W1 的状态（本轮复核，见 §0.14 / §0.15）**：X1 / X2 / X3 / X5 / X7 / X8 / X9 / W1 = ✅ **真闭环**；**X4 = ⚠️ 主体闭环、留一个洞**（**Y1 / Y3**）。
 > **X6 = ⚠️ 结构闭环、目标未达成**（**Y2**）→ §4.0 的「✅ 闭环」在**结构**上成立、在**「产品端不拖 ajv」这个目标**上**尚未成立**（本轮不改写原判定原文，只在此登记状态）。
 > **2026-12-26 更新**：**Y2 已闭环** —— 新增**无 ajv 的读包路径**（`readMaterial`，住在 `core/model`）+ **新门禁 ⑭「共享层导入边界」**（静态 import 图 + 白名单）→ 「产品端不拖 ajv」现在**有路径、也有门禁**（见 §0.16）。
+>
+> **2026-12-26（第二十七轮复核）**：**Y1 / Y3 / Y4 / Y5 / Y6 / Y7 / Y8 = ✅ 真闭环**（本轮**自翻转探针**逐条实测全红，见 §0.17）；
+> **Y2 = ✅ 结构与运行期闭环**（`core/model` 运行期 ajv 实例 **0**、正控 `core/index` 为 **9**）**+ ⚠️ 边界未登记 / 守门留洞**（**Z1** 读包路径的收窄子集未登记 + `Material.pkg` 的类型**承诺了运行期没有的东西**；**Z2** 门禁 ⑭ **漏 `require()` 风格**）→ **T08 开工前必须清**。
+> （本表**不改写**原判定原文，只在此登记状态 —— 审计 D5 的口径。）
 
+### 4.0B 第二十七轮：Z1 ~ Z9 —— **本轮新增**（Y1 ~ Y8 的整改复审 · 2026-12-26）
+
+| # | 发现 | 级别 | 落点 | 状态 |
+|---|---|---|---|---|
+| **Z1** | 读包路径的「运行期收窄」是 schema 的一份**更弱的第二契约**，而 `Material.pkg` 仍被类型成 `V1` → **32 个 schema-illegal 值里 30 个静默穿过**（类型系统承诺了运行期没有的东西） | **P2** | `packages/material/src/core/read.ts`（`narrowV1` + `return root as unknown as V1;`）+ `core/runtime.ts`（`pkg: V1`）+ **`实施方案.md` §3.2 / 计划 §4.4 增「读包路径保证的子集」登记** | 🆕 **待整改**（**不阻塞 T06**；**T08 开工前必须清**） |
+| **Z2** | 门禁 ⑭ 的静态 import 图**不认识 `require()` 风格** → 「`core/model` 无 ajv」可被一行代码绕过且门禁照样绿 | **P2** | `scripts/check.mjs` 的 `collectModuleDependencies()`（补 `require` / `createRequire`）**或**门禁 ⑭ ① 加「可达模块禁止 `require`」硬规则 + **反例用例** | 🆕 **待整改**（**不阻塞 T06**；**T08 开工前必须清**） |
+| **Z3** | 门禁 ⑭ ① **不跨包**追依赖 → 跨包传递依赖不在守门范围（边界未登记） | P3 | `scripts/check.mjs` 门禁 ⑭ ① 扩到「本包 + 直接依赖的 workspace 包」，**或**把边界**如实登记**进 `GATE_REGISTRY.note` 与 `实施方案.md` §4.2 | 🆕 **待整改** |
+| **Z4** | 门禁 ⑮ **只覆盖 `packages/material`**，且只核对「已登记的目标文件存在」→ **漏一个子路径 = 一个洞** | P3 | `scripts/check.mjs` 的 `stepExportsMap()`：扫**全部 workspace 包** + **反向**核对「入口文件都已在 `exports` 登记」 | 🆕 **待整改** |
+| **Z5** | 计划的「机器可读计数行」有**两份副本**（`:662` / `:2087`），门禁 ⑲ **只查一份** | P3 | `后台工具实施计划.md:662` 改成**引用**「计数行见 §12.1」；**或**门禁 ⑲ 核对**每一处**计数行 | 🆕 **待整改** |
+| **Z6** | `gate-baseline.json` 是**仓内可改的台账**（删测试 + 改基线 = 门禁全绿）—— **事实登记，非缺陷** | P3 | `scripts/gate-baseline.json` 的 `$comment` + 本文件 **如实登记**；可加「脚本必须真的跑 vitest」作为第二道交叉（F2 已证其成立） | 🆕 **登记** |
+| **Z7** | 测试基包 `makeBasePackage()` 的 `joint_names` 是**共享常量引用** → 就地改它会**污染同文件后续用例** | P3 | `packages/material/test/helpers/base-package.ts` → `joint_names: [...JOINT_NAMES]` | 🆕 **待整改** |
+| **Z8** | Y8 的「pnpm 多传一个 `--` → 缓存参数失效」**复现不出来**；**承重的是冷缓存本身**（热缓存假绿已复现） | P3 | `scripts/check.mjs` 的 `stepVitest()` 注释 + 计划 §12.1 的 Y8 说明：改成「冷缓存承重」并**写上可复现步骤** | 🆕 **待整改**（措辞） |
+| **Z9** | `core/model` 对外导出**内部流水线零件**（可绕过收窄）+ §4.2 的导出面清单**与实际导出面不一致**；`core/schema.ts` 是**不可达死代码** | P3 | `core/model.ts` 的 `export * from './read.js'`（收窄导出面）**或** §4.2 补齐清单并写明「内部件」；`core/schema.ts` 删除或注明「无人引用」 | 🆕 **待整改** |
 ### 4.1 第二十四轮：W1 ~ W2 —— **本轮新增**（V1 ~ V3 的整改复审）
 
 | # | 结论 | 级别 | 状态 |
@@ -1291,6 +1652,24 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 | 8 | **Y8**：门禁加一条**静态**检查（逐条核对 `exports` 的每个目标文件**存在**）—— 与缓存无关；或让门禁的 vitest 步用一次性缓存目录 | `scripts/check.mjs` | **Y8** | P3 | 顺手 |
 | 9 | ~~**X1 ~ X9 + W1 全部整改后**~~ → **T05 由「有条件通过」转「✅ 通过」** | — | — | — | ✅ **本轮已完成复核** |
 
+## 5B. 建议的最小动作清单（**第二十七轮 · 全部待批准 · 本轮未执行**）
+
+> **不阻塞 T06 开工**；**Z1 / Z2 必须在 T08 开工前清掉**（T08 = 真正消费 `readMaterial` 的那一棒）。
+
+| # | 动作 | 文件 / 节 | 关联 | 级别 | 阻塞谁 |
+|---|---|---|---|---|---|
+| 1 | **把「读包路径保证的子集」逐字段登记**进 `实施方案.md` §3.2 + 计划 §4.4；并把 `Material.pkg` 的类型从 `V1` 改成**显式表示「已收窄但未过 schema」**的类型（**或**按 Z1 的落点 2 补齐 `narrowV1`） | `core/read.ts` + `core/runtime.ts` + 方案 §3.2 + 计划 §4.4 | **Z1** | **P2** | **T08** |
+| 2 | `collectModuleDependencies()` **补 `require('…')` 与 `createRequire(...)`**；**或**门禁 ⑭ ① 加「`core/model` 可达模块**禁止 `require`**」硬规则 **+ 一条反例用例** | `scripts/check.mjs` | **Z2** | **P2** | **T08** |
+| 3 | 门禁 ⑭ ① 扩到「本包 + 直接依赖的 workspace 包」，**或**把「不跨包」这条边界**如实登记**进 `GATE_REGISTRY.note` 与方案 §4.2 | `scripts/check.mjs` + 方案 §4.2 | **Z3** | P3 | T08 |
+| 4 | `stepExportsMap()` 扫**全部 workspace 包** + **反向**核对「入口文件都已在 `exports` 登记」 | `scripts/check.mjs` | **Z4** | P3 | T08 |
+| 5 | 计划 `:662` 的计数串改成**引用**「计数行见 §12.1」（不重复写数字） | `后台工具实施计划.md:662` | **Z5** | P3 | —— |
+| 6 | 在 `scripts/gate-baseline.json` 的 `$comment` 与 §4.0B **如实登记**「基线 = 仓内可改的受控台账」；可加「`test` 脚本必须真的跑 vitest」作为第二道交叉（F2 已证其成立） | `scripts/gate-baseline.json` | **Z6** | P3 | —— |
+| 7 | `makeBasePackage()` 的 `joint_names: [...JOINT_NAMES]`（修掉共享引用） | `packages/material/test/helpers/base-package.ts` | **Z7** | P3 | —— |
+| 8 | `stepVitest()` 注释 + 计划 §12.1 的 Y8 说明：改成「**冷缓存承重**」并**写上可复现步骤**（破坏 exports → 热缓存绿 / 冷缓存红） | `scripts/check.mjs` + 计划 §12.1 | **Z8** | P3 | —— |
+| 9 | `core/model.ts` 收窄导出面（**或**方案 §4.2 补齐清单并注明「内部件，不得绕过 `readMaterial`」）；`core/schema.ts` 删除或注明「无人引用」 | `core/model.ts` + `core/schema.ts` + 方案 §4.2 | **Z9** | P3 | —— |
+
+> **建议顺序**：**Z1 / Z2 先做**（它们决定 **T08 的验收判据怎么写**）；Z3 ~ Z9 可与 T06 同批。
+
 ## 6. 本轮**未**审计的范围（明确划界 · **第二十五轮**）
 
 > 本轮**只审 T05 的这次实施**（提交 `c01e718`），以下内容**未审、未推进**：
@@ -1325,6 +1704,16 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 | **§11 三步在**同一提交内的编辑先后** | ⚠️ **无法从 git 证明**（git 只记录最终快照） |
 | **实施代码 / schema / 规格正文** | ❌ **未改动** —— 本轮只写了 `AUDIT.md` 与**因审计动作而过期的指针**（计划头部一句 + README 的「最新轮次」一行） |
 
+## 6B. 本轮**未**审计的范围（明确划界 · **第二十七轮**）
+
+- **未审 T06 / T07 / T08 的实现** —— 本批**只做整改**，朝向原语 / player / fixture 本体**仍未开始**（全仓 grep：`facingIndex` / `flipFacing` / `recordFacingOverride` / `swapLeftRight` / `getFacingDiscrete` / `FACING_8_LABELS` → **只在注释与计划里出现，零实现** ✓）。
+- **未审产品端 `web/`**（阶段 ⑨，**尚不存在**）→ 门禁 ⑭ 的「产品端侧」子判据**当前无源码可扫**（实测：只扫了 **1 个文件** = player）—— **该子判据要到 `web/` 落地才真正承重**。
+- **未验三条 skip 的内容**：门禁 ①（fixture 视觉回归）、②（跨宿主 parity）、③（线上渲染器校验）—— 依赖尚未就位，**本轮只确认它们「显式 skip 且打印了原因」**。
+- **未实测移动端 bundle 的字节数** —— 「ajv ≈ +40 KB gzip」是**引用既有登记**（X6 / Y2），本轮**没有**做真实打包测量。
+- **未审 CI 环境**（本仓**无** CI 配置文件 → 本地 `scripts/check.mjs` 是**唯一**门禁执行点；「本地绿 ≠ CI 绿」这一层**在本仓不存在**，也**未验证**将来接入 CI 后的行为）。
+- **未审 Python 侧实质逻辑**（`services/`）—— 本轮只跑门禁 ⑨⑩⑪（ruff / pytest **通过**）。
+- **未做「读包路径在真实 CDN 包上的行为」**（`web/` 不存在；也没有真实素材包 —— fixtures 属 T07）。
+- **未审 `实施方案.md` §13.8 / §13.10 的正文改动**（本轮只核了 §4.2 的导出面清单 = **Y7** 的落点）。
 ## 7. T06 开工前的检查清单（**给实施方** · 第二十六轮复核）
 
 | # | 事项 | 关联 |
@@ -1345,6 +1734,36 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 
 ---
 
+
+## 7B. T06 开工前的检查清单（**给实施方** · **第二十七轮复核**）
+
+> ✅ **本轮结论：T06 可以开工**（§0.21）。下面是**派活口径**与**验收判据** —— 实施方可**直接照单派活**。
+
+### 7B.1 两条**必须写进 T06 条目**的条件
+
+| # | 条件 | 为什么（**本轮实测**） | 谁守 |
+|---|---|---|---|
+| **C1** | **朝向原语必须住在无 ajv 的子路径（`core/model`）** —— 计划 §4.4 `:1018-1023` + 附录 B **T06** `:2316-2322` **已写死**；门禁 ⑭ 第 ③ 条**实测能红**（把 `facingIndex` / `flipFacing` 放进 `core/index.ts` → **[失败]**「朝向原语只住在带 ajv 的入口上」）✓ | **Y2 的派活口径**（不写死 → ajv 随 player 进移动端，X6 的收益归零） | **门禁 ⑭ ③** |
+| **C2** | **`recordFacingOverride` 写出的 `facing_overrides` 记录必须字段齐全**（`member_id` / `start` / `end` / `reason` 四个都在、值合法）—— T06 的单测必须给「**缺 `start`/`end`**」「**`reason` 不在 enum**」各一条**反例** | 读包路径**只查 ⑦⑪**（区间序 + 成员存在），**不查** `reason` 枚举、**不查** `start`/`end` 是否存在 → **Z1 的 B28 / B29**（实测：两种都**静默穿过**） | T06 单测 |
+
+### 7B.2 T06 的**任务边界建议**（实现方该做什么 / 不得做什么）
+
+**该做**（计划 §4.4 已登记 `packages/material/src/core/facing.ts`，**必须从 `core/model.ts` 可达**）：
+① `facingIndex` —— **度域**算（`deg = facing*180/π` → `tcw = ((-deg % 360)+360)%360` → `idx = floor((tcw+22.5)/45)%8`，idx 0 → 1 点）；**弧度域不行**（`π/8` / `π/4` 不是二进制精确值，naive `round` 在扇区边界**差一整个扇区**且**不报错** —— AGENTS §9）；
+② `facingToPoints` / `FACING_8_LABELS` —— **舞者口径**：1 正前 / 2 前右 / 3 右 / 4 后右 / 5 后 / 6 后左 / 7 左 / 8 前左（**3 点 = 角色右手 / 7 点 = 角色左手**）；
+③ `getFacingDiscrete`；④ `flipFacing`（**自动登记** `manual_flip`）；⑤ `recordFacingOverride`（**按成员**、区分 `manual_flip` / `manual_point` / `temporal_disambig`、**由 core 维护登记**）；⑥ `swapLeftRight`（= **交换 l_/r_ 关节的槽位值 + `facing += π`**，**不是**「交换 + X 取反」）；⑦ 区间参数一律**帧**；⑧ 单测：**8 个边界各一条**（断言**哪一点**，不是「≠ undefined」）。
+
+**不得做**：
+① **不得**只把朝向原语放进 `core/index.ts`（门禁 ⑭ ③ 会红）；② **不得**在 `core/model` 的可达链里引入 ajv / schema JSON（门禁 ⑭ ① 会红）；③ **不得**用 `require()` 引入依赖（**门禁不会拦** —— **Z2**）；④ **不得**把 8 点方位改成「观众视角」（§3.1 的 R12 澄清）；⑤ **不得**擅自递增 `schema_version`（本批契约零变化 → T06 **也应零变化**，除非确实新增了包内字段）。
+
+### 7B.3 T06 的**验收判据**（可直接照抄进条目）
+
+1. 门禁 **19 步全绿**（含新门禁 ⑭ / ⑮ 与基线比对）。
+2. `facingIndex` 的 **8 个边界各一条单测**，断言**具体点位**（1 / 2 / 3 / 4 / 5 / 6 / 7 / 8）。
+3. `flipFacing` / `recordFacingOverride` 的登记**能被 `readMaterial` 读回**，且**在包内可识别**（`annotations.facing_overrides`）。
+4. `swapLeftRight` 的单测断言 `r_wrist.x < 0` / `l_wrist.x > 0` / `facing ≈ 0`（AGENTS §9 的手性断言）。
+5. ⚠️ **新增测试后必须同步更新 `scripts/gate-baseline.json` 的 `testFiles` / `testCases`** —— **否则门禁的「TS 单测」步会红**（本批新增的耦合，**务必写进条目**）。
+6. **数据契约零变化** → `schema/material.schema.json` 不动、生成物不重生成、`schema_version` 不递增（则 §11 红线顺序不触发）。
 ## 附录 A：第二十轮的发现原文（T1 ~ T3 · 2026-12-22 · **原文保留** · **已于 2026-12-23 闭环**）
 
 > 📌 **本附录是第二十轮（52331c7 之后的审计轮）的原文，逐字保留**（审计轨迹不删）。
