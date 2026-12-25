@@ -1,5 +1,6 @@
 /**
- * `@material/material/core/model` —— **不含 ajv** 的 core 子路径（类型 + stride + errors + track + 朝向原语 + 读包路径）。
+ * `@material/material/core/model` —— **不含 ajv** 的 core 子路径（类型 + stride + errors + track + 朝向原语 +
+ * 读包路径 + **呈现调色板**）。
  *
  * ⚠️ **给谁用**（审计 X6 / Y2）：产品端（移动优先）与 `@material/player`（共享渲染器）
  *   只需要**类型**、**轨道视图**与**读包路径** —— **不需要** schema 校验 ——
@@ -16,8 +17,8 @@
  *   · 轨道：**只导接口** —— `FullTrack` / `RootTrack` / `TrackContext` **不导出**
  *     （审计 AA4：`TrackContext` 让帧率与登记口变成调用方可任意指定的**公开构造参数**
  *      → 覆盖记录可以登记进一个**脱离包**的数组 → 不报错）；
- *   · 朝向原语：只导**公共 API**（`normalizeFacing` / `checkFacingFrameRange` / `appendFacingOverride`
- *     是**内部管线零件**，不导出）；
+ *   · 朝向原语：只导**公共 API**（`normalizeFacing` 是公共 API；`checkFacingFrameRange` /
+ *     `appendFacingOverride` 是**内部管线零件**，不导出）；
  *   · 读包路径：只导**入口** `readMaterial`（收窄 / 硬校验 / 建轨是**内部件**，
  *     导出它们就能**绕过收窄**—— 审计 Z9）。
  *
@@ -56,6 +57,16 @@ export {
   snapFacingToSectorCenter,
   swapLeftRight,
 } from './facing.js';
+// 呈现调色板 / 线宽（**无 ajv**）—— **颜色只此一份**，渲染器只**读**不写。
+//   ⚠️ 它住在 core 而不是 player：门禁 ⑬ 的「硬编码色值」扫描**只覆盖 player/**，
+//     而 player **只准 import `@material/material/core/model`**（门禁 ⑭ ②）→ 只能住这里。
+export {
+  STROKE_WIDTHS_PX,
+  THEME_COLORS,
+  type DeviceTier,
+  type ThemeColors,
+  type ThemeName,
+} from './presentation.js';
 // 读包路径（**无 ajv**）—— 只导**入口**（内部件不导出，审计 Z9）。
 export { readMaterial } from './read.js';
 // ⚠️ **显式导出优先于 `export *`**：`.material.types.js` 里也有一个叫 `Material` 的名字

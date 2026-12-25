@@ -219,8 +219,16 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
      会让 `git status` 报出一串**假 M** → 团队的本能反应是「再生成一次并提交」或「把这一步跳过」
      → **fixture 基线（本项目最贵的东西）的门禁被稀释**；只有状态判据时，换一台机器 /
      换一个 `core.autocrlf` 设置就会**假红**。
+- ⚠️ **状态判据的口径（审计 AC6 · 2026-12-26 写死）**：
+  「工作树干净」**不只**指 fixture 路径 —— 门禁的第 1 步会**重新生成**
+  `packages/material/src/core/material.types.ts` 与
+  `services/pipeline/src/pipeline/generated/material_models.py` → **这两个生成物也在判据范围内**
+  （跑完 `node scripts/check.mjs` 后 `git status --porcelain` **必须为空**）。
+  → 修法：仓根 **`.gitattributes`** 把**两个生成物**也钉成 `text eol=lf`
+  （+ `git add --renormalize`）→ **检出态 = 生成器产出** → 假 M 消失。
+  → 契约由 `packages/material/test/line-endings.test.ts` 守住（删掉那两行 → **当场变红**）。
 - ⚠️ **行尾必须钉死**（审计 AB1）：仓根的 **`.gitattributes`** 把 `packages/material/fixtures/**/*.json`
-  钉成 `text eol=lf`、把 `*.bin` 钉成 `binary` → **检出态与生成器产出逐字节相同**，
+  钉成 `text eol=lf`、把 `*.bin` 钉成 `binary`（**生成物另见上面 AC6 那一段**）→ **检出态与生成器产出逐字节相同**，
   **Windows 与 Linux 的结论一致**。
   单测侧另有**行尾无关**的兜底（`fixtures.test.ts` 的「比对与行尾无关」用例）——
   **贡献者本机的 `core.autocrlf` 不可控** → **仓库内容不能依赖它**。

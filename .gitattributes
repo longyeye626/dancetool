@@ -12,3 +12,11 @@
 
 *.bin binary
 packages/material/fixtures/**/*.json text eol=lf
+
+# ⚠️ **生成物也要钉死行尾**（审计 AC6 · P3）：
+#   门禁的第 1 步会**重新生成**这两个文件 → 生成器写 LF，而 Windows 的 `core.autocrlf=true`
+#   会把检出态写成 CRLF → `git status` 报**假 M**（内容逐字节一致，只是行尾不同）
+#   → 「跑一次门禁后工作树仍然不干净」→ 与「工作树必须干净」这条判据自相矛盾。
+#   → 与 fixture 同理：**检出态 = 生成器产出** → 假 M 消失，两条幂等判据都成立。
+packages/material/src/core/material.types.ts text eol=lf
+services/pipeline/src/pipeline/generated/material_models.py text eol=lf

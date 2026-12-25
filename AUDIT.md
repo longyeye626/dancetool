@@ -2247,12 +2247,12 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 
 | # | 发现 | 级别 | 落点 | 状态 |
 |---|---|---|---|---|
-| **AC1** | `schema-limits.ts` 这个「schema 的镜像」有**两处判据没被契约测试守住**（`formation_event.type` 的枚举 + `derived` 的键集合 —— 前者**在 `read.ts` 里是内联字面量**、`FORMATION_EVENT_TYPES` **导出了但没人用**）→ schema 一改，**契约测试不红** → 镜像在**那两处**退化成「**手抄的第二份真相源**」 | P3 | `packages/material/src/core/read.ts:681` / `:711`（内联字面量 → 改用 `core/schema-limits.ts`）+ `packages/material/test/schema-limits.test.ts`（**把这两条加进契约断言**） | 🆕 **待整改**（**不阻塞 T08**） |
-| **AC2** | `core/model.ts` 的**注释**（第 19-20 行）与**它自己的导出清单**（第 54 行）自相矛盾：`normalizeFacing` 被同时写成「内部管线零件，不导出」和「已导出」 | P3 | `packages/material/src/core/model.ts:19-20`（注释二选一：移出 `normalizeFacing` 或从导出清单删掉） | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC1** | `schema-limits.ts` 这个「schema 的镜像」有**两处判据没被契约测试守住**（`formation_event.type` 的枚举 + `derived` 的键集合 —— 前者**在 `read.ts` 里是内联字面量**、`FORMATION_EVENT_TYPES` **导出了但没人用**）→ schema 一改，**契约测试不红** → 镜像在**那两处**退化成「**手抄的第二份真相源**」 | P3 | `packages/material/src/core/read.ts:681` / `:711`（内联字面量 → 改用 `core/schema-limits.ts`）+ `packages/material/test/schema-limits.test.ts`（**把这两条加进契约断言**） | 🔧 **实施方已于 T08 同批落地**（2026-12-26；落点见 §7G）—— **闭环判定归审计方**（本轮未复核） |
+| **AC2** | `core/model.ts` 的**注释**（第 19-20 行）与**它自己的导出清单**（第 54 行）自相矛盾：`normalizeFacing` 被同时写成「内部管线零件，不导出」和「已导出」 | P3 | `packages/material/src/core/model.ts:19-20`（注释二选一：移出 `normalizeFacing` 或从导出清单删掉） | 🔧 **实施方已在 T08 同批修正**（2026-12-26；注释改为「`normalizeFacing` 是公共 API；`checkFacingFrameRange` / `appendFacingOverride` 是内部管线零件」→ 与导出清单**逐字一致**；**导出面本身未动**）—— **闭环判定归审计方**（本轮未复核） |
 | **AC3** | 读包路径的 **URI 判据比 ajv 松**（WHATWG `new URL` 接受**空格**（百分号编码）与**非 ASCII 主机名**；ajv-formats 的 `format: uri` 两者都拒）→ **两层分叉**且**口径差未登记** | P3 | `实施方案.md` §3.2「读包路径保证的子集」表那一行**登记口径差**（或 `read.ts` 的 `requireUri` 收紧到与 ajv 同口径 —— 但**不得比 ajv 更严**） | 🆕 **待整改**（**不阻塞 T08**） |
 | **AC4** | 门禁 ⑭ 的 CommonJS 硬规则**漏掉「动态 import 的说明符不是字面量」**这一形态（`const s='ajv'; await import(s)` → 门禁**绿**） | P3 | `scripts/check.mjs` 的 `findCommonJsLoaders`（或 ①）**加一条**：可达模块里禁止「**动态 import 且说明符不是字符串字面量**」 | 🆕 **待整改**（**不阻塞 T08**） |
-| **AC5** | 「**不保证**」的三块（`annotations.sections` / `point_part` / `cues`）在 `read-narrowing.test.ts` 里**断言是空的**（只断言「基包里本来就没有」）→ 「不校验 → 放行」这个承诺**没有任何断言在守** | P3 | `packages/material/test/read-narrowing.test.ts` → 加**三条许可型断言**（注入**类型完全错误**的值 → 断言**仍放行**且**原样透传**） | 🆕 **待整改**（**不阻塞 T08**） |
-| **AC6** | `.gitattributes` **只覆盖 fixture** → **跑一次门禁后工作树仍然不干净**（生成物 `packages/material/src/core/material.types.ts` 产生**假 M**，内容逐字节一致）→ 与 `fixtures/README.md` §5.4 **刚写死的「状态判据」自相矛盾** | P3 | 根 `.gitattributes` **加一行** `packages/material/src/core/material.types.ts text eol=lf`（**或**把 §5.4 的状态判据**限定到 fixture 路径** + 另立 T10 的门禁步） | 🆕 **待整改**（**不阻塞 T08**） |
+| **AC5** | 「**不保证**」的三块（`annotations.sections` / `point_part` / `cues`）在 `read-narrowing.test.ts` 里**断言是空的**（只断言「基包里本来就没有」）→ 「不校验 → 放行」这个承诺**没有任何断言在守** | P3 | `packages/material/test/read-narrowing.test.ts` → 加**三条许可型断言**（注入**类型完全错误**的值 → 断言**仍放行**且**原样透传**） | 🔧 **实施方已于 T08 同批落地**（2026-12-26；落点见 §7G）—— **闭环判定归审计方**（本轮未复核） |
+| **AC6** | `.gitattributes` **只覆盖 fixture** → **跑一次门禁后工作树仍然不干净**（生成物 `packages/material/src/core/material.types.ts` 产生**假 M**，内容逐字节一致）→ 与 `fixtures/README.md` §5.4 **刚写死的「状态判据」自相矛盾** | P3 | 根 `.gitattributes` **加一行** `packages/material/src/core/material.types.ts text eol=lf`（**或**把 §5.4 的状态判据**限定到 fixture 路径** + 另立 T10 的门禁步） | 🔧 **实施方已于 T08 同批落地**（2026-12-26；落点见 §7G）—— **闭环判定归审计方**（本轮未复核） |
 | **AC7** | 「读包路径保证的子集」表**漏登记**实现里**更严**的一条：`beats.beats[]` 必须**非空**（实现抛 `/beats/beats`；表里只写「每项 ≥ 0」）→ **文档比实现松** → 照表实现就会漏 | P3 | `实施方案.md` §3.2 的表 → `beats.beats[]` / `downbeats[]` 那一行改成「**每项 ≥ 0；且数组非空（`minItems: 1`，审计 S4）**」 | 🆕 **待整改**（**不阻塞 T08**） |
 
 ### 4.1 第二十四轮：W1 ~ W2 —— **本轮新增**（V1 ~ V3 的整改复审）
@@ -2835,6 +2835,39 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 6. **门禁**：`node scripts/check.mjs` → **0 失败**，跳过项**每条打印原因**；
 7. **契约**：T08 **不得**改 `schema/material.schema.json`、**不得**递增 `schema_version`、**不得**手改生成物；
 8. **文档**：`实施方案.md` §4.2 的**导出面清单**与 `core/model.ts` 的**实际导出面**（**逐个名字**）一致（AA3 的口径）—— 若 T08 需要新增导出，**同批**登记。
+
+## 7G. 实施方执行记录（**T08 同批** · 2026-12-26 · 第三十轮 **AC1 / AC5 / AC6**）
+
+> ⚠️ **本节是实施方的执行记录**（`AGENTS.md` §11 规则 5：实施动作造成的状态过期由**实施方**修）。
+> → **本节不改写第三十轮的原文**，也**不代替审计方下闭环判定**；
+>   §4.0E 里那三条的**状态指针**已就地更新为「🔧 实施方已落地 · **闭环判定归审计方**」。
+
+**为什么同批做**：第三十轮 §5E / 附录 E 建议 **AC1 / AC5 / AC6** 与 T08 **同批**做
+（三条各改 1 ~ 2 个文件，且都涉及「刚写死的口径」→ 趁热修最省事）。
+
+| 条 | 落点 | 实施方做了什么 |
+|---|---|---|
+| **AC1** | `packages/material/src/core/read.ts`（`formation_event.type` 与 `derived` 的键集合）+ `packages/material/src/core/schema-limits.ts`（新增 `DERIVED_ASSET_KEYS`） | 两处**内联字面量** → 改用 `core/schema-limits.ts` 的**镜像常量**；`FORMATION_EVENT_TYPES` 从「导出了但没人用」变成**真在用** |
+| **AC1** | `packages/material/test/schema-limits.test.ts` | 新增**两条契约断言**（`formation_event.type` 的枚举逐项比对 + `derived.properties` 的键集合逐项比对）→ schema 一改**当场变红** |
+| **AC5** | `packages/material/test/read-narrowing.test.ts` | 新增**三条许可型断言**：`annotations.sections` / `point_part` / `cues` 各注入一个**类型完全错误**的值 → 断言 `readMaterial` **不抛错**且**原样透传**（= 「不校验」的承诺被守住） |
+| **AC6** | 根 `.gitattributes` | 两个**生成物**也钉成 `text eol=lf`：`packages/material/src/core/material.types.ts` 与 `services/pipeline/src/pipeline/generated/material_models.py`（+ `git add --renormalize` + 重新检出） |
+| **AC6** | `packages/material/fixtures/README.md` §5.4 | **状态判据的口径写死**：「工作树干净」**不只**指 fixture 路径 —— 门禁第 1 步会**重新生成**那两个文件 → **也在判据范围内** |
+| **AC6** | `packages/material/test/line-endings.test.ts`（**新**） | 契约测试：`.gitattributes` 的**那两行**必须在（删掉 → **当场变红**）+ TS 生成物的工作树副本**没有 CRLF** + Python 生成物**归一化后没有混排行尾** |
+
+**实施方的自查（非审计判定）**：三条的落点都**能自己破坏 → 用例变红 → 复原 → 绿**：
+
+| 条 | 自查手法 | 预期 |
+|---|---|---|
+| **AC1** | 把 `schema/material.schema.json` 的 `formation_event.type.enum` 加一项 / 给 `derived.properties` 加一个键 | `schema-limits.test.ts` 的**两条新断言**变红 |
+| **AC5** | 把 `read.ts` 的「不校验」改成「校验」 | 三条许可型断言变红（放行变成抛错） |
+| **AC6** | 删掉 `.gitattributes` 里那两行 | `line-endings.test.ts` 的**两条**断言变红 |
+
+⚠️ **本批未做**：**AC3 / AC4 / AC7**（第三十轮的其余三条 P3）—— **不在本批范围**。
+⚠️ **顺带修正（零行为变更）**：**AC2** 的**注释**矛盾 —— `core/model.ts` 的文件头注释原把 `normalizeFacing` 写成
+  「内部管线零件、不导出」，而它**就在导出清单里** → T08 改 `core/model.ts` 的导出面时**一并**改成
+  「`normalizeFacing` 是公共 API；`checkFacingFrameRange` / `appendFacingOverride` 是内部管线零件」
+  → 注释与清单**逐字一致**（**导出面本身未动**）。
+⚠️ **闭环判定**：仍**归审计方**（本节只是实施方的执行记录 + 状态指针）。
 
 ## 附录 A：第二十轮的发现原文（T1 ~ T3 · 2026-12-22 · **原文保留** · **已于 2026-12-23 闭环**）
 

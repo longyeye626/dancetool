@@ -23,8 +23,10 @@ import {
   BPM_MIN_EXCLUSIVE,
   CANONICAL_JOINT_NAMES,
   DATE_PATTERN,
+  DERIVED_ASSET_KEYS,
   EIGHT_COUNT_INDEX_MIN,
   FACING_OVERRIDE_REASONS,
+  FORMATION_EVENT_TYPES,
   FPS_MAX,
   FPS_MIN,
   ID_PATTERN,
@@ -126,6 +128,16 @@ describe('判据表 ↔ schema/material.schema.json（**同源**契约）', () =
     expect([...JOINT_ROLES]).toEqual(
       ((propsOf('skeleton')['joint_roles'] as Node)['additionalProperties'] as Node)['enum'],
     );
+  });
+
+  it('队形变化点类型 = schema 的枚举（审计 AC1：**不得内联手抄**）', () => {
+    expect([...FORMATION_EVENT_TYPES]).toEqual(
+      (propsOf('formation_event')['type'] as Node)['enum'],
+    );
+  });
+
+  it('派生产物的键集合 = schema 的 `derived.properties`（审计 AC1：**不得内联手抄**）', () => {
+    expect([...DERIVED_ASSET_KEYS]).toEqual(Object.keys(propsOf('derived')));
   });
 
   it('19 个关节名与顺序 = schema 的 prefixItems（顺序即二进制下标顺序）', () => {

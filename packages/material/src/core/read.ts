@@ -44,8 +44,10 @@ import {
   BPM_MIN_EXCLUSIVE,
   CANONICAL_JOINT_NAMES,
   DATE_PATTERN,
+  DERIVED_ASSET_KEYS,
   EIGHT_COUNT_INDEX_MIN,
   FACING_OVERRIDE_REASONS,
+  FORMATION_EVENT_TYPES,
   FPS_MAX,
   FPS_MIN,
   ID_PATTERN,
@@ -678,7 +680,8 @@ function narrowV1(pkg: unknown): ReadPackage {
       const path = `/choreo/formation_events[${index}]`;
       const event = requireObject(rawEvent, path);
       requireNonNegativeTime(event['t'], `${path}/t`);
-      requireEnum(event['type'], `${path}/type`, ['formation_change']);
+      // ⚠️ 判据取自 `schema-limits.ts`（schema 的**镜像**，审计 AC1）—— **不得内联手抄**。
+      requireEnum(event['type'], `${path}/type`, FORMATION_EVENT_TYPES);
     }
   }
 
@@ -708,7 +711,8 @@ function narrowV1(pkg: unknown): ReadPackage {
   // ── derived（可选）──
   if (root['derived'] !== undefined) {
     const derived = requireObject(root['derived'], '/derived');
-    for (const key of ['landscape_video', 'portrait_video', 'formation_image', 'cover'] as const) {
+    // ⚠️ 键集合取自 `schema-limits.ts`（schema 的**镜像**，审计 AC1）—— **不得内联手抄**。
+    for (const key of DERIVED_ASSET_KEYS) {
       if (derived[key] === undefined) continue;
       requirePattern(
         derived[key],

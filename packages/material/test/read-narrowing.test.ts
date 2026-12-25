@@ -384,6 +384,35 @@ describe('readMaterial · **不保证**的那一条（审计 Z1 的诚实登记�
   });
 });
 
+describe('readMaterial · 「**不保证**」的三块（审计 AC5）—— 注入脏值仍放行且原样透传', () => {
+  it('`annotations.sections`：类型完全错误的值**也放行**，并**原样透传**', () => {
+    const pkg = makeBasePackage() as unknown as Record<string, unknown>;
+    at(pkg, 'annotations')['sections'] = 12345;
+
+    const material = readMaterial(pkg, makeBaseMotion());
+
+    expect(material.annotations?.sections).toBe(12345);
+  });
+
+  it('`annotations.point_part`：不是对象也放行，并原样透传', () => {
+    const pkg = makeBasePackage() as unknown as Record<string, unknown>;
+    at(pkg, 'annotations')['point_part'] = 'not-an-object';
+
+    const material = readMaterial(pkg, makeBaseMotion());
+
+    expect(material.annotations?.point_part).toBe('not-an-object');
+  });
+
+  it('`annotations.cues`：元素形状不对也放行，并原样透传', () => {
+    const pkg = makeBasePackage() as unknown as Record<string, unknown>;
+    at(pkg, 'annotations')['cues'] = [{ t: 'x', type: 'nope' }];
+
+    const material = readMaterial(pkg, makeBaseMotion());
+
+    expect(material.annotations?.cues).toEqual([{ t: 'x', type: 'nope' }]);
+  });
+});
+
 describe('readMaterial · 类型**不得过度承诺**（审计 Z1）', () => {
   it('`Material.pkg` 的类型是 `ReadPackage`，**不是** `V1`', () => {
     // ⚠️ **类型层断言**（不是运行时断言）：`ReadPackage` **不得**能被当成 `V1` ——

@@ -69,6 +69,21 @@ export const JOINT_ROLES = ['head', 'torso', 'arm', 'hand', 'leg', 'foot'] as co
 export const FORMATION_EVENT_TYPES = ['formation_change'] as const;
 
 /**
+ * 派生产物的键集合（schema `$defs.derived.properties` 的键）。
+ *
+ * ⚠️ **为什么单列一张表**（审计 AC1 · P3）：读包路径原先在 `read.ts` 里**内联手抄**这四个键
+ *   → 「schema 的镜像」在**这一处**退化成「**手抄的第二份真相源**」→ schema 加 / 删一个派生资产，
+ *   契约测试**不红** → 读包路径与导入路径**各说各话，且都不报错**。
+ *   → 判据提到本文件（schema 的**镜像**），并由 `schema-limits.test.ts` 的契约断言逐项比对。
+ */
+export const DERIVED_ASSET_KEYS = [
+  'landscape_video',
+  'portrait_video',
+  'formation_image',
+  'cover',
+] as const;
+
+/**
  * 19 个语义关节名，**顺序固定**（schema `$defs.skeleton.properties.joint_names.prefixItems`）。
  *
  * ⚠️ **类型从生成物推导**（`Skeleton['joint_names']`）→ schema 改了顺序，**这里编译期就红**
