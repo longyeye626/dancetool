@@ -40,9 +40,11 @@ from pathlib import Path
 from typing import Any, Final
 
 __all__ = [
+    "LICENSE_FILENAME_PATTERN",
     "DisposalRecord",
     "InvalidIdentifierError",
     "LicensePlacementError",
+    "NonAsciiFilenameError",
     "OriginalRetentionPolicy",
     "PathEscapeError",
     "SourceLeakError",
@@ -52,10 +54,13 @@ __all__ = [
     "assert_license_not_in_jobs",
     "assert_materials_clean",
     "assert_source_not_in_materials",
+    "assert_workspace_invariants",
+    "attach_license",
     "dispose_original",
     "find_video_files",
     "job_dir",
     "license_dir",
+    "license_file",
     "material_dir",
     "quarantine_dir",
     "staging_dir",
@@ -104,6 +109,18 @@ class SourceLeakError(StoreError):
 
 class LicensePlacementError(StoreError):
     """授权凭证放错了目录（`jobs/` 里不允许有 `license/`）。"""
+
+
+class NonAsciiFilenameError(StoreError):
+    """文件名不是 ASCII（`AGENTS.md` §5 规则 4：凭证**文件名一律 ASCII**）。"""
+
+
+#: 授权凭证文件名的**合法字符集**（ASCII + 单段文件名）。
+#: ⚠️ 只放行**可打印 ASCII**（不含空格、不含控制字符、不含路径分隔符）——
+#: 包内要记的相对路径会出现在 JSON / URL / 日志里，空格与控制字符会让它们难读、难比对。
+LICENSE_FILENAME_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z"
+)
 
 
 def validate_job_id(job_id: str) -> str:
@@ -352,6 +369,75 @@ def assert_license_not_in_jobs(jobs_root: Path) -> None:
     if offenders:
         listed = "、".join(str(path) for path in offenders)
         raise LicensePlacementError(f"授权凭证不得放在 jobs/ 下（jobs 用完即删）：{listed}")
+
+
+def assert_workspace_invariants(workspace: Workspace) -> None:
+    """**守卫组的生产入口**：一次性检查「jobs ↔ materials 严格分离」与「凭证不在 jobs/」。
+
+    ⚠️ **为什么要有这个入口**（审计 **AM1 · P2**）：四个守卫此前**只有测试在调**
+    → 红线在**生产路径上没有牙**（§6「禁止把源片复制进 materials/」**运行期不可执行**）。
+    → 本函数是**被生产路径调用**的那一层（`pipeline/ingest.py` 的导入编排）。
+
+    :param workspace: 工作区
+    :raises SourceLeakError: `materials/` 里出现视频文件时
+    :raises LicensePlacementError: `jobs/` 里出现 `license/` 目录时
+    """
+    assert_license_not_in_jobs(workspace.jobs_root)
+    assert_materials_clean(workspace.materials_root)
+
+
+def license_file(root: Path, material_id: str, filename: str) -> Path:
+    """授权凭证文件路径（**纯函数**；**强制 ASCII** + 单段文件名）。
+
+    ⚠️ **为什么强制 ASCII**（`AGENTS.md` §5 规则 4 + 审计 **AM11 · P3**）：
+    凭证实体留在本机，但**素材包里只记「包内相对路径」** → 该路径的**文件名一律 ASCII**
+    （中文名会让包内的相对路径在 JSON / URL / 日志里不可读、不可比对）。
+    → 本函数是**授权凭证落盘入口**（`attach_license`）与校验的唯一实现。
+
+    :param root: 工作区根目录
+    :param material_id: 素材 id
+    :param filename: 凭证文件名（**ASCII**、单段、不含路径分隔符）
+    :returns: 凭证文件路径（不创建）
+    :raises InvalidIdentifierError: 素材 id 不合法时
+    :raises NonAsciiFilenameError: 文件名不是 ASCII / 含路径分隔符时
+    """
+    validate_material_id(material_id)
+    if "/" in filename or "\\" in filename or filename in {"", ".", ".."}:
+        raise InvalidIdentifierError(f"凭证文件名必须是单段文件名：{filename!r}")
+    if not LICENSE_FILENAME_PATTERN.fullmatch(filename):
+        raise NonAsciiFilenameError(
+            "凭证文件名必须是最多 128 个字符的可打印 ASCII"
+            f"（字母 / 数字 / `.` / `_` / `-`）：{filename!r}"
+        )
+    return _ensure_within(root, license_dir(root, material_id) / filename)
+
+
+def attach_license(
+    workspace: Workspace,
+    material_id: str,
+    filename: str,
+    content: bytes,
+) -> Path:
+    """把授权凭证**落盘**到 `materials/<material_id>/license/`（**生产入口**）。
+
+    ⚠️ **这是「凭证位置」不变式的执行点**（审计 **AM1 · P2**）：
+    落盘**前**先查「`jobs/` 里不许有 `license/`」，落盘**后**再查「凭证确实在 `materials/` 里」
+    → 两个守卫因此**有真实的生产调用方**（此前只有测试在调 = 运行期没有牙）。
+
+    :param workspace: 工作区
+    :param material_id: 素材 id
+    :param filename: 凭证文件名（**ASCII**、单段）
+    :param content: 凭证内容（**字节**）
+    :returns: 凭证文件路径
+    :raises NonAsciiFilenameError: 文件名不是 ASCII 时
+    :raises LicensePlacementError: 凭证目录位置不对时
+    """
+    assert_license_not_in_jobs(workspace.jobs_root)
+    target = license_file(workspace.root, material_id, filename)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    assert_license_in_materials(workspace.materials_root, material_id)
+    return target
 
 
 def assert_license_in_materials(materials_root: Path, material_id: str) -> Path:

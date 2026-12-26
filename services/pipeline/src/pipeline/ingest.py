@@ -57,6 +57,8 @@ from pipeline.store import (
     DisposalRecord,
     OriginalRetentionPolicy,
     Workspace,
+    assert_source_not_in_materials,
+    assert_workspace_invariants,
     dispose_original,
     validate_job_id,
 )
@@ -613,11 +615,18 @@ def ingest(
     ⚠️ **顺序不可颠倒**：**转码失败时原片一律保留**（不删）——
     否则失败一次就再也回不到源片。
 
+    ⚠️ **红线守卫在这里执行**（审计 **AM1 · P2**）：四个守卫此前**只有测试在调**
+    → §6「源片绝不进 `materials/`」在**生产路径上没有牙**。现在本编排路径**真的调用**它们：
+    ① **开工前**查 `materials/` 里没有视频、`jobs/` 里没有 `license/`（**fail fast**，
+    不把源片拷进来才发现）；② **拿到源片后**查它不在 `materials/` 里；
+    ③ **转码后**查代理视频也不在 `materials/` 里；④ **收工时**再查一遍
+    （**后置条件**：这一遍查的是「我们自己的产物没跑错地方」）。
+
     :param workspace: 工作区
     :param job_id: 作业 id
     :param source: 来源（链接 / 本地文件）
     :param source_fps: 源帧率（fps）
-    :param stage_rotation: 机位角（弧度）
+    :param stage_rotation: 机位角（弧度，**必须是有限数且在 ±2π 内** —— 审计 AM6）
     :param material_id: 关联素材 id（可选）
     :param stage_rotation_preset: 机位档位标识（可选）
     :param policy: 原片处置口径
@@ -641,8 +650,12 @@ def ingest(
     stage_rotation_value = validate_stage_rotation(stage_rotation)
     workspace.ensure_layout()
     workspace.ensure_job(job_id)
+    # ⚠️ **红线守卫 ①（开工前）**：fail fast —— 不把源片拷进来才发现 materials/ 已被污染。
+    assert_workspace_invariants(workspace)
 
     source_path = acquire_source(workspace, job_id, source, opener=opener)
+    # ⚠️ **红线守卫 ②（拿到源片后）**：源片本身不得落在 `materials/` 里。
+    assert_source_not_in_materials(source_path, workspace.materials_root)
     proxy_path, target_fps = transcode_to_proxy(
         workspace,
         job_id,
@@ -652,6 +665,8 @@ def ingest(
         timeout=timeout,
         runner=runner,
     )
+    # ⚠️ **红线守卫 ③（转码后）**：代理视频同样不得落在 `materials/` 里。
+    assert_source_not_in_materials(proxy_path, workspace.materials_root)
     disposal = dispose_original(
         source_path,
         workspace=workspace,
@@ -681,4 +696,6 @@ def ingest(
         encoding="utf-8",
         newline="\n",
     )
+    # ⚠️ **红线守卫 ④（收工时 · 后置条件）**：我们自己的产物没跑错地方。
+    assert_workspace_invariants(workspace)
     return IngestResult(metadata=metadata, proxy_path=proxy_path, disposal=disposal)

@@ -31,7 +31,13 @@ from pipeline.ingest import (
     run_ffmpeg,
     stage_rotation_preset,
 )
-from pipeline.store import OriginalRetentionPolicy, Workspace, find_video_files
+from pipeline.store import (
+    LicensePlacementError,
+    OriginalRetentionPolicy,
+    SourceLeakError,
+    Workspace,
+    find_video_files,
+)
 
 FIXED_NOW = datetime(2026, 12, 27, 8, 0, 0, tzinfo=UTC)
 
@@ -622,3 +628,137 @@ def test_ingest_quarantine_policy_keeps_source_out_of_materials(tmp_path: Path) 
     assert result.disposal.result == "quarantined"
     assert find_video_files(workspace.materials_root) == []
     assert find_video_files(workspace.quarantine_root) != []
+
+
+# ----------------------------------------- 红线守卫（AM1）：守卫接在**导入编排**上
+
+
+def _fake_workspace_with_job(tmp_path: Path) -> Workspace:
+    """准备一个带作业目录的工作区（**纯本地**，不联网）。
+
+    :param tmp_path: pytest 的临时目录
+    :returns: 工作区
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_job("job_001")
+    return workspace
+
+
+def test_ingest_rejects_video_file_already_in_materials(tmp_path: Path) -> None:
+    """**走导入编排**（不是直接调守卫）：`materials/` 里已有视频 → **必须抛 `SourceLeakError`**。
+
+    ⚠️ 审计 **AM1 · P2**：四个守卫此前**只有测试在调** → 红线在**生产路径上没有牙**。
+    → 本用例证明守卫**接在编排上**（把守卫那行调用删掉 → 这里当场变红）。
+    """
+    workspace = _fake_workspace_with_job(tmp_path)
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    (material_path / "source.mp4").write_bytes(b"leaked-video")
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(SourceLeakError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(origin),
+            source_fps=30.0,
+            stage_rotation=0.0,
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
+
+
+def test_ingest_rejects_source_that_lives_inside_materials(tmp_path: Path) -> None:
+    """**源片本身就在 `materials/` 里** → **必须抛 `SourceLeakError`**（编排路径上的守卫）。"""
+    workspace = _fake_workspace_with_job(tmp_path)
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    leaked = material_path / "source.mp4"
+    leaked.write_bytes(b"leaked-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(SourceLeakError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(leaked),
+            source_fps=30.0,
+            stage_rotation=0.0,
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
+
+
+def test_ingest_rejects_license_dir_inside_jobs(tmp_path: Path) -> None:
+    """`jobs/` 里出现 `license/` → **必须抛 `LicensePlacementError`**（编排路径上的守卫）。"""
+    workspace = _fake_workspace_with_job(tmp_path)
+    (workspace.ensure_job("job_001") / "license").mkdir()
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(LicensePlacementError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(origin),
+            source_fps=30.0,
+            stage_rotation=0.0,
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
+
+
+def test_ingest_actually_calls_the_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**spy 计数**：导入编排**真的调用**了守卫（登记 ≠ 会被做）。
+
+    ⚠️ 审计 **AM1 · P2**：守卫此前**只有测试在调** → 「登记了」不等于「会被做」。
+    → 本用例断言**编排路径上确实调用了守卫**（把调用删掉 → 这里当场变红）。
+    """
+    import pipeline.ingest as ingest_module
+
+    calls: list[str] = []
+    real_invariants = ingest_module.assert_workspace_invariants
+    real_source_guard = ingest_module.assert_source_not_in_materials
+
+    def spy_invariants(workspace: Workspace) -> None:
+        calls.append("assert_workspace_invariants")
+        real_invariants(workspace)
+
+    def spy_source_guard(path: Path, materials_root: Path) -> None:
+        calls.append("assert_source_not_in_materials")
+        real_source_guard(path, materials_root)
+
+    monkeypatch.setattr(ingest_module, "assert_workspace_invariants", spy_invariants)
+    monkeypatch.setattr(ingest_module, "assert_source_not_in_materials", spy_source_guard)
+
+    workspace = _fake_workspace_with_job(tmp_path)
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    ingest(
+        workspace=workspace,
+        job_id="job_001",
+        source=SourceSpec.local(origin),
+        source_fps=30.0,
+        stage_rotation=0.0,
+        ffmpeg=fake_ffmpeg,
+        runner=_fake_runner([]),
+        now=FIXED_NOW,
+    )
+
+    # 开工前 + 收工时 各一次；源片 + 代理视频 各一次
+    assert calls.count("assert_workspace_invariants") == 2
+    assert calls.count("assert_source_not_in_materials") == 2

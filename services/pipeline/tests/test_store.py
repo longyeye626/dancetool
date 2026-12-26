@@ -24,6 +24,7 @@ from pipeline.store import (
     assert_license_not_in_jobs,
     assert_materials_clean,
     assert_source_not_in_materials,
+    attach_license,
     dispose_original,
     find_video_files,
     job_dir,
@@ -168,6 +169,39 @@ def test_license_dir_missing_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(LicensePlacementError):
         assert_license_in_materials(workspace.materials_root, "song_slug__original__edit01")
+
+
+def test_attach_license_writes_into_materials_and_calls_the_guards(tmp_path: Path) -> None:
+    """**凭证落盘入口**（生产路径）：文件落在 `materials/<id>/license/`，且**守卫被调用**。
+
+    ⚠️ 审计 **AM1 · P2**：`assert_license_in_materials` 此前**只有测试在调**
+    → 「凭证必须与素材同寿命」这条红线在运行期没有牙。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+
+    target = attach_license(
+        workspace,
+        "song_slug__original__edit01",
+        "license-email.pdf",
+        b"fake-credential",
+    )
+
+    assert target.is_file()
+    assert target.read_bytes() == b"fake-credential"
+    assert target.parent == workspace.materials_root / "song_slug__original__edit01" / "license"
+    assert_license_in_materials(workspace.materials_root, "song_slug__original__edit01")
+
+
+def test_attach_license_refuses_jobs_placement(tmp_path: Path) -> None:
+    """`jobs/` 里已经有 `license/` → **拒发**（凭证不得进用完即删的目录）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_job("job_001")
+    (workspace.ensure_job("job_001") / "license").mkdir()
+
+    with pytest.raises(LicensePlacementError):
+        attach_license(workspace, "song_slug__original__edit01", "license-email.pdf", b"fake")
 
 
 # ------------------------------------------------------------ 素材 id 校验
