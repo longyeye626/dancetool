@@ -16,6 +16,7 @@ import pytest
 from pipeline.store import (
     InvalidIdentifierError,
     LicensePlacementError,
+    NonAsciiFilenameError,
     OriginalRetentionPolicy,
     SourceLeakError,
     StoreError,
@@ -29,6 +30,7 @@ from pipeline.store import (
     find_video_files,
     job_dir,
     license_dir,
+    license_file,
     material_dir,
     validate_job_id,
     validate_material_id,
@@ -132,6 +134,69 @@ def test_ingest_products_never_land_in_materials(tmp_path: Path) -> None:
     assert find_video_files(workspace.materials_root) == []
     assert_materials_clean(workspace.materials_root)
     assert find_video_files(workspace.jobs_root) != []
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        ".mp4",
+        ".m4v",
+        ".mov",
+        ".mkv",
+        ".webm",
+        ".avi",
+        ".wmv",
+        ".asf",
+        ".flv",
+        ".f4v",
+        ".divx",
+        ".xvid",
+        ".3gp",
+        ".3g2",
+        ".ts",
+        ".mpg",
+        ".mpeg",
+        ".mpe",
+        ".m2v",
+        ".mpv",
+        ".qt",
+        ".vob",
+        ".mxf",
+        ".mts",
+        ".m2ts",
+        ".dv",
+        ".ogv",
+        ".rm",
+        ".rmvb",
+    ],
+)
+def test_every_video_suffix_is_detected(suffix: str, tmp_path: Path) -> None:
+    """**每一个**视频后缀都要被「源片判据」命中（审计 **AM4 · P3**）。
+
+    ⚠️ **判据列表是独立写死的**（不是从 `VIDEO_SUFFIXES` 抄来的）
+    → 否则这条用例是**恒真断言**（常量改小它照样绿）。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    leaked = material_path / f"source{suffix}"
+    leaked.write_bytes(b"fake")
+
+    assert find_video_files(workspace.materials_root) == [leaked]
+    with pytest.raises(SourceLeakError):
+        assert_materials_clean(workspace.materials_root)
+
+
+def test_non_video_files_are_not_flagged(tmp_path: Path) -> None:
+    """**非视频文件**（凭证 / 元数据）→ **不**被当成源片（守卫不能变成「什么都拦」）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    (material_path / "license.pdf").write_bytes(b"fake")
+    (material_path / "package.json").write_text("{}", encoding="utf-8")
+
+    assert find_video_files(workspace.materials_root) == []
+    assert_materials_clean(workspace.materials_root)
 
 
 # ------------------------------------------------------------ 授权凭证目录
@@ -254,6 +319,30 @@ def test_job_id_path_traversal_cannot_escape_jobs(tmp_path: Path) -> None:
     """**实测**：带 `..` 的 job_id **构造不出**越界路径。"""
     with pytest.raises(InvalidIdentifierError):
         job_dir(tmp_path, "../evil")
+
+
+# ------------------------------------------ 标识符的锚点（审计 AM7 · P3）
+
+
+@pytest.mark.parametrize("job_id", ["job\n", "job\r\n", "job_001\n", "job_001\r"])
+def test_job_id_with_trailing_newline_is_rejected(job_id: str) -> None:
+    """**尾随换行**的作业 id → **被拒**（Python 正则的 `$` 会放行它）。"""
+    with pytest.raises(InvalidIdentifierError):
+        validate_job_id(job_id)
+
+
+@pytest.mark.parametrize(
+    "material_id",
+    [
+        "song__type__edit01\n",
+        "song__type__edit01\r\n",
+        "song__type__edit01\r",
+    ],
+)
+def test_material_id_with_trailing_newline_is_rejected(material_id: str) -> None:
+    """**尾随换行**的素材 id → **被拒**（目录名可以带换行 → 人眼里「看起来一样、其实不同」）。"""
+    with pytest.raises(InvalidIdentifierError):
+        validate_material_id(material_id)
 
 
 # ------------------------------------------------------------ 原片处置策略
@@ -428,3 +517,50 @@ def test_dispose_original_never_writes_into_materials(tmp_path: Path) -> None:
 
     assert find_video_files(workspace.materials_root) == []
     assert_materials_clean(workspace.materials_root)
+
+
+# ------------------------------------------ 授权凭证的文件名（审计 AM11）
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "授权邮件.pdf",
+        "授权凭证.pdf",
+        "email ä.pdf",
+        "email .pdf",
+        "email\u00a0.pdf",
+        "with space.pdf",
+        "a/b.pdf",
+        "a\\b.pdf",
+        "",
+    ],
+)
+def test_license_filename_must_be_ascii_single_segment(filename: str) -> None:
+    """凭证文件名**必须**是可打印 ASCII 的单段名（`AGENTS.md` §5 规则 4 + 审计 AM11）。"""
+    with pytest.raises((NonAsciiFilenameError, InvalidIdentifierError)):
+        license_file(Path("/tmp/workspace"), "song_slug__original__edit01", filename)
+
+
+def test_license_file_accepts_ascii_names(tmp_path: Path) -> None:
+    """ASCII 文件名 → **放行**，且落在 `materials/<id>/license/` 下。"""
+    target = license_file(tmp_path, "song_slug__original__edit01", "license-email-2026-12-27.pdf")
+
+    assert target == (
+        tmp_path
+        / "materials"
+        / "song_slug__original__edit01"
+        / "license"
+        / "license-email-2026-12-27.pdf"
+    )
+
+
+def test_attach_license_refuses_non_ascii_filename(tmp_path: Path) -> None:
+    """凭证落盘入口**同样**强制 ASCII（不是「只有纯函数校验」）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+
+    with pytest.raises(NonAsciiFilenameError):
+        attach_license(workspace, "song_slug__original__edit01", "授权邮件.pdf", b"fake")
+
+    assert not list(workspace.materials_root.rglob("*.pdf"))

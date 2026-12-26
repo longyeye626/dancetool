@@ -75,20 +75,63 @@ QUARANTINE_DIR_NAME: Final[str] = "quarantine"
 LICENSE_DIR_NAME: Final[str] = "license"
 
 #: 视频文件后缀 —— 「源片进了 `materials/`」的**判据集合**。
+#:
+#: ⚠️ **判据按「是不是视频文件」定，不按「常见与否」定**（审计 **AM4 · P3**）：
+#: 原先只有 9 个后缀 → 真实相机 / 采集卡的原始格式（`.mxf` / `.mts` / `.m2ts` / `.ts` /
+#: `.3gp` / `.ogv` / `.vob` / `.wmv` / `.rm`…）**全部被放行**
+#: → 守卫给的是**假安全感**。宁可**多列**（误伤一个非视频文件的概率远低于漏一个源片）。
 VIDEO_SUFFIXES: Final[frozenset[str]] = frozenset(
-    {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpg", ".mpeg", ".flv"}
+    {
+        # 通用容器
+        ".mp4",
+        ".m4v",
+        ".mov",
+        ".mkv",
+        ".webm",
+        ".avi",
+        ".wmv",
+        ".asf",
+        ".flv",
+        ".f4v",
+        ".divx",
+        ".xvid",
+        ".3gp",
+        ".3g2",
+        ".ts",  # MPEG-TS（录制 / 直播采集）
+        # MPEG 家族
+        ".mpg",
+        ".mpeg",
+        ".mpe",
+        ".m2v",
+        ".mpv",
+        ".qt",
+        ".vob",
+        # 相机 / 专业设备
+        ".mxf",  # 索尼 XAVC
+        ".mts",  # AVCHD
+        ".m2ts",
+        ".dv",  # DV
+        # 其他容器
+        ".ogv",
+        ".rm",
+        ".rmvb",
+    }
 )
 
 #: 素材 id 格式（`AGENTS.md` §6）：`song_slug__version_type__editNN`。
 #: 三段用**双下划线**分隔；段内只允许**单**下划线（小写 snake_case）→ 解析无歧义。
+#:
+#: ⚠️ **锚点用 `\A` / `\Z`**（审计 **AM7 · P3**）：Python 正则的 `$`**也匹配末尾换行之前**
+#: → `"song__type__edit01\n"`（尾随换行）会被**放行** → 目录名可以带一个换行
+#: （NTFS 允许控制字符）→ 人眼里「看起来一样、其实不同」的 id。
 MATERIAL_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^(?P<song>[a-z0-9]+(?:_[a-z0-9]+)*)"
+    r"\A(?P<song>[a-z0-9]+(?:_[a-z0-9]+)*)"
     r"__(?P<version_type>[a-z0-9]+(?:_[a-z0-9]+)*)"
-    r"__(?P<edit>edit[0-9]{1,3})$"
+    r"__(?P<edit>edit[0-9]{1,3})\Z"
 )
 
 #: `job_id` 的字符集（**不是**素材 id 格式）—— 作业是过程，id 由工具内部生成。
-JOB_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+JOB_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 
 
 class StoreError(Exception):
@@ -130,7 +173,7 @@ def validate_job_id(job_id: str) -> str:
     :returns: 原样返回（校验通过时）
     :raises InvalidIdentifierError: 不满足 `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` 时
     """
-    if not JOB_ID_PATTERN.match(job_id):
+    if not JOB_ID_PATTERN.fullmatch(job_id):
         raise InvalidIdentifierError(
             f"job_id 不合法：{job_id!r}"
             "（只允许字母 / 数字 / `-` / `_`，长度 1 ~ 64，首字符不能是分隔符）"
@@ -145,7 +188,7 @@ def validate_material_id(material_id: str) -> str:
     :returns: 原样返回（校验通过时）
     :raises InvalidIdentifierError: 不满足命名规范时
     """
-    if not MATERIAL_ID_PATTERN.match(material_id):
+    if not MATERIAL_ID_PATTERN.fullmatch(material_id):
         raise InvalidIdentifierError(
             f"material_id 不合法：{material_id!r}"
             "（应为 `song_slug__version_type__editNN`：三段小写 snake_case，"

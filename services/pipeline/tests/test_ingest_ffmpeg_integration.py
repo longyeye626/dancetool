@@ -13,7 +13,13 @@ import os
 from pathlib import Path
 
 import pytest
-from pipeline.ingest import SourceSpec, ingest, resolve_ffmpeg_path, run_ffmpeg
+from pipeline.ingest import (
+    FfmpegNotFoundError,
+    SourceSpec,
+    ingest,
+    resolve_ffmpeg_path,
+    run_ffmpeg,
+)
 from pipeline.store import Workspace
 
 pytestmark = [
@@ -25,9 +31,16 @@ pytestmark = [
 
 
 def _ffmpeg_or_skip() -> Path:
+    """找 ffmpeg；**找不到就跳过**。
+
+    ⚠️ **只捕 `FfmpegNotFoundError`**（审计 **AM10 · P3**）：此前用 `except Exception`
+    → **任何**异常（代码 bug / 权限错误 / 路径异常）都变成 skip →
+    这条用例变成「**永远绿**」（把「环境不满足」与「代码坏了」混成一类）。
+    → 其余异常**必须照常失败**。
+    """
     try:
         return resolve_ffmpeg_path()
-    except Exception as exc:
+    except FfmpegNotFoundError as exc:
         pytest.skip(f"本机没有可用的 ffmpeg：{exc}")
         raise AssertionError("unreachable") from exc
 
