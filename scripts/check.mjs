@@ -14,7 +14,8 @@
 //   · Python 格式（ruff format --check services scripts）
 //   · Python 静态检查（ruff check services scripts）
 //   · Python 单测（pytest -q）
-//   · CI 门禁 ① fixture 视觉回归（条件启用：T07 ~ T10 落地后转常开）
+//   · CI 门禁 ① fixture 视觉回归（**常开**：T10 起真的比对 `__snapshots__/` 的基线）
+//   · 门禁 ⑪ 镜像守门 ①（假人偶版 · 颜色 + 几何双证据；**常开**：T10 起）
 //   · CI 门禁 ② 跨宿主 parity（条件启用：阶段 ⑨ 产品端就位后转常开）
 //   · CI 门禁 ③ 线上渲染器校验（条件启用：阶段 ⑨ + 线上发布后转常开）
 //   · CI 门禁 ⑤ 文档示例可校验（常开：T03 已于 2026-12-17 定稿 → 每次都跑）
@@ -36,7 +37,7 @@
 // ⚠️ `--locked`：**绝不改写** `uv.lock`（它是受版本控制的）—— 锁文件过期即报错（审计 J7）。
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -200,13 +201,18 @@ const GATE_REGISTRY = [
   {
     no: '①',
     id: 'visual-regression',
-    title: 'fixture 视觉回归（四个 fixture 的渲染截图与基线比对）',
-    state: '待落地',
+    title: 'fixture 视觉回归（覆盖轴表的渲染截图与基线比对）',
+    state: '常开',
     steps: ['gate-visual-regression'],
     note:
-      '需要 4 个 fixture（T07）+ 渲染器（T08 / T09）+ 视觉基线（T10）；比对用 pixelmatch。' +
-      '⚠️ **依赖已就位但比对未实现 = 判红**（审计 AF2 · P2）：基线目录存在却没接比对 →' +
-      '「有基线、无比对」的自相矛盾状态**必须变红**，不得 skip。',
+      'T10 起**常开**：4 个 fixture + 渲染器 + 视觉基线都已入库 → 每次提交前真的比对。' +
+      '⚠️ **阈值**：差异像素占比 < 0.5%、平均色差 < 0.1%（**写在本文件的 `VISUAL_THRESHOLDS`**；' +
+      '规格出处 = 计划 §4.7）。⚠️ **覆盖轴**：fixture × 关键帧 × 形态 × 机位 × deviceTier × 视口 × 层开关' +
+      '（**基线只收非镜像图**；镜像由门禁 ⑪ 单独守）；逐条见计划 §4.7 的覆盖轴表。' +
+      '⚠️ **浏览器**：本机 Edge（`channel: msedge` 等价物 = `executablePath`）+ **软件渲染**' +
+      '（`--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu` 等，' +
+      '**生成与比对必须同一套参数**，否则像素不一致 → 基线永远红）。' +
+      '⚠️ **删掉 `__snapshots__/` 必须判红**（不得退回 skip）；缺依赖（未装 playwright-core / 无 Edge）→ 显式 skip 并打印原因。',
   },
   {
     no: '②',
@@ -245,10 +251,15 @@ const GATE_REGISTRY = [
   {
     no: '⑪',
     id: 'mirror-guard-fake',
-    title: '镜像守门 ① 假人偶版（解剖学左手必须在画面右侧）',
-    state: '待落地',
-    steps: [],
-    note: '落在 T10 —— 断言对象是「渲染画面」，需要 player 与 renderAt（审计 H14 的依赖顺序）。',
+    title: '镜像守门 ① 假人偶版（颜色证据 + 几何证据）',
+    state: '常开',
+    steps: ['gate-mirror-guard-fake'],
+    note:
+      'T10 起**常开**：断言对象是「**渲染画面**（PNG 像素）」，不是渲染计划（审计 AB6 · P3）。' +
+      '⚠️ **双证据**：颜色（解剖学左的红重心 x_mirror ≈ width − x_normal，且红色像素总量相等）' +
+      '+ 几何（镜像图与「非镜像图水平翻转」的**非颜色结构**一致 → 确实翻转了）。' +
+      '⚠️ **几何证据必须非空洞**：门禁**自证**被测画面左右不对称（侧视机位）→ 否则「翻转前后一样」是恒真断言。' +
+      '⚠️ **视觉回归替代不了它**：左右不用解剖学配色时，水平翻转后的画面与原画面逐像素相同 → 基线照样是绿的。',
   },
   {
     no: '⑫',
@@ -1527,34 +1538,159 @@ function stepPytest() {
 }
 
 /**
- * CI 门禁 ① fixture 视觉回归（方案 §9.2.2）。
+ * **视觉门禁的阈值** —— **唯一出处**（工具侧**不自带默认值**，由本文件传给它）。
  *
- * ⚠️ **条件启用**：需要 4 个 fixture（T07）+ 渲染器（T08 / T09）+ 视觉基线（T10）。
- *    在那之前**显式 skip 并打印原因** —— 不得静默通过，**也不得把这条门禁删掉**
- *    （审计 H3 / H16）：它是 `AGENTS.md` §3.4 规则 4「渲染结果不得改变」的**唯一守门人**。
+ * ⚠️ **规格出处**：`后台工具实施计划.md` §4.7（覆盖轴表 + 阈值表）——
+ *   代码、门禁脚本、规格文档说的是**同一组数**（项目的老毛病：清单与实现对不上）。
+ *
+ * ⚠️ **不许为了让门禁变绿而调松这些数**：出现差异必须**判红 + 打印差异**。
+ *
+ * @type {{visual: {maxDiffRatio: number, maxAvgColorDeltaRatio: number, pixelThreshold: number}, mirror: {centroidTolerancePx: number, redCountToleranceRatio: number, structureMaxDiffRatio: number, minAsymmetryRatio: number, minRedBlueGapPx: number}}}
+ */
+const VISUAL_THRESHOLDS = {
+  visual: {
+    /** 最大差异像素占比（规格：< 0.5%）。 */
+    maxDiffRatio: 0.005,
+    /** 最大平均色差（规格：< 0.1%）。 */
+    maxAvgColorDeltaRatio: 0.001,
+    /**
+     * pixelmatch 的**逐像素**阈值（越小越敏感；**不是**规格里的两个比率阈值）。
+     *
+     * ⚠️ **为什么是 0.005 而不是 0.02**：逐像素阈值决定「多少算不同」。
+     *   实测（`v1-no-formation` 的 `skeleton` 形态图，线宽 mid 4 → 5 的变异）：
+     *   · 0.02 → 差异 0.3382%（**低于**规格的 0.5% → 门禁放过 → **抓不到一档线宽的变化**）；
+     *   · 0.005 → 差异 0.6366%（**高于** 0.5% → **判红** ✓）；
+     *   · 复原后差异恒为 **0 px**（渲染**逐位确定**）→ 不会假红。
+     */
+    pixelThreshold: 0.005,
+  },
+  mirror: {
+    /** 红色重心翻转关系的容差（像素；实测误差 1.06 px）。 */
+    centroidTolerancePx: 2,
+    /** 红色像素总数的相对容差（实测差 1.46% —— 镜像翻的是投影矩阵、不是移动相机 → 透视略有差别）。 */
+    redCountToleranceRatio: 0.03,
+    /** 「结构一致」的最大差异占比（实测真镜像 0.006%）。 */
+    structureMaxDiffRatio: 0.001,
+    /** 「非空洞」的下限（实测侧视自我翻转 1.56%）。 */
+    minAsymmetryRatio: 0.005,
+    /** 「左右可区分」的最小红蓝间距（像素；实测 49 px）。 */
+    minRedBlueGapPx: 10,
+  },
+};
+
+/** 视觉门禁用的浏览器（本机已装的 Edge；**不下载浏览器**）。 */
+const VISUAL_EDGE_PATH = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+
+/**
+ * 视觉门禁的**依赖就位检查**（缺依赖 → **显式 skip 并打印原因**）。
+ *
+ * ⚠️ **缺依赖 = skip；依赖在而比对没跑 = fail**（审计 AF2 · P2）：
+ *   「有基线、无比对」这一**自相矛盾状态**必须判红。
+ *
+ * @returns {string | undefined} 缺依赖的原因；依赖齐备则 `undefined`
+ */
+function visualDependencyIssue() {
+  if (!existsSync(join(ROOT, 'node_modules', 'playwright-core'))) {
+    return (
+      '**依赖未就位**：根 devDependency `playwright-core` 未安装（跑一次 `pnpm install`）—— ' +
+      '视觉回归用它驱动本机 Edge 出画。'
+    );
+  }
+  if (!existsSync(VISUAL_EDGE_PATH)) {
+    return (
+      '**依赖未就位**：本机未找到 Edge（' +
+      VISUAL_EDGE_PATH +
+      '）—— 视觉回归需要浏览器出画（本项目**不下载浏览器**，也不用 `playwright install`）。'
+    );
+  }
+  return undefined;
+}
+
+/**
+ * 跑视觉工具的一个子命令（**阈值由本文件写入临时文件后传过去**）。
+ *
+ * ⚠️ **用参数数组 + `shell: false`**：Windows 的命令行会把 JSON 里的双引号吃掉
+ *   → 阈值走**文件**传递，参数里只有路径。
+ *
+ * @param {string} command 子命令（`compare` / `mirror-guard`）
+ * @returns {{ ok: boolean, output: string }}
+ */
+function runVisualTool(command) {
+  const dir = join(ROOT, 'workspace', 'visual');
+  mkdirSync(dir, { recursive: true });
+  const thresholdFile = join(dir, 'thresholds.json');
+  writeFileSync(thresholdFile, JSON.stringify(VISUAL_THRESHOLDS, null, 2), 'utf8');
+  const result = spawnSync(
+    process.execPath,
+    ['tool-web/scripts/visual/main.ts', command, '--thresholds-file=' + thresholdFile],
+    { cwd: ROOT, shell: false, stdio: 'pipe', windowsHide: true, encoding: 'utf8' },
+  );
+  if (result.error) {
+    return { ok: false, output: String(result.error.message ?? result.error) };
+  }
+  const output = [result.stdout, result.stderr].filter(Boolean).join('');
+  if (output !== '') console.log(output.trimEnd());
+  return { ok: result.status === 0, output };
+}
+
+/**
+ * CI 门禁 ① fixture 视觉回归（方案 §9.2.2 / 计划 §4.7）。
+ *
+ * ⚠️ **常开**（T10 起）：它是 `AGENTS.md` §3.4 规则 4「渲染结果不得改变」的**唯一守门人**。
+ * ⚠️ **基线目录缺失 = 判红**（不是 skip）：基线入库了 → 它就不该消失；
+ *   「删掉 `__snapshots__/` 必须判红」是既有判据（审计第三十五 / 三十六轮）。
  *
  * @returns {StepResult}
  */
 function stepVisualRegression() {
-  const snapshotDir = join(ROOT, 'packages/material/fixtures/__snapshots__');
-  if (!existsSync(snapshotDir)) {
+  const issue = visualDependencyIssue();
+  if (issue !== undefined) {
+    return { status: 'skip', detail: issue };
+  }
+  const result = runVisualTool('compare');
+  if (!result.ok) {
     return {
-      status: 'skip',
+      status: 'fail',
       detail:
-        '**依赖未就位**：fixture 与视觉基线尚未落地（`packages/material/fixtures/__snapshots__/` 不存在）—— ' +
-        '门禁 ① 暂不生效（T10 落地后转常开）；**不得删掉本门禁**（AGENTS.md §3.4 规则 4 的唯一守门人）。',
+        '**视觉回归比对失败**（见上方逐条差异）—— 阈值：差异像素占比 < 0.5%、平均色差 < 0.1%' +
+        '（计划 §4.7）。基线与当前画面的差异**必须人工看过**（`AGENTS.md` §3.4 规则 4：' +
+        '渲染器升级只能新增能力，不得改变已有版本的渲染结果）。',
     };
   }
-  // ⚠️ **第二分支必须 fail**（审计 AF2 · P2）：旧实现两个分支都 skip →
-  //   「基线目录已建、比对没接上」这一**自相矛盾状态**永远绿 → §3.4 规则 4 的唯一守门人形同虚设。
   return {
-    status: 'fail',
+    status: 'pass',
     detail:
-      '**自相矛盾状态**：视觉基线目录已存在（`packages/material/fixtures/__snapshots__/`），' +
-      '但**比对尚未实现**（T10：Playwright 打开渲染页截首 / 中 / 末帧 → pixelmatch 比对；' +
-      '阈值：平均色差 < 0.1% 且最大差异像素占比 < 0.5%，计划 §4.7）—— ' +
-      '「有基线、无比对」意味着 `AGENTS.md` §3.4 规则 4 的唯一守门人**没有生效**；' +
-      '门禁必须判红（审计 AF2 · P2），不得 skip。',
+      '视觉回归比对通过（渲染当前画面 → 与 `packages/material/fixtures/__snapshots__/` 的基线逐张比对；' +
+      '阈值：差异像素占比 < 0.5%、平均色差 < 0.1%；覆盖轴与阈值见计划 §4.7）。',
+  };
+}
+
+/**
+ * 门禁 ⑪ 镜像守门 ①（假人偶版；计划 §4.7 / 方案 §5.5.1 ⑥ ①）。
+ *
+ * ⚠️ **颜色证据 + 几何证据**双证据：视觉回归**发现不了镜像**（一张镜像的基线照样是绿的）
+ *   → 颜色不用解剖学配色时，水平翻转后的画面与原画面逐像素相同 → 基线照样绿。
+ *
+ * @returns {StepResult}
+ */
+function stepMirrorGuardFake() {
+  const issue = visualDependencyIssue();
+  if (issue !== undefined) {
+    return { status: 'skip', detail: issue };
+  }
+  const result = runVisualTool('mirror-guard');
+  if (!result.ok) {
+    return {
+      status: 'fail',
+      detail:
+        '**镜像守门 ① 失败**（见上方两条证据的数字）—— 判据：' +
+        '颜色证据（解剖学左的重心 x_mirror ≈ width − x_normal 且红色像素总量相等）' +
+        '+ 几何证据（镜像图与「非镜像图水平翻转」的非颜色结构一致）。',
+    };
+  }
+  return {
+    status: 'pass',
+    detail: '镜像守门 ① 通过（颜色证据 + 几何证据双证据；见上方数字）。',
   };
 }
 
@@ -2908,6 +3044,7 @@ const STEPS = [
   { id: 'ruff-lint', title: 'Python 静态检查', run: stepRuffLint },
   { id: 'pytest', title: 'Python 单测', run: stepPytest },
   { id: 'gate-visual-regression', title: 'CI 门禁 ① fixture 视觉回归', run: stepVisualRegression },
+  { id: 'gate-mirror-guard-fake', title: '门禁 ⑪ 镜像守门 ①（假人偶版 · 颜色 + 几何双证据）', run: stepMirrorGuardFake },
   { id: 'gate-parity', title: 'CI 门禁 ② 跨宿主 parity', run: stepCrossHostParity },
   { id: 'gate-online-renderer', title: 'CI 门禁 ③ 线上渲染器校验', run: stepOnlineRenderer },
   { id: 'gate-doc-example', title: 'CI 门禁 ⑤ 文档示例可校验', run: stepDocExampleSchema },
