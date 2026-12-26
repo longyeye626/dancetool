@@ -9365,3 +9365,115 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
 · **凭证目录（`license/`）不受后缀判据约束**（凭证文件名只要求 ASCII）→ 那里**只能靠内容判据**兜住
   （标准容器认得出来；某些相机的专有二进制格式**认不出** → **已知限制**）。
 
+---
+
+## 附录 U.1：实施方执行记录（第四十三轮 **T13 批次** · 2026-12-27）
+
+> ⚠️ **本节只登记「实施方做了什么」** —— **闭环判定归审计方**。
+> 第四十三轮的**原文**（编号段 `AP`）**一字未改**；§7V.1 未清项台账的**状态列**也**未由实施方改动**。
+> → **复核入口**：`后台工具实施计划.md` 头部的「✅ T13 实施记录」。
+
+**本棒是什么**：**T13** —— 阶段 ② 的第三棒：`pipeline/pose.py`（**MediaPipe PoseLandmarker 的 VIDEO 模式** + **PyAV** 解码）
++ `pipeline/joints.py`（**33 → 19 关节映射** + **确定性派生关节** + **坐标轴映射常量**）+ 单测。
+**前置**：第四十三轮审计结论 = **T12 整改批次 ✅ 通过 → 可以进 T13**；**无 P2 挂在 T13 上**
+（唯一挂着的 **AP1（P2）** 期限是 **T18 开工前**，**不阻塞本棒**）。
+
+**红线顺序**：本棒**触规格**（`实施方案.md` §5.5 的「阶段 ② 一律不联网」→ **新增且仅有一条例外：模型权重下载**）→
+按 `AGENTS.md` §11 的三步执行：**先 `实施方案.md`（第 1 步 ✓）→ 再 `AGENTS.md`（第 2 步 ✓ · **只澄清**）→ 最后代码（第 3 步 ✓）**。
+**数据契约零变化**（schema **未动**、生成物**未重生成**、`schema_version` 仍为 **1**、R1 ~ R21 **一条未动**、
+`packages/material/**` **未动**、`scripts/check.mjs` **未动**）。
+
+**落点（分块）**
+
+| 块 | 文件 |
+|---|---|
+| **规格（第 1 步）** | `实施方案.md` —— §5.5 登记「**唯一的例外 = ④ 姿态的模型权重**」+ 例外的**三条边界**（只落本机缓存 / 缓存命中即不联网 / 失败明确抛错） |
+| **红线 · 只澄清（第 2 步）** | `AGENTS.md` —— §12 变更记录**新增本批次条目**（写明「为什么原口径不再适用」与例外的边界） |
+| **映射层（第 3 步）** | `services/pipeline/src/pipeline/joints.py`（**新**）—— 33 → 19 映射表 / 派生关节 / 坐标轴映射常量 / 朝向公式 |
+| **解算层（第 3 步）** | `services/pipeline/src/pipeline/pose.py`（**新**）—— 模型本机缓存 + PyAV 解码 + VIDEO 模式逐帧解算 |
+| **单测（第 3 步）** | `services/pipeline/tests/test_joints.py`（**新**）、`services/pipeline/tests/test_pose.py`（**新**）、`services/pipeline/tests/synthetic_pose.py`（**新**：合成 landmark + 合成视频） |
+| **依赖与守卫** | `services/pipeline/pyproject.toml`（`av` / `mediapipe` / `numpy`）、`uv.lock`（同步）、`.gitignore`（`*.task` / `*.task.part` / `.mediapipe/`） |
+| **登记** | `后台工具实施计划.md`（头部一句指针 + 附录 B 的 **T13** + 「✅ T13 实施记录」段）、本附录 |
+
+**逐条落点与证据（对照第四十三轮 §7V.2 的 T13 准入清单）**
+
+| 准入条目 | 落点 | 证据（可证伪） |
+|---|---|---|
+| **A-1 · 许可** | 无 SMPL 系 / 无研究许可权重；只用 MediaPipe | 依赖核对表见下；`.task` **只落本机缓存**，仓根 `.gitignore` 的 `*.task` 兜底 |
+| **A-2 · 依赖逐个核许可** | `mediapipe` / `av` / `numpy` | 见下「依赖登记与许可核对」 |
+| **A-3 · 阶段 ② 不联网** | `pose.py` 只在 `ensure_model()` 里联网（**模型权重**）；其余**零网络** | ① 缓存命中 → `urlopen` 被换成「一调用就炸」→ **通过**；② 下载路径用**本地 HTTP 服务**实测（命中数 = 1，第二次走缓存）；③ 变异「缓存命中仍联网」→ **变红** |
+| **A-4 · AN1 判据沿用 `store.py`** | `extract_pose()` 复用 `store.assert_source_not_in_materials()`（**不另写一份**） | 视频放在 `materials/` 下 → **`SourceLeakError`** |
+| **B-5 · 左右语义只在一处** | `joints.DIRECT_MP_INDICES` | 源码守卫：其它 `.py` 里出现 `DIRECT_MP_INDICES` → **变红**；变异「11 / 12 对调」→ **变红** |
+| **B-6 · 「面朝相机抬右手」** | `test_face_camera_with_raised_right_hand` | 合成 landmark → 转换后：`r_wrist.x = -0.24 < 0`、`l_wrist.x = +0.26 > 0`、`facing = 0.0`（三条**分别**断言） |
+| **B-7 · 朝向公式** | `joints.facing_from_shoulders()`（`forward = cross(leftVec, up)`） | ① 身体转 0° / 30° / −75° / 120° → `facing` **逐个对上**；② **负控制**：写成 `rightVec` 变体 → 与正确值**差 180°**；③ 变异「叉积顺序反了」→ **变红** |
+| **B-8 · 映射唯一 + 派生确定性 + 反例** | `DIRECT_MP_INDICES` / `DERIVED_JOINTS` / `DERIVED_ORDER` | ① 19 个关节**逐项**对手算期望（参数化）；② 两次跑 → **逐位相同**（`struct.pack` 比对）；③ 变异「派生顺序颠倒」「比例 0.35 → 0.30」→ **各自变红** |
+| **B-9 · `stage_rotation` 是 T17 的活** | 本棒**未实现** | 源码守卫：`pose.py` 里出现 `stage_rotation` → **变红**（变异实测） |
+| **C-10 / C-11 · 不读 beats 产物** | `pose.py` / `joints.py` **不 import** `beats` | 源码守卫（只看**导入语句**）→ 变异「import beats」→ **变红** |
+| **D-13 · 零契约变化** | schema / 生成物 / `packages/material/**` / `scripts/check.mjs` **未动** | `git diff` 的改动清单里**没有**这些路径 |
+| **D-14 · 每条硬约束有真能触发它的反例** | 变异矩阵（见下） | **全部变红，存活 0 条** |
+| **D-15 · 门禁与单测逐字一致** | `ruff format --check` / `ruff check` / `pytest -q` / `check.mjs` | 见下「质量三步 + 门禁」（**计数以实测为准**，本附录**不写死**） |
+| **D-16 · 提交历史可二分** | 按**文件粒度**提交（依赖 → joints → pose → 测试 → 文档） | 每个中间提交**逐个跑 `pytest -q` 全绿** |
+
+**实测（可证伪）**
+
+1. **「面朝相机、抬右手」**（**合成 33 点 landmark** → 走映射 + 轴映射常量）：
+
+   ```text
+   r_wrist.x = -0.24   →  < 0  ✓
+   l_wrist.x = +0.26   →  > 0  ✓
+   facing = 0.0 rad    →  ≈ 0  ✓
+   ```
+
+2. **派生关节确定性**：同一输入连跑两次 → `struct.pack` 后的字节串**逐位相同**（✓）。
+
+3. **33 → 19 映射表逐项**：19 个关节**逐个**与**手算**期望值比对（`pytest.approx(abs=1e-12)`）→ **全对**；
+   映射表本身另有断言（`DIRECT_MP_INDICES` 与规格**逐项**相等；每一对左右关节的 MP 索引**相邻且左在前**）。
+
+4. **模型缺失 → 明确抛错**：缓存未命中且 `allow_download=False` → **`ModelNotFoundError`**；
+   **缓存命中 → 不联网**（`urlopen` 被替换成「一调用就炸」的桩 → **通过**）；
+   **下载失败 → 明确抛错**（本地 HTTP 服务返回 500 → **`ModelDownloadError`**，且**不留半个文件**）。
+
+5. **质量三步 + 门禁**：`uv run ruff format --check services scripts` **通过**；`uv run ruff check services scripts` **通过**；
+   `uv run pytest -q` **通过**；`node scripts/check.mjs` **通过**（**通过 / 跳过 / 失败数以门禁实测为准** ——
+   本附录**不写死计数**；跳过项**照旧打印原因**）。
+
+6. **变异矩阵（逐条输出；目标 = 每条都变红）**：
+
+   ```text
+   坐标轴映射：Y 不取反 / Z 不取反 / X 取反        → 各自变红
+   BlazePose 索引：左右肩 11 / 12 对调              → 变红
+   派生：neck 比例 0.35 → 0.30 / 计算顺序颠倒        → 各自变红
+   朝向公式：叉积顺序反了                            → 变红
+   置信度：缺失用 0 冒充                            → 变红
+   帧率：另写一份映射（不调 resolve_target_fps）      → 变红
+   MediaPipe：VIDEO 模式换成 IMAGE 模式              → 变红（真推理用例）
+   模型缺失静默返回 / 缓存命中仍联网 / 下载失败静默    → 各自变红
+   越界：读 beats 产物 / 自己实现 stage_rotation      → 各自变红
+   确定性：关节遍历序改成集合                        → 变红
+   全部变异均被用例抓住（存活 0 条）；复原后全量转绿
+   ```
+
+**依赖登记与许可核对**
+
+| 依赖 | 版本 | 许可 | 核对 |
+|---|---|---|---|
+| `mediapipe` | **1.5.0** | **Apache-2.0** | PyPI 元数据：`License :: OSI Approved :: Apache Software License`；**权重 `.task` 不入库**（只落本机缓存）；**非** SMPL 系、**非**研究许可数据集权重 → **R1 / R2 无冲突** |
+| `av`（PyAV） | **18.1.1** | **BSD 类**（FFmpeg / PyAV 系） | 纯视频解码，**不含任何模型权重** → R1 / R2 无冲突 |
+| `numpy` | **2.4.6** | **BSD-3-Clause** | 本棒**直接 import** → **显式登记**（不靠传递依赖）；纯数组库，无权重 |
+
+**契约零变化**：`schema/material.schema.json` **未动**、生成物**未重生成**、**`schema_version` 仍为 1**、
+R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOINTS` 顺序）、`scripts/check.mjs` **未动**；
+**素材包里不含音频 / 原始视频 / 模型权重**（R7 / §5 规则 2）；姿态结果只落**作业侧**（`jobs/<id>/pose.json`）→ **不进包**。
+
+⚠️ **未做与未验证（如实登记）**：
+· **未 push / 未发布**（只 commit）；
+· **`stage_rotation` 整帧旋转未实现**（属 T17）—— 本棒只保证坐标约定**不与之冲突**；
+  **身高归一化（P95）/ 脚着地假设 / 世界化未实现**（属 T14）；**180° 时序消歧未实现**（属 T15 ——
+  本棒只给几何解 `facing_from_shoulders()`，T15 **复用**它、**不另写一份**）；
+· **真实 K-pop 素材上的姿态质量未评估**（本棒用**合成 landmark + 合成视频**）；
+  **真 MediaPipe 推理在本机可跑**（权重已缓存、`DANCETOOL_RUN_MEDIAPIPE_TESTS=1`）——
+  但**合成视频里没有人** → 只证明了「链路能跑通、帧号与时间戳正确」，**没证明真实人像上的关节精度**；
+· **`.task` 权重的下载源只有官方 URL**（本机可达）；**离线可用路径 = 预先把 `.task` 放进缓存目录**；
+· **PyAV 的编码器可用性随平台而异**（本机 `libx264` / `mpeg4` 均可用；单测里对两者做了**回退**）；
+· **`jobs/<id>/pose.json` 尚无下游消费者**（组装属 T18）；**姿态的作业侧字段尚未与 `jobs` 表（SQLite）对齐**（属 T19）。
+
