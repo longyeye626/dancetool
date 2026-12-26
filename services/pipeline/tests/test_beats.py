@@ -684,6 +684,9 @@ def test_downbeats_have_no_duplicates(tmp_path: Path) -> None:
 
     assert len(set(grid.downbeats)) == len(grid.downbeats)
     assert all(time in grid.beats for time in grid.downbeats)
+    # ⚠️ **纯函数侧也要钉住去重**：两个脉冲吸到**同一拍** → 只保留第一次
+    #   （否则包里的 downbeats 会出现重复项）。
+    assert snap_downbeats(pulse_times=[0.02, 0.03], beats=(0.0, 0.5, 1.0)) == ((0, 0.0),)
 
 
 def test_weak_downbeat_start_leaves_the_earlier_beats_ungrouped(tmp_path: Path) -> None:
