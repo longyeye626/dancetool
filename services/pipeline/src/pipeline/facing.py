@@ -253,25 +253,45 @@ def facing_to_points(facing: float) -> str:
     return FACING_8_LABELS[facing_index(facing)]
 
 
+def _solve_geometric(frame: JointFrame) -> tuple[float | None, str]:
+    """单帧的**几何朝向** + **肩的状态**（内部实现）。
+
+    **肩的状态**有三种：
+
+    * `"ok"` —— 肩齐全且肩向量不退化 → 解算出朝向；
+    * `"missing"` —— 肩**缺失**（低置信 / 不在画面里）→ 该帧**无法解算**；
+    * `"degenerate"` —— 肩**存在但退化**（左右肩重合 / 与上方向平行）
+      → 该帧**无法解算**。
+
+    ⚠️ **退化 ≠ 缺失，但两者都「不许拿 0 冒充」**（`AGENTS.md` §9）——
+    拿 0 冒充 = 渲染端画出一个**朝 +Z 的假人偶**，**且不报错**（审计 AS7）。
+
+    :param frame: 一帧的关节读数（**已转换坐标**）
+    :returns: （朝向或 `None`，肩的状态）
+    """
+    left = frame.position_of("l_shoulder")
+    right = frame.position_of("r_shoulder")
+    if left is None or right is None:
+        return None, "missing"
+    try:
+        return facing_from_shoulders(left, right), "ok"
+    except ValueError:
+        # 肩向量退化（左右肩重合 / 与上方向平行）→ **该帧无法解算**（不拿 0 冒充）。
+        # ⚠️ **不是静默吞异常**：`resolve_facing` 会把这类帧记成一条 **warning**。
+        return None, "degenerate"
+
+
 def geometric_facing(frame: JointFrame) -> float | None:
     """单帧的**几何朝向**（**弧度**）—— **复用** `joints.facing_from_shoulders()`。
 
     ⚠️ **不许另写一份叉积**（`AGENTS.md` §9 点名）：写成 `cross(rightVec, up)`
     → `facing` **整体差 180°**，且**不报错**。
+    ⚠️ 肩**缺失**或**退化**时返回 `None`（**不拿 0 冒充** —— 审计 AS7）。
 
     :param frame: 一帧的关节读数（**已转换坐标**）
     :returns: 朝向（**弧度**）；肩**缺失**或**退化**时 `None`（该帧**无法解算**）
     """
-    left = frame.position_of("l_shoulder")
-    right = frame.position_of("r_shoulder")
-    if left is None or right is None:
-        return None
-    try:
-        return facing_from_shoulders(left, right)
-    except ValueError:
-        # 肩向量退化（左右肩重合 / 与上方向平行）→ **该帧无法解算**（不拿 0 冒充）。
-        # ⚠️ **不是静默吞异常**：`resolve_facing` 会把这类帧记成一条 **warning**。
-        return None
+    return _solve_geometric(frame)[0]
 
 
 def resolve_facing(
@@ -331,12 +351,15 @@ def resolve_facing(
         raise FacingError(f"start_index 必须是**非负**的全局帧偏移：{start_index!r}")
 
     geometric: list[float | None] = []
-    unavailable: list[int] = []
+    missing: list[int] = []
+    degenerate: list[int] = []
     for index, frame in enumerate(frames):
-        value = geometric_facing(frame)
+        value, state = _solve_geometric(frame)
         geometric.append(value)
-        if value is None:
-            unavailable.append(index)
+        if state == "missing":
+            missing.append(index)
+        elif state == "degenerate":
+            degenerate.append(index)
 
     valid = [index for index, value in enumerate(geometric) if value is not None]
     if not valid:
@@ -359,15 +382,25 @@ def resolve_facing(
     )
 
     warnings: list[FacingWarning] = []
-    if unavailable:
+    if missing:
         warnings.append(
             FacingWarning(
                 code="shoulders_unavailable",
                 message=(
-                    f"{len(unavailable)} 帧缺肩 / 肩向量退化 → 该帧**无法解算朝向**"
-                    "（facing = None，不拿 0 冒充）"
+                    f"{len(missing)} 帧缺肩 → 该帧**无法解算朝向**（facing = None，不拿 0 冒充）"
                 ),
-                frame_indices=tuple(unavailable),
+                frame_indices=tuple(missing),
+            )
+        )
+    if degenerate:
+        warnings.append(
+            FacingWarning(
+                code="shoulders_degenerate",
+                message=(
+                    f"{len(degenerate)} 帧**肩向量退化**（左右肩重合 / 与上方向平行）"
+                    " → 该帧**无法解算朝向**（facing = None，**不拿 0 冒充**）"
+                ),
+                frame_indices=tuple(degenerate),
             )
         )
 

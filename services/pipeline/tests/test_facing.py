@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import ast
 import math
 import re
 from collections.abc import Mapping
@@ -560,3 +561,141 @@ def test_a_manual_point_registration_is_not_judged_by_the_pi_rule() -> None:
     )
 
     assert check_facing_invariant(frames, track) == ()
+
+
+# --------------------------------- ⑨ 六条「登记了 ≠ 会被验」（第四十六轮 AS2 ~ AS7）
+
+
+def test_the_frame_to_second_conversion_lives_in_exactly_one_function() -> None:
+    """**帧 → 秒只在一处**：**源码级（AST）**断言。
+
+    ⚠️ 审计实测（变异 MT11b）：在 `_build_overrides` 里加**一处有效的**第二换算
+    → **417 条用例全绿**（变异存活）→ 这条口径原先**只写在散文里**。
+
+    **若有人在 `facing.py` 的别处再加一次「除以 fps」**，这条立刻变红。
+    """
+    path = SRC_DIR / "facing.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    holders: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for sub in ast.walk(node):
+            if (
+                isinstance(sub, ast.BinOp)
+                and isinstance(sub.op, ast.Div)
+                and isinstance(sub.right, ast.Name)
+                and sub.right.id == "fps"
+            ):
+                holders.append(node.name)
+                break
+
+    assert holders == ["_override"], f"帧 → 秒的换算必须只在一个函数里（现在散落在：{holders}）"
+
+
+def test_the_tie_prefers_not_flipping() -> None:
+    """**平局优先「不翻转」**：锚点 = 几何值 + π/2 → 两分支代价**完全相等**。
+
+    ⚠️ 审计实测（变异 MT03e）：把平局裁决改成「优先翻转」→ 整段被翻转 **180°**
+    → 人偶背对镜头、登记覆盖整段 → 不变式 ⑧ 因为「登记了就跳过」**照样绿**
+    → **不报错**。
+
+    **若把 `state = 0 if costs[0] <= costs[1] else 1` 改成优先翻转**，这条立刻变红。
+    """
+    frames = [_frame() for _ in range(10)]
+    geometric = geometric_facing(frames[0])
+    assert geometric == pytest.approx(0.0, abs=1e-12)
+    anchor = geometric + math.pi / 2
+
+    track = resolve_facing(frames, member_id="center", fps=30, anchor_facing=anchor)
+
+    assert all(value == pytest.approx(0.0, abs=1e-9) for value in track.facings)
+    assert track.overrides == ()
+
+
+def test_another_members_registration_does_not_cover_this_member() -> None:
+    """**多成员**：成员 A 的登记**不得**盖住成员 B 的同帧区间。
+
+    ⚠️ 审计实测（变异 MT12）：去掉覆盖帧集合里的「按成员过滤」→ 多成员素材里
+    **别的成员**的登记会盖住本成员 → 本成员那些「故意 ≠ 几何值」的帧**不被检查**
+    → **假绿**，且**不报错**（仓里原先**全部**用例都只有一个成员）。
+
+    **若去掉「按成员过滤」**，这条立刻变红（违规数从 3 变成 0）。
+    """
+    frames = _sequence_with_a_middle_flip()
+    resolved = resolve_facing(frames, member_id="center", fps=30)
+
+    track_b = FacingTrack(
+        member_id="b",
+        fps=resolved.fps,
+        facings=resolved.facings,
+        overrides=(
+            FacingOverride(member_id="a", start=4 / 30, end=7 / 30, reason=DISAMBIGUATION_REASON),
+        ),
+    )
+
+    violations = check_facing_invariant(frames, track_b)
+    assert len(violations) == 3
+    assert {int(item.split()[1]) for item in violations} == {4, 5, 6}
+
+
+def test_a_zero_length_registration_interval_is_rejected() -> None:
+    """**零长度登记区间必须被拒**（与 core 的 `checkFacingFrameRange` 同口径）。
+
+    ⚠️ 审计实测（变异 MT13）：去掉 `__post_init__` 里的区间校验 → **全套单测照样全绿**。
+    ⚠️ core 侧**明确拒收**（`start >= end` 即拒）→ Python 侧放行 = **两端口径分叉**
+    → 一条「什么都不覆盖」的区间进了包 → 语义被稀释，**且不报错**。
+
+    **若去掉区间校验**，这条立刻变红。
+    """
+    with pytest.raises(FacingError):
+        FacingOverride(member_id="center", start=1.0, end=1.0, reason=DISAMBIGUATION_REASON)
+    with pytest.raises(FacingError):
+        FacingOverride(member_id="center", start=1.5, end=1.0, reason=DISAMBIGUATION_REASON)
+
+
+def test_the_covered_frames_use_the_half_up_rounding_of_the_core_reader() -> None:
+    """**半值进位**（`floor(x + 0.5)`，与 JS 的 `Math.round` 同口径），**不是** `round()`。
+
+    ⚠️ 审计实测（变异 MT14）：把换算改成 Python 内置 `round()` → **银行家舍入**
+    （`round(0.5) == 0`）→ 在**半帧边界**上两端算出不同的帧区间 → Python 侧跳过的帧
+    ≠ core 侧跳过的帧 → 不变式 ⑧ 的覆盖率**两端不一致** → **不报错**。
+
+    **若把换算改成 Python 内置 `round()`**，下面这张**手写**的期望表立刻对不上。
+    """
+    # (半帧位置, 半值进位后的帧号) —— **手写**期望，**不复用**实现里的公式
+    cases = ((0.5, 1), (2.5, 3), (4.5, 5))
+    for position, expected in cases:
+        seconds = position / 3
+        item = FacingOverride(
+            member_id="m", start=seconds, end=seconds + 0.5, reason=DISAMBIGUATION_REASON
+        )
+        covered = covered_frames([item], member_id="m", fps=3, frame_count=10)
+        assert covered == frozenset({expected}), position
+        # Python 内置 `round()` 是**银行家舍入** → 在这些边界上**必错**
+        assert round(position) != expected, position
+
+
+def test_degenerate_shoulders_are_not_solved_as_zero() -> None:
+    """**肩向量退化**（左右肩重合）→ `geometric_facing` 必须返回 **`None`**（不许拿 0 冒充）。
+
+    ⚠️ 审计实测（变异 MT15）：把退化分支改成 `return 0.0` → 该帧的 `facing` 被判成 **0.0**
+    → 既不是「无法解算」也不是真值 → 渲染端画出一个**朝 +Z 的假人偶** → **不报错**。
+    ⚠️ 仓里原先那条「缺肩」的用例走的是**另一条分支**（`position is None`），
+    「肩在但退化」这条路径**一条用例都没有**。
+
+    **若把退化分支改成 `return 0.0`**，这条立刻变红。
+    """
+    point = PROJECT_FIGURE["l_shoulder"]
+    degenerate = _figure(l_shoulder=point, r_shoulder=point)
+    frame = _frame(degenerate)
+
+    assert frame.position_of("l_shoulder") == frame.position_of("r_shoulder")
+    assert geometric_facing(frame) is None
+
+    track = resolve_facing([frame, _frame()], member_id="center", fps=30)
+
+    assert track.facings[0] is None
+    degenerate_warnings = [w for w in track.warnings if w.code == "shoulders_degenerate"]
+    assert len(degenerate_warnings) == 1
+    assert degenerate_warnings[0].frame_indices == (0,)

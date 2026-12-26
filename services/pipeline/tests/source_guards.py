@@ -24,6 +24,10 @@
 * `module_string_constants` 用来挡**字符串常量**级别的绕过
   （如 `RunningMode['IMAGE']`）—— 它做的是**精确匹配**，
   所以 docstring 里的「IMAGE 模式」**不会**误报。
+* `module_string_constants_normalized` 是**忽略大小写**的那一档
+  （第四十六轮 **AS9** 的加固）—— 精确匹配对**大小写敏感** →
+  `RunningMode['Image']` 这类**大小写变体**能绕过；归一之后仍**不误报**
+  docstring 里的「IMAGE 模式」。
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ __all__ = [
     "assert_no_rotation_entry",
     "module_identifiers",
     "module_string_constants",
+    "module_string_constants_normalized",
     "public_api_names",
     "public_function_parameters",
 ]
@@ -113,6 +118,31 @@ def module_string_constants(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     return {
         node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+
+
+def module_string_constants_normalized(path: Path) -> set[str]:
+    """模块里出现的字符串常量（**去空白 + 大写归一**）—— 用于**忽略大小写**的精确比较。
+
+    ⚠️ **为什么要归一**（第四十六轮 **AS9**）：`module_string_constants` 是**精确匹配**
+    → **大小写敏感** → `RunningMode['Image']` / `getattr(RunningMode, 'image')` 这类
+    **大小写变体**绕过了守卫（审计实测：`RunningMode['IMAGE']` 四种写法都红，
+    `['Image']` / `['image']` **不红**）。
+    → 归一（`strip().upper()`）之后**仍不误报** docstring 里的「IMAGE 模式」
+    （那是**更长**的字符串 → 归一后**不等于** `"IMAGE"`）。
+
+    ⚠️ **仍然不声称能挡住**：**运行时反射**（`getattr(mod, "ro" + "t_y")`）与
+    **字符串拼出来的名字**绕得过 —— 那不是「换个名字」，是运行时构造，
+    本守卫**不声称**能挡住。
+
+    :param path: 源码文件路径
+    :returns: 归一后的字符串常量集合
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return {
+        node.value.strip().upper()
         for node in ast.walk(tree)
         if isinstance(node, ast.Constant) and isinstance(node.value, str)
     }

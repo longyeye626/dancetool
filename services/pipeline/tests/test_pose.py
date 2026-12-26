@@ -51,7 +51,7 @@ from source_guards import (
     assert_no_identifier_matching,
     assert_no_rotation_entry,
     module_identifiers,
-    module_string_constants,
+    module_string_constants_normalized,
 )
 from synthetic_pose import (
     EXPECTED_PROJECT_POSITIONS,
@@ -411,15 +411,24 @@ def test_pose_uses_the_video_running_mode() -> None:
     → `RunningMode['IMAGE']`（枚举上**合法**）**绕过**了它 → 守卫**没有牙**。
     → 现在三条断言：
       ① **标识符**里**不得**出现精确的 `IMAGE`（**大小写敏感** → 不误伤 `mediapipe.Image`）；
-      ② **不得**出现字符串常量 `'IMAGE'`（挡住**下标 / `getattr`** 写法）；
+      ② **不得**出现字符串常量 `'IMAGE'`（挡住**下标 / `getattr`** 写法）——
+         **第四十六轮 AS9 的加固**：这一条改成**忽略大小写**的精确比较
+         （`strip().upper() == "IMAGE"`）→ `RunningMode['Image']` / `['image']`
+         这类**大小写变体**也**红**；**仍不误报** docstring 里的「IMAGE 模式」
+         （那是**更长**的字符串）；
       ③ 必须出现 `VIDEO`。
+
+    ⚠️ **边界（如实登记 · AS9）**：本守卫**只到「源码里出现的名字 / 字符串常量」这一层** ——
+    **运行时反射**（`getattr(mod, "run" + "ning_mode")`）与**字符串拼出来的名字**仍然绕得过
+    → 本守卫**不声称**能挡住那一类。
     """
     path = SRC_DIR / "pose.py"
     identifiers = module_identifiers(path)
     assert "IMAGE" not in identifiers, "IMAGE 模式与 VIDEO 模式结果不同 → 改了就红（标识符层面）"
     assert "VIDEO" in identifiers, "姿态必须跑在 VIDEO 模式（标识符层面）"
-    assert "IMAGE" not in module_string_constants(path), (
-        "字符串常量 'IMAGE' 会绕过标识符判定（RunningMode['IMAGE'] / getattr 写法）"
+    assert "IMAGE" not in module_string_constants_normalized(path), (
+        "字符串常量 'IMAGE'（**忽略大小写**）会绕过标识符判定"
+        "（RunningMode['IMAGE'] / ['Image'] / getattr 写法）"
     )
 
 
