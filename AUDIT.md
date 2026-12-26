@@ -7039,7 +7039,7 @@ R1 ~ R21 **未动**；`scripts/check.mjs` 的**白名单 / 门禁规则未动**�
 |---|---|
 | **渲染页** | `tool-web/harness.html` + `tool-web/src/harness/{main,params,fixture-loader}.ts` + `tool-web/vite.config.ts`（fixture 中间件 + `/harness` 路由 + 多页构建） |
 | **截图 / 比对工具** | `tool-web/scripts/visual/{main,axes,paths,build,server,browser,pixels,compare,mirror-guard,thresholds}.ts`（+ `pngjs.d.ts`） |
-| **视觉基线** | `packages/material/fixtures/__snapshots__/` —— **26 张** PNG + `README.md`（**基线说明**） |
+| **视觉基线** | `packages/material/fixtures/__snapshots__/` —— 基线 PNG（**张数见 `axes.ts`**）+ `README.md`（**基线说明**） |
 | **门禁** | `scripts/check.mjs`（① 与 ⑪ **由「待落地」转「常开」** + `VISUAL_THRESHOLDS`） |
 | **测试** | `packages/material/test/player-render.test.ts`（AH6 的**两级**语义 **+2 例**）+ `scripts/gate-baseline.json`（301 → **303**） |
 | **文档** | 计划 §4.7（覆盖轴表 / 阈值表 / 浏览器参数）+ §12.1（登记表 + 机器可读计数）+ 头部指针 + 附录 B；`AUDIT.md` 附录 K.1 ④（**AJ3**）+ 本附录；`README.md` 指针 |
@@ -7051,14 +7051,19 @@ R1 ~ R21 **未动**；`scripts/check.mjs` 的**白名单 / 门禁规则未动**�
 
 | 轴 | 取值 | 实际生成的基线 |
 |---|---|---|
-| fixture | 4 个 | `v1-minimal`（4 张）/ `v1-no-formation`（4）/ `v1-full`（3）/ `v1-empty`（1，**0 帧 → 空画面**） |
+| fixture | 4 个 | **见 `tool-web/scripts/visual/axes.ts`**（唯一真相源） |
 | 关键帧 | 首 / 中 / 末 | 中间帧取**画面确实不同**的那一帧（第 30 帧与首帧**逐像素相同** → 取第 15 帧）；`v1-minimal` 的 3 帧**逐像素相同**（假人偶不动） |
-| 形态 | `both` / `silhouette` / `skeleton` | `both` 13 张 + `silhouette` 1 + `skeleton` 12 |
-| 机位 | 六档 | front 14 / back / side / top / free / follow 各 2 |
-| deviceTier | low / mid / high | 各 1（基准 mid） |
-| 视口 | 960×540 / 540×960 / 720×720 | 各 1（基准 960×540） |
-| 层开关 | 四层各「单关一层」 | `skeleton` 形态 4 张（参照项 1 张） |
+| 形态 | `both` / `silhouette` / `skeleton` | **见 `axes.ts`**（第三十八轮 · 审计 **AK6**：**不写死计数**） |
+| 机位 | 六档 | **见 `axes.ts`**（含 `top`） |
+| deviceTier | low / mid / high | **见 `axes.ts`**（基准 mid） |
+| 视口 | 960×540 / 540×960 / 720×720 | **见 `axes.ts`**（基准 960×540） |
+| 层开关 | 四层各「单关一层」 | **见 `axes.ts`**（`skeleton` 形态的四张对照图） |
 | 镜像 | **不收** | **0 张**（镜像由门禁 ⑪ 单独守） |
+
+> ⚠️ **为什么不再写死计数**（第三十八轮 · 审计 **AK6 · P3**）：本表原写的三行计数（fixture / 形态 / 机位）
+> **与仓库现状不符**（且「机位」那行加起来 ≠ 总数）→ **写死的计数就是漂移源**（审计 G4 / H9 / Z5 / AF3）。
+> → 改为**指向 `tool-web/scripts/visual/axes.ts`**（唯一真相源）；要数就数那个文件，
+> 门禁 ① 会**双向核对**（少一张 / 多一张都判红）。
 
 **命名规则**：`<fixture>__<camera>__<form>__<tier>__<宽>x<高>__f<帧号>__<层开关>.png`
 
@@ -7101,7 +7106,124 @@ R1 ~ R21 **未动**；`scripts/check.mjs` 的**白名单 / 门禁规则未动**�
 - **AH6 的两级语义**已由本棒补上专属断言（AJ4 **已清**）。
 - **`top` 档的裁边事实**（AJ2）已写进基线说明与 §4.7（16:9 可见地面 9.948 × 5.596 m、9:16 3.148 × 5.596 m）。
 - **阶段 ① 仍不能收口**：四条判据满足 3 / 4（剩「真实视频叠加」的镜像守门 ② = 阶段 ② 的 T18）。
+- ⚠️ **本节的「`both` 与 `silhouette` 逐像素相同」已由第三十八轮 AK1 清完**（渲染器口径 + 同批重生成基线
+  + 形态互异性断言）→ 逐条见 **附录 N.1**（实施方执行记录）。
 
 **数据契约**：**零变化** —— `schema/material.schema.json` **未动**、生成物**未动**、`schema_version` **仍为 1**；
 R1 ~ R21 **未动**；`packages/material/fixtures/**` 的**既有内容未动**（只**新增** `__snapshots__/`）；
 `packages/material/test/helpers/player-package.ts` 的 `JOINTS` **顺序未动**（审计 AE5 的误报 —— 不改）。
+
+---
+
+## 附录 N.1：实施方执行记录（第三十八轮 T10.5 批次 · 2026-12-26）
+
+> ⚠️ **本节只登记「实施方做了什么」** —— **闭环判定归审计方**。
+> 第三十八轮的**原文**（§0.53 / §2M / §3M / §4.0M / §5M / 编号段 `AK`）**一字未改**；
+> §4.0M 落点台账的**状态列**也**未由实施方改动**（那是审计方的动作）。
+> → **复核入口**：`后台工具实施计划.md` 头部的「✅ T10.5 实施记录」。
+
+**本棒是什么**：**T10.5** —— 第三十八轮 `AK1 ~ AK10` 的整改批次（**2 条 P2 + 8 条 P3**）。
+**前置**：第三十八轮审计结论 = **T10 ✅ 通过、但阶段 ① 仍不能收口**（两条 P2 必须先清）。
+
+**顺序（`AGENTS.md` §11 三步）**：① **规格先行**（`实施方案.md` §4.7 写死 `both` 的唯一视觉口径）
+→ ② **红线判定**（**不触及** R1 ~ R21 与 §3 的数据契约 → **`AGENTS.md` 无需修改**）
+→ ③ **代码**（`player/figure.ts`）→ ④ **同批重生成基线** → ⑤ **门禁与守门断言** → ⑥ **文档同步**。
+
+**落点（分块）**
+
+| 块 | 文件 |
+|---|---|
+| **规格（先落地）** | `实施方案.md` §4.7「形态 → 几何集合」表（增一列「剪影几何的材质」）+「`both` 的唯一视觉口径」块 + **§13.11** 变更记录 |
+| **渲染器** | `packages/material/src/player/figure.ts`（`applySilhouetteMaterial()`：`both` → 剪影**半透明 0.35 + 不写深度**、细骨**不透明**；**只在形态变化时**改材质） |
+| **覆盖轴表** | `tool-web/scripts/visual/axes.ts`（新增**第二组**「同参数 × 三形态」条目：`v1-full` f15 front 的 `silhouette` / `skeleton`） |
+| **门禁 ① 的新断言** | `tool-web/scripts/visual/compare.ts`（**形态互异性**：`both` ≠ `silhouette` ≠ `skeleton`；**一组都不可少** → 没有可比组即判红）+ **基线说明有门禁守**（AK5：存在 + 关键事实关键词） |
+| **门禁 ① 的依赖分支（AK2）** | `scripts/check.mjs`（`visualDependencyIssue()` 只认**真·环境缺依赖** → skip；`visualBrowserIssue()` → **判红**）+ `tool-web/scripts/visual/paths.ts`（**候选路径列表** + 环境变量 `DANCETOOL_EDGE_PATH`；**唯一出处**）+ `browser.ts`（浏览器不可用 → 抛错并列出「都试过哪些路径」） |
+| **快速失败（AK4）** | `tool-web/scripts/visual/browser.ts`（**同时等** ready **或** error）+ `tool-web/src/harness/main.ts`（catch = 「结束」信号） |
+| **构建缓存（AK10）** | `tool-web/scripts/visual/build.ts`（**键在构建之后算**；构建期间源码变了 → **重建**；**原子写**） |
+| **基线** | `packages/material/fixtures/__snapshots__/*.png`（**同批重生成**）+ `README.md`（基线说明同步） |
+| **测试** | `packages/material/test/player-figure.test.ts`（**+3 例**）+ `scripts/gate-baseline.json`（303 → **306**） |
+| **文档** | `后台工具实施计划.md` §4.7 / §12.1 / 头部指针 / 头部 T10.5 实施记录 / 附录 B；`README.md` 现状段；本文件附录 M.1（据实改写）+ 本附录 |
+
+### AK1 的口径选择与理由（**裁决记录**，不是事后补记）
+
+| 候选 | 内容 | 裁决与**代价** |
+|---|---|---|
+| **A** | **剪影半透明（0.35）+ 细骨不透明**（onion-skin） | ✅ **采纳** —— 遮挡关系仍在（深度测试照常），细骨从体块里透出来；**代价**：`both` 下的剪影**不是实心人偶**，且半透明几何**不写深度** → 剪影体块**互相透视** |
+| B | `both` 下缩小剪影粗骨半径 | ❌ 破坏「**剪影粗骨是米制身体**」（AH5）；且要让 4 px 的细骨落在体块**之外**，半径必须缩到 < 2 px → **身体被缩成一根线** → **失去对照价值** |
+| C | 骨架关深度测试 + 画在剪影之上 | ❌ 引入「**穿透感**」：骨架透过**所有**几何 → **遮挡关系全丢** → 那不是「对照」 |
+
+→ 口径**先写进 `实施方案.md` §4.7**（含代价与可证伪判据），**再改代码**；**`AGENTS.md` 无需修改**
+（§9 的「剪影粗骨是米制身体」**仍然成立** —— 粗骨半径一个字节都没变，只改了**不透明度**）。
+
+### AK1 的实测（本棒亲自跑）
+
+1. **形态互异性**（门禁 ① 的新断言，**逐像素阈值 = 0** → 「完全一致才算相同」）：
+   · `v1-minimal` f0 front：`both` vs `silhouette` = **34789 px（6.7108%）**；
+     `both` vs `skeleton` = **34835 px（6.7197%）**；`silhouette` vs `skeleton` = **34858 px（6.7242%）**；
+   · `v1-full` f15 front：`both` vs `silhouette` = **47967 px（9.2529%）**；
+     `both` vs `skeleton` = **48033 px（9.2656%）**；`silhouette` vs `skeleton` = **48037 px（9.2664%）**；
+   → **六条全绿**（差异 **> 0**）→ `both` **不再是死形态**。
+2. **`silhouette` / `skeleton` 的基线逐字节不变**（改动**只**落在 `both`）：
+   `v1-minimal__front__silhouette__mid__960x540__f0__all.png` 的 sha256 **改动前后同为 `94c1b8d05aa7e6bd…`**；
+   六张 `skeleton` 基线**逐张不变**；`v1-empty`（空画面）**不变**（`2b4cfd949a84a962…`）。
+   → **另一条独立证据**：镜像守门 ① 在 `silhouette` 形态上的数字**与第三十八轮审计的独立实测逐位一致**
+   （红 **6371 / 6278**、重心 **344.053 → 294.883**、误差 **1.064 px**、红蓝间距 **49.068 px**、
+   掩码翻转差 **13 px（0.0056%）**、自我翻转 **1.5608%**）→ `silhouette` 档的画面**逐位未变**。
+3. **可证伪（把 AK1 的改动撤掉 → 断言变红 → 复原 → 绿）**：
+   撤掉（`const onion = form === 'both'` → `false`）后跑门禁 ① →
+   `✗ 形态互异性 … both vs silhouette：差异 0 px（0.0000%，必须 > 0）`（**两组各一条**）→
+   `RESULT: FAIL` → 复原 → `RESULT: PASS`。
+4. **确定性**：连续两遍 `snapshot` → **28 张的 sha256 逐张一致**；且与**入库文件逐字节一致**
+   （重生成后 `git status --short` 对 PNG **无输出**）。
+5. **基线重生成后门禁 ① 绿**：全部基线 **差异 0 px / 平均色差 0.00000%**；层效果四条
+   （painter 必须 0 px ✓ / stroke_width 0.6109% ✓ / brightness 0.6186% ✓ / back_dim 0.3324% ✓）。
+
+### AK2 的实测
+
+1. **浏览器不可用 → 判红（不是 skip）**：把 Edge 路径指向不存在处
+   （`DANCETOOL_EDGE_PATH=C:\nonexistent\msedge.exe`）→ 门禁 ① 与 ⑪ **双双 [失败]**：
+   「**浏览器不可用**（已试：C:\nonexistent\msedge.exe；可用环境变量 DANCETOOL_EDGE_PATH 指定本机 Edge 的可执行文件）
+   —— 基线**已入库**却**无法比对** = AF2 的「自相矛盾状态」→ **判红**（不是 skip）」→
+   **汇总 17 通过 / 2 跳过 / 2 失败、退出码 1**。
+   （整改前同样的变异是「[跳过] **依赖未就位**：本机未找到 Edge …」→ 链子 17/4/0、退出码 **0（绿）**。）
+2. **真·环境缺依赖 → skip 且打印原因**：把 `playwright-core` 挪走（并临时摘掉根 `package.json` 的那个
+   devDependency，否则第 ② 步的 `pnpm install --frozen-lockfile` 会**自己把它装回来** —— 审计已实测过这一点）
+   → 门禁 ① 与 ⑪ **双双 [跳过]**：「**依赖未就位**：根 devDependency `playwright-core` 未安装（跑一次 `pnpm install`）
+   —— 视觉回归用它驱动本机 Edge 出画。」→ 复原后**绿**。
+3. **Edge 路径唯一出处**：`tool-web/scripts/visual/paths.ts` 的 `EDGE_CANDIDATE_PATHS`（**候选列表**）
+   + `DANCETOOL_EDGE_PATH`（**覆盖**）；`scripts/check.mjs` **不再自带第二份常量**（直接 import `paths.ts`）。
+
+### P3 批次的实测
+
+- **AK3**：阈值**容差口径**登记进计划 §4.7（**差异 > 0 必须人工确认**；阈值**一个字未动**）。
+- **AK4**：渲染页出错时截图工具**立刻**失败（不再每帧等满 120 s）。
+- **AK5**：基线说明**有门禁守**（存在 + 关键事实关键词 `画家序` / `可见地面范围`）。
+- **AK6**：本文件**附录 M.1** 的覆盖轴计数**据实改写**为**指向 `axes.ts`**（**不写死计数**）。
+- **AK7**：`README.md` 现状段同步（原文「T10 尚未开工」与同文件另一处矛盾 → 已改）。
+- **AK8**：计划 T10 实施记录**据实陈述**（代码侧 `axes.ts` 在第 1 个提交、**规格侧 §4.7 在第 4 个提交**才落笔，
+  而基线在**第 2 个提交**已生成 → 「先写规格再建图」**未按字面闭环**）。
+- **AK9**：镜像守门 ① 的**阈值表 + 适用条件**登记进计划 §4.7（颜色证据**仅 `front` 机位成立**；
+  侧视实测 `v1-minimal` **+15.921 px**、`v1-full` f15 **−23.664 px（符号相反）**）。
+- **AK10**：构建缓存的键**在构建之后算**；构建期间源码变了 → **重建**；写键**原子写**。
+
+### 连带影响（**据实登记**，不是「顺手改的」）
+
+- **镜像守门 ① 的取证形态从 `both` 改成 `silhouette`（默认形态、不透明）**：
+  `both` 变半透明后，**半透明混合**会让「红色像素总量相等」这条判据对**栅格化 / 明暗**的细微差异**过敏**
+  （实测镜像前后红像素差 **1135 个（18%）**；不透明形态下只有 **93 个（1.5%）**，落在 3% 容差内）
+  → 颜色证据改在**不透明**形态上取证；**阈值一个字未动**（**不是**「放宽阈值换绿」）；几何证据与形态无关。
+- **覆盖轴表新增 2 条**（`v1-full` f15 front 的 `silhouette` / `skeleton`）→ 形态互异性断言有**两个**证人。
+
+**门禁链（最终）**：**19 通过 / 2 跳过 / 0 失败**（跳过 = parity / 线上渲染器，均打印原因）；
+TS 单测 **16 文件 / 313 例**（`@material/material` 15 / **306** + `tool-web` 1 / 7）= 基线（303 → 306，同批更新）。
+
+**数据契约**：**零变化** —— `schema/material.schema.json` **未动**、生成物**未重生成**、`schema_version` **仍为 1**
+（渲染结果**不是**数据契约；v1 尚未发布 → 渲染器可改，但**必须**同批重生成基线）；
+R1 ~ R21 **未动**；`packages/material/fixtures/**` 的**既有内容未动**（只更新 `__snapshots__/` 的 PNG）；
+`packages/material/test/helpers/player-package.ts` 的 `JOINTS` **顺序未动**；
+共享层运行期依赖集合不变（仍 `{three, ajv, ajv-formats}`）。
+
+⚠️ **未验证项（如实登记）**：**跨机器基线可用性**（本环境只有一台机器 + 一个 Edge 版本；AK2 的
+「浏览器不可用 → 判红」会让**换机器的同事先看到红** —— 这是**有意的**，不是缺陷）；
+**真实硬件 GPU 下的像素差异**（本环境只有 SwiftShader 软件渲染）；
+**`data-render-ready` / `data-render-error` 在别的浏览器 / 别的 DPR 下的行为**。
