@@ -283,11 +283,17 @@ def test_dispose_original_delete_policy(tmp_path: Path) -> None:
 
     log_path = job_path / "job_logs.jsonl"
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert len(entries) == 1
+    # ⚠️ **两条**（审计 AM3）：**先落盘「意图」再删**，删完再补一条「结果」
+    #   → 「日志写不进去 ⇒ 原片不删」这条不变式才成立。
+    assert len(entries) == 2
     assert entries[0]["action"] == "delete_original"
+    assert entries[0]["result"] == "pending"
     assert entries[0]["actor"] == "tool"
     assert entries[0]["timestamp"] == FIXED_NOW.isoformat(timespec="seconds")
     assert entries[0]["source_path"].endswith("source.mp4")
+    assert entries[1]["action"] == "delete_original"
+    assert entries[1]["result"] == "deleted"
+    assert entries[1]["source_path"].endswith("source.mp4")
 
 
 def test_dispose_original_quarantine_policy(tmp_path: Path) -> None:
@@ -333,6 +339,73 @@ def test_dispose_original_failure_raises(tmp_path: Path) -> None:
             policy=OriginalRetentionPolicy.DELETE,
             now=FIXED_NOW,
         )
+
+
+def test_dispose_original_keeps_source_when_log_write_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**日志写盘失败 → 原片必须还在**（审计 **AM3 · P2**）。
+
+    ⚠️ 旧顺序是「**先删 → 再写日志**」→ 日志写失败时**原片已删且没有任何留痕**
+    （与本模块自己登记的「删除日志必须**先落盘再删**」正好相反）。
+    → 现在：**意图记录写不进去 ⇒ 一律不删**（抛错，原片可重试）。
+    """
+    import pipeline.store as store_module
+
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+    source = job_path / "source.mp4"
+    source.write_bytes(b"fake")
+
+    def failing_append(path: Path, entry: dict[str, object]) -> None:
+        raise OSError("磁盘满了")
+
+    monkeypatch.setattr(store_module, "_append_jsonl", failing_append)
+
+    with pytest.raises(OSError):
+        dispose_original(
+            source,
+            workspace=workspace,
+            job_id="job_001",
+            policy=OriginalRetentionPolicy.DELETE,
+            now=FIXED_NOW,
+        )
+
+    # ⚠️ **原片仍在**（这是本条的全部意义）
+    assert source.is_file()
+    assert source.read_bytes() == b"fake"
+    assert not (job_path / "job_logs.jsonl").exists()
+
+
+def test_dispose_original_logs_incomplete_deletion(tmp_path: Path) -> None:
+    """**删不掉** → 「意图」+「**删除未完成**」两条都落盘（原片仍在，可追溯）。
+
+    ⚠️ 审计 AM3 的另一半：「日志已写、删除失败」**不是**无痕 —— 日志已经落了 →
+    必须**写清「删除未完成」**，否则读日志的人会以为已经删掉了。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+
+    with pytest.raises(StoreError):
+        dispose_original(
+            workspace.job_file("job_001", "source.mp4"),
+            workspace=workspace,
+            job_id="job_001",
+            policy=OriginalRetentionPolicy.DELETE,
+            now=FIXED_NOW,
+        )
+
+    entries = [
+        json.loads(line)
+        for line in (job_path / "job_logs.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(entries) == 2
+    assert entries[0]["result"] == "pending"
+    assert entries[1]["result"] == "failed"
+    assert "删除未完成" in entries[1]["note"]
 
 
 def test_dispose_original_never_writes_into_materials(tmp_path: Path) -> None:

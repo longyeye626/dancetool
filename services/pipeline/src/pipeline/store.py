@@ -565,9 +565,26 @@ def dispose_original(
         _append_jsonl(target_dir / "access.log", {"action": "quarantine", **record.to_dict()})
         return record
 
+    # ⚠️ **顺序不可颠倒：先落盘（意图记录），再删**（审计 **AM3 · P2**）。
+    #   此前是「先删 → 再写日志」→ **日志写盘失败时原片已删且没有任何留痕**
+    #   （与本模块自己登记的「删除日志必须**先落盘再删**」正好相反）。
+    #   现在：**意图记录写不进去 → 原片一律不删**（抛错，原片仍在，可重试）。
+    _append_jsonl(
+        job_log,
+        {
+            "action": "delete_original",
+            "result": "pending",
+            "source_path": str(source_path),
+            "actor": actor,
+            "timestamp": timestamp,
+            "note": "准备删除原片（先落盘这条意图，再删文件）",
+        },
+    )
     try:
         source_path.unlink()
     except OSError as exc:
+        # 意图记录**已经落盘** → 「删过、但没删成」是**可追溯**的；
+        # 这里再补一条结果记录，明确写「删除未完成」。
         _append_jsonl(
             job_log,
             {
@@ -577,6 +594,7 @@ def dispose_original(
                 "actor": actor,
                 "timestamp": timestamp,
                 "error": str(exc),
+                "note": "删除未完成（原片仍在）",
             },
         )
         raise StoreError(f"原片删除失败：{source_path}（{exc}）") from exc
