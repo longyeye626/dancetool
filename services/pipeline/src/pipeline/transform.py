@@ -6,7 +6,7 @@
 **职责边界（与 T13 / T15 / T16 / T17 不重叠）**：
 
 * **本模块负责**：P95 身高归一化（**整段常量** `scale`）、逐帧 `hip_height(t)`、
-  世界化（`world = (root.x, hip_height(t), root.z) + local`）；
+  世界化（`world = root + scale × local` —— **局部坐标必须乘 `scale`**）；
 * **本模块不负责**：**坐标轴映射**（**已在 `pipeline/joints.py` 施加** —— T13；本模块**只消费**
   已转换的坐标，**不再翻轴**，见第四十四轮 **AQ2**）、朝向解算（**T15**；复用
   `pipeline.joints.facing_from_shoulders()`，**不另写一份叉积**）、走位 / root 轨迹（**T16**）、
@@ -16,7 +16,7 @@
 + 每帧的 root（走位由 T16 给）。
 **输出**：逐帧世界坐标 + **整段常量** `scale` + 逐帧 `hip_height(t)` + warnings。
 
-**六条硬口径**：
+**七条硬口径**：
 
 1. **`scale` 是整段常量**（**不是逐帧**）—— 逐帧缩放会伪装成「人在长高 / 变矮」。
 2. **P95 用最近秩**（`sorted[ceil(0.95 × n) − 1]`，**不插值**）—— 算法写死 → 跨机器可复现
@@ -28,6 +28,11 @@
 5. **可信脚点不足 → 降级 + warning**（用整段统计），**不许**拿幻觉点算。
 6. **`hip_height(t)` 逐帧**推导（脚着地假设），**不是常量**（写死成常量 → 个体比例一变
    就脚陷地下 / 整体浮空 5 ~ 12 cm）。
+7. **世界化必须乘 `scale`**：`world = root + scale × local`（`local` 是**缩放前**的局部坐标）
+   —— 漏乘 = **髋高缩放了、骨架没缩放** → 人偶身高与 `scale` **不自洽**（偏差可达 15%）
+   → **不报错**（第四十五轮 **AR2**）。⚠️ `hip_height(t)` **本身已含 `scale`**
+   （`hip_height(t) = −min(local_y) × scale`）→ `world.y` 里的 `local.y` **也要乘 `scale`**
+   （否则最低脚不在 y = 0）。
 
 **依赖**：**无**（只 import `pipeline.joints`）→ 全部逻辑**可离线单测**。
 """
@@ -178,13 +183,18 @@ def percentile_nearest_rank(values: Sequence[float], quantile: float) -> float:
 
 
 def median_nearest_rank(values: Sequence[float]) -> float:
-    """**最近秩**中位数（与 P95 同族的口径：**不插值**）。
+    """**最近秩**中位数 —— **与 P95 是同一个函数**（`percentile_nearest_rank(values, 0.5)`）。
 
     ```text
     sorted = sort(values) 升序 ；n = 帧数
-    result = sorted[ floor(n ÷ 2) ]        （0-based；偶数个**取靠前**那个）
+    result = sorted[ ceil(0.5 × n) − 1 ]        （0-based；偶数个**取靠前**那个）
     ```
 
+    ⚠️ **与 `percentile_nearest_rank(v, 0.5)` 恒等**（第四十五轮 **AR1**）：
+    原先这里是 `ordered[n // 2]`（偶数时**取靠后**），而同一段的散文写着「偶数个**取靠前**那个」
+    → **同一段素材有两套 `scale`**（n = 10 时 1.4 vs 1.5 → 落地身高差 **6.7%**）
+    → `scale` **写进 `.bin`** → **跨实现不可复现**（**不报错**）。
+    → 现在**只留一个实现**：本函数**委托** `percentile_nearest_rank`（不另写一份排序取样）。
     ⚠️ **不取两个中间值的算术平均** —— 那是一种插值，与 P95 的口径不一致。
 
     :param values: 样本（**不能为空**）
@@ -193,8 +203,7 @@ def median_nearest_rank(values: Sequence[float]) -> float:
     """
     if not values:
         raise ValueError("中位数不接受空样本")
-    ordered = sorted(values)
-    return ordered[len(ordered) // 2]
+    return percentile_nearest_rank(values, 0.5)
 
 
 def resolve_scale_value(scale: float | Sequence[float]) -> float:
@@ -395,8 +404,19 @@ def to_world(
     hip_height: float,
     scale: float | Sequence[float],
 ) -> tuple[WorldJoint, ...]:
-    """世界化：`world = (root.x, hip_height(t), root.z) + local`。
+    """世界化：`world = root + scale × local`（`root` = 髋部在地面上的投影）。
 
+    ```text
+    world.x = root.x + local.x × scale
+    world.y = hip_height(t) + local.y × scale
+    world.z = root.z + local.z × scale
+    ```
+
+    ⚠️ **必须乘 `scale`**（第四十五轮 **AR2**）：`local` 是**缩放前**的局部坐标（米），
+    `scale` 是整段常量的身高归一化系数 → 漏乘 = **髋高缩放了、骨架没缩放**
+    → 人偶身高与 `scale` **不自洽**（偏差可达 15%）→ **不报错**。
+    ⚠️ `hip_height(t)` **本身已含 `scale`**（`hip_height(t) = −min(local_y) × scale`）
+    → `world.y` 里的 `local.y` **也要乘 `scale`**（否则最低脚不在 y = 0）。
     ⚠️ **root 是髋部在地面上的投影**（`root.y` 必须为 0）—— 它的**水平坐标 (x, z) = 走位**。
     ⚠️ **走位与骨架必须是同一份数据**（不是「只把 hips 搬走、其余关节留在局部坐标」）。
     ⚠️ 本帧**缺失**的关节 → 输出 `None`（**不用 0 冒充**）。
@@ -433,6 +453,9 @@ def transform_frames(
     frames: Sequence[JointFrame], roots: Sequence[tuple[float, float, float]]
 ) -> TransformResult:
     """整段素材的坐标转换（归一化 → 接地 → 世界化）。
+
+    ⚠️ 世界化的公式 = `world = root + scale × local`（**逐关节乘同一个整段常量 `scale`**）
+    —— 详见 `to_world` 的 docstring（第四十五轮 **AR2**）。
 
     :param frames: 逐帧的关节读数（**已转换坐标**，顺序 = 帧序）
     :param roots: 每帧的 root（髋部在地面上的投影；`y` 必须为 0）

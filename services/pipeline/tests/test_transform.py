@@ -11,7 +11,9 @@
 7. **样本数不足（n < 20）→ 降级 median + warning**；
 8. **`hip_height(t)` 逐帧**推导（脚着地假设）；
 9. **世界化**：root = 髋部在地面上的投影；
-10. **`stage_rotation` 属 T17**（不抢活）· **不读 `beats.py` 的产物**。
+10. **`stage_rotation` 属 T17**（不抢活）· **不读 `beats.py` 的产物**；
+11. **median 的偶数口径**（第四十五轮 **AR1**）—— 与 `percentile_nearest_rank(v, 0.5)` **恒等**；
+12. **世界化必须乘 `scale`**（第四十五轮 **AR2**）—— `scale ≠ 1` 的反例（否则删掉 `* value` 全绿）。
 
 ⚠️ 本文件**不依赖 MediaPipe、不联网**（用**合成关节序列**）。
 ⚠️ **期望值是手算的**（不复用生产代码的公式）→ 否则断言会变成「用同一个式子自证」。
@@ -40,6 +42,7 @@ from pipeline.transform import (
     transform_frames,
 )
 from source_guards import (
+    ROTATION_PATTERN,
     SRC_DIR,
     assert_no_identifier_matching,
     assert_no_rotation_entry,
@@ -348,18 +351,39 @@ def test_short_segments_degrade_to_median_with_a_warning() -> None:
 
     assert result.degraded is True
     assert result.sample_count == 10
-    # median（最近秩口径）：sorted[floor(10 ÷ 2)] = sorted[5] = 1.5
-    assert result.height == pytest.approx(1.5, abs=1e-12)
+    # median（最近秩口径，**与 P95 同一个函数**）：sorted[ceil(0.5 × 10) − 1] = sorted[4] = 1.4
+    assert result.height == pytest.approx(1.4, abs=1e-12)
+    # 旧实现（偶数时靠后）= 1.5 → 实现**不得**取它（第四十五轮 AR1）
+    assert result.height != pytest.approx(1.5, abs=1e-9)
     # 两个中间值的算术平均 = 1.45 → 实现**不得**取它（那是一种插值）
     assert result.height != pytest.approx(1.45, abs=1e-9)
+    # 落地身高随口径而变（1.7 / 1.4 = 1.2143 vs 1.7 / 1.5 = 1.1333，差 6.7%）
+    assert result.scale == pytest.approx(1.7 / 1.4, abs=1e-9)
+    assert result.scale != pytest.approx(1.7 / 1.5, abs=1e-6)
     assert any(warning.code == "scale_sample_too_few" for warning in result.warnings)
 
 
 def test_median_uses_the_nearest_rank_not_the_average() -> None:
-    """**median 的算法写死**（与 P95 同族：最近秩，偶数个取靠前那个）。"""
+    """**median 的算法写死**（与 P95 **同一个函数**：最近秩，偶数个取靠前那个）。
+
+    ⚠️ 第四十五轮 **AR1**：原先 docstring 写「偶数个**取靠前**那个」而实现取的是
+    `ordered[n // 2]`（偶数时**靠后**）→ **同一份样本两个函数给出不同答案**
+    （`percentile_nearest_rank(v, 0.5)` = 1.4 vs `median_nearest_rank(v)` = 1.5）
+    → 同一段素材有**两套 `scale`**（差 6.7%）→ `scale` 写进 `.bin` → 跨实现不可复现。
+    """
     values = [1.0 + 0.1 * index for index in range(10)]
-    assert median_nearest_rank(values) == pytest.approx(1.5, abs=1e-12)
+    # **偶数样本**（n = 10）→ 取靠前那个 = sorted[ceil(0.5 × 10) − 1] = sorted[4] = 1.4
+    assert median_nearest_rank(values) == pytest.approx(1.4, abs=1e-12)
     assert median_nearest_rank([1.0, 2.0, 3.0]) == pytest.approx(2.0, abs=1e-12)
+    # **恒等**：与 `percentile_nearest_rank(v, 0.5)` 是**同一个实现**（不两套口径）
+    assert median_nearest_rank(values) == percentile_nearest_rank(values, 0.5)
+    assert median_nearest_rank([3.0, 1.0, 2.0, 4.0]) == percentile_nearest_rank(
+        [3.0, 1.0, 2.0, 4.0], 0.5
+    )
+    # 旧实现（偶数时靠后）= 1.5 → **不得**被取用
+    assert median_nearest_rank(values) != pytest.approx(1.5, abs=1e-9)
+    # 两中间值的算术平均 = 1.45 → 那是一种插值，**不得**被取用
+    assert median_nearest_rank(values) != pytest.approx(1.45, abs=1e-9)
 
 
 # ------------------------------------------------- ⑤ 估高与接地：同一把尺子
@@ -449,6 +473,48 @@ def test_world_coordinates_use_the_root_and_the_hip_height() -> None:
         assert joint[2] == pytest.approx(root[2] + local[2] * scale, abs=1e-12)
 
 
+def test_world_coordinates_multiply_the_local_coordinates_by_the_scale() -> None:
+    """**AR2 反例**：`scale ≠ 1` 时，世界坐标**必须**逐关节等于 `root + local × scale`。
+
+    ⚠️ 第四十五轮 **AR2（P2）**：这条约束原先**没有任何反例在守** ——
+    现有用例里 `scale` **恒等于 1.0**（`h_t = 1.70` → `scale = 1.0`）→
+    把 `to_world` 里的 `* value` 删掉，**全套单测照样全绿**。
+    → 本条是**唯一**能抓住它的反例（`scale ≠ 1`）。
+    """
+    frame = _frame_with_height(1.53)
+    frames = [frame] * 25
+    scale_result = compute_scale(frames)
+    # `h_t = 1.53` → `scale = 1.7 / 1.53 = 1.1111`（**不是 1.0**）
+    assert scale_result.scale == pytest.approx(1.7 / 1.53, abs=1e-12)
+    assert scale_result.scale != pytest.approx(1.0, abs=1e-6)
+
+    hip = compute_hip_height(frames, scale=scale_result.scale)
+    root = (0.3, 0.0, -0.8)
+    world = to_world(frame, root=root, hip_height=hip.heights[0], scale=scale_result.scale)
+
+    # ① 逐关节 `world == root + local × scale`（19 项）
+    assert len(world) == 19
+    for name, joint in zip(JOINT_NAMES, world, strict=True):
+        local = frame.position_of(name)
+        assert local is not None, name
+        assert joint is not None, name
+        assert joint[0] == pytest.approx(root[0] + local[0] * scale_result.scale, abs=1e-12)
+        assert joint[1] == pytest.approx(hip.heights[0] + local[1] * scale_result.scale, abs=1e-12)
+        assert joint[2] == pytest.approx(root[2] + local[2] * scale_result.scale, abs=1e-12)
+
+    # ② 接地后最低脚 `y == 0`（`hip_height` 与 `local.y` **都**含 `scale`）
+    foot_ys = [world[_world_index(name)][1] for name in FOOT_JOINT_NAMES]
+    assert min(foot_ys) == pytest.approx(0.0, abs=1e-12)
+
+    # ③ 归一化后代表帧的落地身高**精确 = 1.70 m**（方案 §5.5.1 第 4 步写死的不变式）
+    head = frame.position_of("head")
+    assert head is not None
+    local_height = (head[1] + HEAD_TOP_COMPENSATION_M) - min(
+        frame.position_of(name)[1] for name in FOOT_JOINT_NAMES
+    )
+    assert local_height * scale_result.scale == pytest.approx(1.70, abs=1e-9)
+
+
 def test_root_must_be_the_ground_projection() -> None:
     """**root = 髋部在地面上的投影** → `root.y` 必须为 0（否则明确报错）。"""
     frame = _frame_with_height(1.70)
@@ -498,7 +564,7 @@ def test_transform_does_not_implement_stage_rotation() -> None:
     """
     assert_no_identifier_matching(
         SRC_DIR / "transform.py",
-        r"rotation|yaw|heading|azimuth",
+        ROTATION_PATTERN,
         "stage_rotation 属 T17",
     )
     from pipeline import transform
