@@ -10,6 +10,7 @@
  *
  * ⚠️ **判据分型**：本文件是**许可型 / 公式型**断言（不抛错，只比对内容）。
  */
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,12 +56,20 @@ describe('行尾契约（审计 AC6）', () => {
     expect(content.includes('\r\n')).toBe(false);
   });
 
-  it('Python 生成物：**归一化后没有混排行尾**（Windows 上生成器写 CRLF，归一后必须与索引一致）', () => {
+  it('Python 生成物的工作树副本**没有 CRLF**（审计 AD3 · P2：与 `text eol=lf` 的检出态一致）', () => {
     const content = read('services/pipeline/src/pipeline/generated/material_models.py');
-    const normalized = content.replace(/\r\n/g, '\n');
-    // 归一化后**不该再有 CR**（混排行尾 = 内容损坏）。
-    expect(normalized.includes('\r')).toBe(false);
+    // ⚠️ **不再接受 CRLF**：生成器已改为写 LF，属性也要求 LF —— 三处必须一致，
+    //   否则「跑完门禁后 `git status --porcelain` 为空」在**全新检出**上不成立（假 M）。
+    expect(content.includes('\r')).toBe(false);
     expect(content.length).toBeGreaterThan(0);
+  });
+
+  it('两个生成物的工作树副本与**入库 blob 逐字节一致**（生成器产出 = 检出态 = blob）', () => {
+    for (const path of GENERATED) {
+      const blob = execFileSync('git', ['show', `HEAD:${path}`], { cwd: ROOT });
+      const worktree = readFileSync(resolve(ROOT, path));
+      expect(Buffer.compare(worktree, blob)).toBe(0);
+    }
   });
 
   it('fixture 的 JSON 工作树副本也没有 CRLF', () => {

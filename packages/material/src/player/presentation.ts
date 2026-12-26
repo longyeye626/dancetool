@@ -7,6 +7,10 @@
  *
  * ⚠️ **颜色与线宽从这里出去**（`AGENTS.md` §4「不得写死色值 / 线宽」）——
  *   渲染器只**读**本模块的产物；色值本身住在 `core/presentation.ts`（唯一一份）。
+ *
+ * ⚠️ **插值档位不在本模块**（审计 AD6 · P3）：运行期的插值档位由 `Transport` 持有
+ *   （`transport.interpolation`，宿主用 `setInterpolation` 改）→ **单一真相源**。
+ *   本模块**不再**输出 `interpolation` 字段（那是一个恒为 `'none'` 的第二真相源）。
  */
 import {
   STROKE_WIDTHS_PX,
@@ -16,7 +20,6 @@ import {
   type ThemeName,
 } from '@material/material/core/model';
 
-import type { InterpolationMode } from './transport.js';
 import type { BackgroundMode, FigureForm, ViewState } from './view-state.js';
 
 /** 深度线索的一层（`AGENTS.md` §9：**多层**，不是只靠其中一层）。 */
@@ -42,8 +45,9 @@ export interface ResolvedPresentation {
   readonly confidenceThreshold: number;
   /** 是否显示朝向标记。 */
   readonly showFacing: boolean;
-  /** 插值档位的**默认值**（运行期的档位由 `Transport` 持有 → T09 消费）。 */
-  readonly interpolation: InterpolationMode;
+  // ⚠️ **这里没有 `interpolation` 字段**（审计 AD6 · P3）：
+  //   插值档位的**唯一真相源**是 `Transport.interpolation`（宿主用 `setInterpolation` 改）。
+  //   → 本类型**不再**带一个恒为 `'none'` 的同名字段（那会让「读哪一边」变成一道送命题）。
   /** 线宽（**绝对 px**，不是视口比例）。 */
   readonly strokeWidthPx: number;
   /** 颜色（**来自调色板**，渲染器不写死）。 */
@@ -145,7 +149,6 @@ export function resolvePresentation(viewState: ViewState, tier: DeviceTier): Res
     confidenceHighlight: viewState.confidenceHighlight && defaults.confidenceHighlightAllowed,
     confidenceThreshold: viewState.confidenceThreshold,
     showFacing: viewState.showFacing,
-    interpolation: 'none',
     strokeWidthPx: STROKE_WIDTHS_PX[tier],
     colors: THEME_COLORS[theme],
     depthCues: DEPTH_CUES,

@@ -219,7 +219,7 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
      会让 `git status` 报出一串**假 M** → 团队的本能反应是「再生成一次并提交」或「把这一步跳过」
      → **fixture 基线（本项目最贵的东西）的门禁被稀释**；只有状态判据时，换一台机器 /
      换一个 `core.autocrlf` 设置就会**假红**。
-- ⚠️ **状态判据的口径（审计 AC6 · 2026-12-26 写死）**：
+- ⚠️ **状态判据的口径（审计 AC6 · 2026-12-26 写死 · AD3 · 2026-12-26 收紧）**：
   「工作树干净」**不只**指 fixture 路径 —— 门禁的第 1 步会**重新生成**
   `packages/material/src/core/material.types.ts` 与
   `services/pipeline/src/pipeline/generated/material_models.py` → **这两个生成物也在判据范围内**
@@ -227,6 +227,17 @@ normalize(cross(l_shoulder − r_shoulder, up)) == (sin(facing), 0, cos(facing))
   → 修法：仓根 **`.gitattributes`** 把**两个生成物**也钉成 `text eol=lf`
   （+ `git add --renormalize`）→ **检出态 = 生成器产出** → 假 M 消失。
   → 契约由 `packages/material/test/line-endings.test.ts` 守住（删掉那两行 → **当场变红**）。
+- ⚠️ **「状态判据为空」的适用范围（审计 AD3 · 2026-12-26 写死 · 必须知道才能不误判）**：
+  1. **判据的对象 = 整棵工作树**（不是只有 fixture 路径），**且必须在「跑完门禁之后」判** ——
+     门禁的第 1 步会**重新生成**两个生成物 → **跑门禁之前**看 `git status` 没有意义；
+  2. **必须在一个「全新的检出」上成立** —— 旧工作树的 git **stat 缓存**可能「认识」一个行尾不对的文件
+     → 报 clean；**一刷新索引 / 一换机器就现形**（审计 AD3 的实测：全新 clone 跑完门禁 → ` M` 一个假 M）；
+  3. **前提是「生成器产出 = 属性要求 = 检出态」三处一致**：
+     `scripts/generate-types.ts` 与 `scripts/generate-models.py` **都写 LF**（后者在生成后按字节**规范成 LF**），
+     `.gitattributes` 把两个生成物钉成 `text eol=lf` → **三处一致** → 假 M 不可能出现；
+  4. **契约测试**（`packages/material/test/line-endings.test.ts`）：
+     「工作树副本**无 CR**」+「与**入库 blob 逐字节一致**」（`git show HEAD:<path>`）；
+     Python 侧另有 `services/pipeline/tests/test_generated_line_endings.py` 守住**规范化函数本身**。
 - ⚠️ **行尾必须钉死**（审计 AB1）：仓根的 **`.gitattributes`** 把 `packages/material/fixtures/**/*.json`
   钉成 `text eol=lf`、把 `*.bin` 钉成 `binary`（**生成物另见上面 AC6 那一段**）→ **检出态与生成器产出逐字节相同**，
   **Windows 与 Linux 的结论一致**。
@@ -491,7 +502,7 @@ fixture **不落地授权凭证实体**（§2 / `AGENTS.md` §5.4 —— 凭证�
 | 行尾策略 | 仓根 **`.gitattributes`**：`*.bin binary` + `packages/material/fixtures/**/*.json text eol=lf` → **检出态与生成器产出逐字节相同**（Windows / Linux 一致） |
 | 比对口径 | `fixtures.test.ts` 的内容指纹**先归一化行尾**（只对 `.json`；`.bin` 按原始字节）→ **比对与行尾无关** |
 | 反例 | 「比对与行尾无关」用例：把 4 个 fixture 原样复制到临时目录并把 JSON 改成 **CRLF** → 指纹**仍与仓库里的完全一致**（= 行尾无关） |
-| 幂等判据 | **两条**：`git diff --exit-code` 退出码 **0**（内容）**且** `git status --porcelain` **为空**（状态） |
+| 幂等判据 | **两条**：`git diff --exit-code` 退出码 **0**（内容）**且** `git status --porcelain` **为空**（状态）｜⚠️ **状态判据的范围与前提见 §5.4 的「AD3」那一条**（跑完门禁之后 / 全新检出 / 生成器写 LF） |
 
 **E. 确定性原语与髋高（审计 AB2 / AB5 · 2026-12-26 整改）**
 

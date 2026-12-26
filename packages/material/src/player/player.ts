@@ -206,8 +206,6 @@ export function createPlayer(opts: PlayerOptions): Player {
     camera: 'front',
     ...(opts.view ?? {}),
   };
-  let framing: FramingConfig = resolveFraming(view.aspect, tier);
-  let framingMode = resolveFramingMode(view.framing, framing.aspect);
 
   const overlayHost: OverlayHost = createOverlayHost();
   const listeners: Record<keyof PlayerEvents, Array<(e: never) => void>> = {
@@ -219,10 +217,32 @@ export function createPlayer(opts: PlayerOptions): Player {
 
   let renderWidth = 1280;
   let renderHeight = 720;
+  // ⚠️ **视口是否「已知」**（审计 AD5 · P2）：`resolveFraming` 的 `'auto'` 有**两条**解析口径 ——
+  //   「宿主给了视口 → 按视口比例」/「没给视口 → 按档位默认」（`实施方案.md` §4.6）。
+  //   → 只有宿主**明确给了尺寸**（`setRenderSize` / 有容器的构造）才算「视口已知」；
+  //     否则一律走档位默认（`low` → 9:16，`mid` / `high` → 16:9）。
+  let viewportKnown = false;
   let visibleMembers: string[] | 'all' = 'all';
   let canvas: HTMLCanvasElement | undefined;
   let renderer: THREE.WebGLRenderer | undefined;
   let disposed = false;
+
+  /**
+   * **当前构图参数**（**惰性求值** —— 每次调用现算）。
+   *
+   * ⚠️ **为什么惰性而不是「事件重算」**（审计 AD5 · P2）：
+   *   原实现只在 `setView()` 里重算 → 「构图取决于**有没有碰过 setView**」，
+   *   竖屏手机上比例仍是 16:9（人偶被裁、留白反了）**且不报错**。
+   *   → 视口是**纯输入**（`view.aspect` / 档位 / 视口），构图是它的**纯函数** →
+   *     **读的时候现算** → 任何一处改了视口都自动生效，**不可能漏算**。
+   *
+   * @returns 构图参数与构图模式
+   */
+  function currentFraming(): { framing: FramingConfig; mode: FramingMode } {
+    const viewport = viewportKnown ? { width: renderWidth, height: renderHeight } : undefined;
+    const framing = resolveFraming(view.aspect, tier, viewport);
+    return { framing, mode: resolveFramingMode(view.framing, framing.aspect) };
+  }
 
   /** 广播事件。 */
   function emit<K extends keyof PlayerEvents>(event: K, payload: PlayerEvents[K]): void {
@@ -256,6 +276,14 @@ export function createPlayer(opts: PlayerOptions): Player {
     }
   }
 
+  // 有容器 → **用容器尺寸**作为初始视口（审计 AD5 · P2 的落点 ②）。
+  //   容器尺寸为 0（尚未布局）时**不**当作「视口已知」→ 仍走档位默认分支。
+  if (container !== undefined && container.clientWidth > 0 && container.clientHeight > 0) {
+    renderWidth = container.clientWidth;
+    renderHeight = container.clientHeight;
+    viewportKnown = true;
+  }
+
   // ViewState 变化 → 重新解析呈现参数并应用（**用户设置 > 档位默认**）。
   const unsubscribeViewState = viewState.on(() => {
     presentation = resolvePresentation(viewState, tier);
@@ -285,6 +313,9 @@ export function createPlayer(opts: PlayerOptions): Player {
       }
       renderWidth = width;
       renderHeight = height;
+      // ⚠️ **视口已知** → `'auto'` 的构图按**新视口**重新解析（审计 AD5 · P2）。
+      //   （构图本身是惰性求值的 → 这里只更新输入，不需要就地重算。）
+      viewportKnown = true;
       assembly.setViewport(width, height);
       if (canvas !== undefined) {
         canvas.width = width;
@@ -330,15 +361,16 @@ export function createPlayer(opts: PlayerOptions): Player {
     setView(patch: Partial<ViewConfig>): void {
       assertAlive();
       view = { ...view, ...patch };
-      framing = resolveFraming(view.aspect, tier, { width: renderWidth, height: renderHeight });
-      framingMode = resolveFramingMode(view.framing, framing.aspect);
+      // ⚠️ **不再就地重算构图**（审计 AD5 · P2）：构图是 `(view.aspect, 档位, 视口)` 的纯函数
+      //   → 由 `getFraming()` **惰性求值** → 这里改完视图配置，读的时候自然是新的。
       emit('viewchange', { ...view });
     },
     getView(): ViewConfig {
       return { ...view };
     },
     getFraming(): { framing: FramingConfig; mode: FramingMode } {
-      return { framing: { ...framing }, mode: framingMode };
+      const current = currentFraming();
+      return { framing: { ...current.framing }, mode: current.mode };
     },
     setCamera(mode: ViewConfig['camera']): void {
       assertAlive();

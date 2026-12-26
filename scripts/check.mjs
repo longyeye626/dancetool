@@ -257,10 +257,15 @@ const GATE_REGISTRY = [
   {
     no: '⑬',
     id: 'shared-layer-redlines',
-    title: '共享层红线 grep（fetch / localStorage / Math.random / performance.now / Date.now / 硬编码色值）',
+    title:
+      '共享层红线 grep（fetch / localStorage / Math.random / performance.now / Date.now / 硬编码色值 / 硬编码线宽）',
     state: '常开',
     steps: ['gate-redlines'],
-    note: '必须**先剥注释再匹配**，否则会误报共享层自己的红线注释（审计 J4）—— 复用 stripCommentsAndStrings()。',
+    note:
+      '必须**先剥注释再匹配**，否则会误报共享层自己的红线注释（审计 J4）—— 复用 stripCommentsAndStrings().' +
+      '⚠️ **色值 / 线宽的扫描范围 = 共享层全量**（core + player + tool；审计 AD4 · P2 ——' +
+      '调色板搬进 core 之后，只扫 player 会让红线的**唯一数据源**失去守门）；' +
+      '豁免走**显式登记表**（默认不豁免；豁免范围限定到声明块内，登记在 scripts/check.mjs 的 COLOR_EXEMPTIONS）。',
   },
   {
     no: '⑭',
@@ -456,6 +461,81 @@ const HARDCODED_COLOR_RULES = [
   { re: /\brgba?\s*\(/, label: 'rgb() / rgba()' },
   { re: /\bhsla?\s*\(/, label: 'hsl() / hsla()' },
 ];
+
+/**
+ * **写死的线宽**（`AGENTS.md` §4「不得写死色值 / 线宽」）—— 必须来自 `resolvePresentation`。
+ *
+ * ⚠️ **只认「属性 = 数字」**：`linewidth: 4` / `lineWidth = 3` 这类**写死的 px 值**才违规；
+ *   `linewidth: STROKE_WIDTHS_PX[tier]`（**来自调色板**）**不**违规。
+ */
+const HARDCODED_LINE_WIDTH_RULES = [
+  { re: /\bline_?width\s*[:=]\s*\d+(?:\.\d+)?\b/i, label: '写死的线宽（px）' },
+];
+
+/**
+ * **硬编码色值 / 线宽的扫描范围**（审计 AD4 · P2）。
+ *
+ * ⚠️ **为什么不再只扫 `player/`**：调色板搬进 `core/presentation.ts` 之后，
+ *   共享层里**唯一**存在具体色值的地方（`THEME_COLORS` 的 18 处十六进制色值）
+ *   **落在了扫描范围之外** → 「颜色必须来自 `resolvePresentation`」（R8 / `AGENTS.md` §4）
+ *   这条红线，它的**唯一数据源**不再被任何门禁守着 →
+ *   明天在 core 里加一行 `export const ACCENT = '#ff00ff'` 就能**无声地绕开**红线
+ *   （门禁 ⑬ 绿、门禁 ⑭ 绿 —— 从 core/model 导出常量完全合规）。
+ * → 扫描范围改为**共享层全量**（core + player + **tool**）；
+ *   唯一允许含色值的地方是**登记在案**的调色板文件（见 `COLOR_EXEMPTIONS`）。
+ *
+ * ⚠️ **与 API 禁止项的扫描范围不同**：`fetch` / `localStorage` 那组只扫 core + player ——
+ *   `@material/tool` 是**工具端编辑器**（它本来就要跟本地 API 说话），
+ *   而 `AGENTS.md` §4 的标题也只写了 `@material/core` / `@material/player`。
+ */
+const COLOR_SCAN_DIRS = [...SHARED_LAYER_DIRS, 'packages/material/src/tool'];
+
+/**
+ * **硬编码色值 / 线宽的显式豁免登记表**（审计 AD4 · P2 · 落点方案 1「共享层全量 + 登记制豁免」）。
+ *
+ * ⚠️ **默认不豁免**：没有登记在这个表里的文件，**一律**按红线判红。
+ *   每条豁免必须写清三件事：
+ *   · `file` —— **哪个文件**；
+ *   · `reason` —— **为什么**（登记在案，可被审计复验）；
+ *   · `scopeMarker` —— **豁免的范围**（限定到某个声明块内）→
+ *     文件里**别处**出现色值**仍然变红**（这正是审计 AD4 举的那个反例）。
+ */
+const COLOR_EXEMPTIONS = [
+  {
+    file: 'packages/material/src/core/presentation.ts',
+    reason:
+      '**主题调色板的定义处** —— R8 禁的是「把渲染参数写进素材包」，不是「主题没有具体颜色」；' +
+      '颜色只此一份（渲染器与导出流程共用同一份），豁免范围限定在 THEME_COLORS 声明块内。',
+    scopeMarker: 'export const THEME_COLORS',
+  },
+];
+
+/**
+ * 判断某一行是否落在**豁免范围**内。
+ *
+ * ⚠️ **范围由声明块界定**（不是「整个文件」）—— 审计 AD4 的反例正是
+ *   「在 core 的调色板文件里、但**不在**调色板声明块内加一个色值」→
+ *   那种写法**必须**变红（否则豁免就成了一整条后门）。
+ *
+ * @param {string[]} lines 源码行（行结构与原文一致）
+ * @param {{ scopeMarker?: string }} exemption 豁免条目
+ * @param {number} lineNumber 行号（1 起）
+ * @returns {boolean} 是否豁免
+ */
+function isExemptLine(lines, exemption, lineNumber) {
+  if (exemption.scopeMarker === undefined) return true;
+  const start = lines.findIndex((line) => line.includes(exemption.scopeMarker));
+  if (start < 0) return false;
+  let end = lines.length - 1;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (lines[i].trim().startsWith('};')) {
+      end = i;
+      break;
+    }
+  }
+  const index = lineNumber - 1;
+  return index >= start && index <= end;
+}
 
 const GENERATE_TYPES = join(ROOT, 'scripts', 'generate-types.ts');
 const GENERATE_MODELS = join(ROOT, 'scripts', 'generate-models.py');
@@ -1567,6 +1647,10 @@ function extractDocPackageExample() {
  */
 function stepSharedLayerRedLines() {
   const files = SHARED_LAYER_DIRS.flatMap((dir) => collectTsFiles(dir));
+  // ⚠️ **色值 / 线宽的扫描范围是共享层全量**（审计 AD4 · P2）—— 含 `@material/tool`。
+  const colorFiles = COLOR_SCAN_DIRS.filter((dir) => existsSync(join(ROOT, dir))).flatMap((dir) =>
+    collectTsFiles(dir),
+  );
   if (files.length === 0) {
     return {
       status: 'skip',
@@ -1596,16 +1680,27 @@ function stepSharedLayerRedLines() {
     const code = stripCommentsAndStrings(raw, { collectTemplates: templates });
     // 硬编码色值：色值**就写在字符串里**（`'#ff0000'`）→ 只能剥注释、必须保留字符串。
     const codeWithStrings = stripCommentsAndStrings(raw, { keepStrings: true });
-    const isPlayer = file.includes('/player/');
+    const rawLines = raw.split(/\r?\n/);
+    // ⚠️ **色值 / 线宽的豁免**（审计 AD4 · P2）：**默认不豁免**，只认登记表里的条目。
+    const exemption = COLOR_EXEMPTIONS.find((item) => item.file === file);
     code.split(/\r?\n/).forEach((line, index) => {
       for (const rule of SHARED_LAYER_FORBIDDEN) {
         if (rule.re.test(line)) addHit(file, index + 1, rule, rule.rule);
       }
     });
-    if (isPlayer) {
+    if (colorFiles.includes(file)) {
       codeWithStrings.split(/\r?\n/).forEach((line, index) => {
-        for (const rule of HARDCODED_COLOR_RULES) {
-          if (rule.re.test(line)) addHit(file, index + 1, rule, '颜色必须来自 resolvePresentation，R8');
+        const lineNumber = index + 1;
+        const exempt = exemption !== undefined && isExemptLine(rawLines, exemption, lineNumber);
+        if (!exempt) {
+          for (const rule of HARDCODED_COLOR_RULES) {
+            if (rule.re.test(line)) addHit(file, lineNumber, rule, '颜色必须来自 resolvePresentation，R8');
+          }
+          for (const rule of HARDCODED_LINE_WIDTH_RULES) {
+            if (rule.re.test(line)) {
+              addHit(file, lineNumber, rule, '线宽必须来自 resolvePresentation，AGENTS.md §4');
+            }
+          }
         }
       });
     }
@@ -1621,11 +1716,17 @@ function stepSharedLayerRedLines() {
         for (const rule of SHARED_LAYER_FORBIDDEN) {
           if (rule.re.test(exprCode)) addHit(file, line, rule, `模板插值：${rule.rule}`);
         }
-        if (isPlayer) {
+        if (colorFiles.includes(file)) {
           const exprWithStrings = stripCommentsAndStrings(expr.text, { keepStrings: true });
+          // ⚠️ 模板插值里的色值**一律不豁免**（审计 AD4 · P2）：豁免只覆盖调色板声明块内的字面量。
           for (const rule of HARDCODED_COLOR_RULES) {
             if (rule.re.test(exprWithStrings)) {
               addHit(file, line, rule, '模板插值：颜色必须来自 resolvePresentation，R8');
+            }
+          }
+          for (const rule of HARDCODED_LINE_WIDTH_RULES) {
+            if (rule.re.test(exprWithStrings)) {
+              addHit(file, line, rule, '模板插值：线宽必须来自 resolvePresentation，AGENTS.md §4');
             }
           }
         }
@@ -1644,7 +1745,10 @@ function stepSharedLayerRedLines() {
   }
   return {
     status: 'pass',
-    detail: `共享层未出现红线禁止项（扫描 ${files.length} 个文件：${SHARED_LAYER_DIRS.join('、')}）。`,
+    detail:
+      `共享层未出现红线禁止项（API 禁止项扫描 ${files.length} 个文件：${SHARED_LAYER_DIRS.join('、')}；` +
+      `色值 / 线宽扫描 ${colorFiles.length} 个文件：${COLOR_SCAN_DIRS.join('、')}；` +
+      `显式豁免 ${COLOR_EXEMPTIONS.length} 条：${COLOR_EXEMPTIONS.map((item) => item.file).join('、') || '（无）'}）。`,
   };
 }
 

@@ -126,3 +126,27 @@ export function makePlayerMaterial(mutate?: (pkg: Record<string, unknown>) => vo
   if (mutate !== undefined) mutate(pkg);
   return readMaterial(pkg, makePlayerMotion());
 }
+
+/**
+ * 造一份**「后入场」**的运行时素材包（full 轨的 `start_index > 0`）。
+ *
+ * ⚠️ **为什么要专门造一份**（审计 AD2 · P2）：`start_index > 0` 的成员在 `[0, start_index)`
+ *   这些帧上**还没入场** → 渲染器**不许**画它（本体与地面投影都不许）。
+ *   而基包的 `start_index = 0` → 测不出这条。
+ *
+ * ⚠️ **轨长必须同步**（`AGENTS.md` §3.3）：轨长 = `frame_count − start_index`，
+ *   且**必须等于** `.bin` 的实际帧数 → 不一致 = 数据损坏 → **读包路径直接抛错**。
+ *   → 这里把 center 轨的二进制**裁短**到 `FRAMES − startIndex` 帧（root 轨不动）。
+ *
+ * @param startIndex 起始帧（缺省 5）
+ * @returns 运行时素材包
+ */
+export function makeLateEntryMaterial(startIndex: number = 5): MaterialPackage {
+  const pkg = makeBasePackage() as unknown as Record<string, unknown>;
+  const tracks = (pkg['choreo'] as { tracks: Record<string, unknown>[] }).tracks;
+  const center = tracks[0];
+  if (center !== undefined) center['start_index'] = startIndex;
+  const motion = makePlayerMotion();
+  motion['motion/center.bin'] = makeRotatingFullTrack(FRAMES - startIndex);
+  return readMaterial(pkg, motion);
+}

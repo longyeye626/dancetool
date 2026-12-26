@@ -126,6 +126,30 @@ describe('Player · 视图与成员', () => {
     expect(() => player.setRenderSize(0, 600)).toThrow(PlayerError);
     player.dispose();
   });
+
+  it('**视口变了 → 构图跟着变**（审计 AD5 · P2：竖屏手机的比例不能还是 16:9）', () => {
+    const player = createPlayer({ material: makePlayerMaterial() });
+    // 宿主**没给过视口** → 'auto' 走**档位默认**（mid → 16:9）。
+    expect(player.getFraming().framing.aspect).toBe('16:9');
+    // 给了竖屏视口 → 比例必须**跟着视口**变（否则人偶被裁、留白反了）。
+    player.setRenderSize(390, 844);
+    const portrait = player.getFraming();
+    expect(portrait.framing.aspect).toBe('9:16');
+    expect(portrait.framing.figureHeightRatio).toBe(0.52);
+    expect(portrait.framing.portraitPad).toBe(true);
+    expect(portrait.mode).toBe('portrait_pad');
+    // 换回横屏 → 比例跟着回（构图是视口的**纯函数**）。
+    player.setRenderSize(1280, 720);
+    expect(player.getFraming().framing.aspect).toBe('16:9');
+    player.dispose();
+  });
+
+  it('**显式的比例不被视口改写**（只有 \'auto\' 才跟视口走）', () => {
+    const player = createPlayer({ material: makePlayerMaterial(), view: { aspect: '1:1' } });
+    player.setRenderSize(390, 844);
+    expect(player.getFraming().framing.aspect).toBe('1:1');
+    player.dispose();
+  });
 });
 
 describe('Player · Overlay 挂载机制', () => {

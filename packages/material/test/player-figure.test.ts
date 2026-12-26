@@ -15,7 +15,7 @@ import type { Material as MaterialPackage } from '@material/material/core/model'
 import { resolvePresentation } from '../src/player/presentation';
 import { createSceneAssembly, type SceneAssembly } from '../src/player/scene';
 import { createViewState, type ViewState } from '../src/player/view-state';
-import { POSE, makePlayerMaterial } from './helpers/player-package';
+import { POSE, makeLateEntryMaterial, makePlayerMaterial } from './helpers/player-package';
 
 /**
  * 取一个关节节点的**世界坐标**（沿父链累加）。
@@ -147,6 +147,125 @@ describe('场景装配 · 头（椭圆 + 随头旋转）', () => {
     assembly.update(12, presentation);
     const quaternionAt12 = (assembly.figures[0]?.head as THREE.Object3D).quaternion.clone();
     expect(quaternionAt12.angleTo(quaternionAt0)).toBeGreaterThan(0.1);
+  });
+});
+
+/**
+ * **人偶形态的可见性集合**（用来逐项断言「形态切换真的换几何」）。
+ *
+ * ⚠️ **undefined（根关节没有骨 / 非手脚没有小圆头）不算命中** —— 只看**存在**的那些。
+ *
+ * @param assembly 场景装配
+ * @returns 可见性集合
+ */
+function formVisibility(assembly: SceneAssembly): {
+  readonly silhouetteBones: boolean[];
+  readonly skeletonBones: boolean[];
+  readonly jointBalls: boolean[];
+  readonly endCaps: boolean[];
+  readonly head: boolean;
+} {
+  const figure = assembly.figures[0];
+  const pick = (items: readonly (THREE.Mesh | undefined)[]): boolean[] =>
+    items.filter((item): item is THREE.Mesh => item !== undefined).map((item) => item.visible);
+  return {
+    silhouetteBones: pick(figure?.silhouetteBones ?? []),
+    skeletonBones: pick(figure?.skeletonBones ?? []),
+    jointBalls: pick(figure?.jointBalls ?? []),
+    endCaps: pick(figure?.endCaps ?? []),
+    head: figure?.head?.visible ?? false,
+  };
+}
+
+describe('场景装配 · 人偶形态切换（审计 AD1 · P2）', () => {
+  it('**`skeleton`：关节球 / 小圆头 / 头一个都不画**（形态切换只生效一半的反例）', () => {
+    const material = makePlayerMaterial();
+    const view = createViewState({ figure: 'skeleton' });
+    const assembly = assemble(material, view, 'high');
+    assembly.update(0, resolvePresentation(view, 'high'));
+    const visible = formVisibility(assembly);
+    // 细骨架**画**（这是 `skeleton` 形态的全部内容）。
+    expect(visible.skeletonBones.length).toBeGreaterThan(0);
+    expect(visible.skeletonBones.every((on) => on)).toBe(true);
+    // ⚠️ **非空断言**（避免「空数组的 every 恒真」这种假绿）。
+    expect(visible.jointBalls.length).toBeGreaterThan(0);
+    expect(visible.endCaps.length).toBeGreaterThan(0);
+    expect(visible.silhouetteBones.length).toBeGreaterThan(0);
+    // 剪影几何**一个都不画**。
+    expect(visible.silhouetteBones.every((on) => !on)).toBe(true);
+    expect(visible.jointBalls.every((on) => !on)).toBe(true);
+    expect(visible.endCaps.every((on) => !on)).toBe(true);
+    expect(visible.head).toBe(false);
+  });
+
+  it('**`silhouette`：剪影几何全画、细骨不画**', () => {
+    const material = makePlayerMaterial();
+    const view = createViewState({ figure: 'silhouette' });
+    const assembly = assemble(material, view, 'high');
+    assembly.update(0, resolvePresentation(view, 'high'));
+    const visible = formVisibility(assembly);
+    expect(visible.jointBalls.length).toBeGreaterThan(0);
+    expect(visible.endCaps.length).toBeGreaterThan(0);
+    expect(visible.silhouetteBones.every((on) => on)).toBe(true);
+    expect(visible.skeletonBones.every((on) => !on)).toBe(true);
+    expect(visible.jointBalls.every((on) => on)).toBe(true);
+    expect(visible.endCaps.every((on) => on)).toBe(true);
+    expect(visible.head).toBe(true);
+  });
+
+  it('**`both`：两套几何都画**', () => {
+    const material = makePlayerMaterial();
+    const view = createViewState({ figure: 'both' });
+    const assembly = assemble(material, view, 'high');
+    assembly.update(0, resolvePresentation(view, 'high'));
+    const visible = formVisibility(assembly);
+    expect(visible.silhouetteBones.every((on) => on)).toBe(true);
+    expect(visible.skeletonBones.every((on) => on)).toBe(true);
+    expect(visible.jointBalls.every((on) => on)).toBe(true);
+    expect(visible.endCaps.every((on) => on)).toBe(true);
+    expect(visible.head).toBe(true);
+  });
+
+  it('**形态切换在每一帧都成立**（不是只在装配时成立一次）', () => {
+    const material = makePlayerMaterial();
+    const view = createViewState({ figure: 'skeleton' });
+    const assembly = assemble(material, view, 'high');
+    const presentation = resolvePresentation(view, 'high');
+    // 先在 `silhouette` 下跑一帧（把关节球 / 头**拉起来**），再切到 `skeleton`。
+    const silhouetteView = createViewState({ figure: 'silhouette' });
+    assembly.applyPresentation(resolvePresentation(silhouetteView, 'high'));
+    assembly.update(0, resolvePresentation(silhouetteView, 'high'));
+    expect(formVisibility(assembly).jointBalls.every((on) => on)).toBe(true);
+    // 切形态 → 再跑一帧 → 关节球 / 小圆头 / 头**必须**被收回去。
+    assembly.applyPresentation(presentation);
+    assembly.update(1, presentation);
+    const visible = formVisibility(assembly);
+    expect(visible.jointBalls.every((on) => !on)).toBe(true);
+    expect(visible.endCaps.every((on) => !on)).toBe(true);
+    expect(visible.head).toBe(false);
+  });
+});
+
+describe('场景装配 · 成员入场可见性（审计 AD2 · P2）', () => {
+  it('**未入场的成员不画任何东西**（本体与地面投影都不可见）', () => {
+    const material = makeLateEntryMaterial(5);
+    const view = createViewState();
+    const presentation = resolvePresentation(view, 'mid'); // mid 档：地面投影**开**
+    const assembly = assemble(material, view, 'mid');
+    const disc = assembly.scene.getObjectByName('ground-shadow:center');
+    expect(disc).toBeDefined();
+    // 第 0 ~ 4 帧：成员**还没出场** → 本体与投影**都不可见**。
+    for (const frame of [0, 1, 4]) {
+      assembly.update(frame, presentation);
+      expect(assembly.figures[0]?.present).toBe(false);
+      expect(assembly.figures[0]?.group.visible).toBe(false);
+      expect(disc?.visible).toBe(false);
+    }
+    // 第 5 帧起：出场 → 本体与投影**都可见**。
+    assembly.update(5, presentation);
+    expect(assembly.figures[0]?.present).toBe(true);
+    expect(assembly.figures[0]?.group.visible).toBe(true);
+    expect(disc?.visible).toBe(true);
   });
 });
 

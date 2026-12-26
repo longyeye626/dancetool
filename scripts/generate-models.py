@@ -7,6 +7,14 @@
 ⚠️ **产物里必须带 schema 的约束**（否则「生成物与 schema 不一致」这件事没人能看出来）：
   `--field-constraints` 让 `minItems` / `pattern` / `enum` 落成 `Field(...)` ——
   例如 S4 给 `beats.beats[]` 收的 `minItems: 1` 会变成 `min_length=1` ✓。
+
+⚠️ **产物必须写 LF 行尾**（审计 AD3 · P2）：
+  `datamodel-codegen` 走 Python 的**文本模式**写文件 → Windows 上默认换行翻译 → **CRLF**；
+  而 `.gitattributes` 把本产物钉成 `text eol=lf` → **检出态 = LF** →
+  两者一撞，git 判定「工作树文件不是它要求的形态」→ 报**假 M**（内容逐字节一致，只是行尾不同）
+  → 「跑完门禁后 `git status --porcelain` 为空」这条判据**在全新检出上不成立**。
+  → 本脚本在生成后**统一规范成 LF**（与 `scripts/generate-types.ts` 同口径）→
+    生成物产出、属性要求、检出态**三处一致** → 假 M 消失。
 """
 
 from __future__ import annotations
@@ -49,6 +57,28 @@ ARGS = [
 ]
 
 
+def normalize_to_lf(path: Path) -> bool:
+    """把文本文件规范成 **LF** 行尾（审计 AD3 · P2）。
+
+    ⚠️ **为什么必须做**：`datamodel-codegen` 用 Python 的文本模式写文件 →
+      Windows 上默认把 `\n` 翻译成 `\r\n` → 产物是 CRLF；
+      而 `.gitattributes` 的 `text eol=lf` 要求检出态是 LF →
+      两者冲突 → git 报**假 M**（内容一致、行尾不同）→
+      「跑完门禁后工作树干净」这条判据**在全新 clone 上不成立**。
+
+    ⚠️ **按字节处理**（不是文本模式）：文本模式的换行翻译正是要避开的那个行为。
+
+    :param path: 要规范的文件
+    :returns: 文件是否被改写过（`False` = 本来就是 LF）
+    """
+    data = path.read_bytes()
+    normalized = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if normalized == data:
+        return False
+    path.write_bytes(normalized)
+    return True
+
+
 def main() -> int:
     """跑 datamodel-codegen 并确认产物已落盘。
 
@@ -67,7 +97,11 @@ def main() -> int:
     if not OUT_PATH.exists():
         print(f"datamodel-codegen produced no output: {OUT_PATH}", file=sys.stderr)
         return 1
-    print(f"generated: {OUT_PATH}")
+    # ⚠️ **规范成 LF**（审计 AD3 · P2）：与 `scripts/generate-types.ts` 同口径，
+    #   也与 `.gitattributes` 的 `text eol=lf` 一致 → 跑完门禁后工作树仍然干净。
+    rewritten = normalize_to_lf(OUT_PATH)
+    ending_note = "normalized to LF" if rewritten else "already LF"
+    print(f"generated: {OUT_PATH} (line endings: {ending_note})")
     return 0
 
 

@@ -38,6 +38,14 @@ function explicitView(): ViewState {
   });
 }
 
+describe('呈现参数 · 单一真相源（审计 AD6 · P3）', () => {
+  it('**`resolvePresentation` 不再输出 `interpolation`**（运行期的档位只认 transport）', () => {
+    const presentation = resolvePresentation(createViewState(), 'mid');
+    // ⚠️ 以前这里有一个**恒为 'none'** 的同名字段 → 两处真相源 → T09 会读错一边。
+    expect('interpolation' in presentation).toBe(false);
+  });
+});
+
 describe('ViewState · 「未设置」= undefined（交给 deviceTier 默认）', () => {
   it('新建时四个可选项都是 **undefined**（不是 false、不是某个值）', () => {
     const view = createViewState();

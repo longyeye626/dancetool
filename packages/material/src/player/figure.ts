@@ -17,6 +17,42 @@ import * as THREE from 'three';
 import type { FullTrackView, Vec3 } from '@material/material/core/model';
 
 import type { ResolvedPresentation } from './presentation.js';
+import type { FigureForm } from './view-state.js';
+
+/**
+ * **人偶形态的几何可见性**（`silhouette` / `skeleton` / `both` → 画哪些几何）。
+ *
+ * ⚠️ **单一真相源**（审计 AD1 · P2）：`figure.ts` 的每帧更新与 `scene.ts` 的形态切换
+ *   **必须用同一份口径** —— 否则「形态切换只生效一半」（关节球 / 小圆头 / 头每帧被覆写回来）。
+ *
+ * | 形态 | 剪影几何（粗骨 + 关节球 + 小圆头 + 头） | 骨架几何（细骨） |
+ * |---|---|---|
+ * | `silhouette` | 画 | 不画 |
+ * | `skeleton` | **不画** | 画 |
+ * | `both` | 画 | 画 |
+ *
+ * ⚠️ **`skeleton` 形态不画头**（审计 AD1 的验收判据）：`skeleton` 是**省绘制**的降级形态
+ *   （低端机）→ 头部的椭圆体、关节球、手脚小圆头**全部不画**，只留细骨架。
+ */
+export interface FigureFormVisibility {
+  /** 剪影几何（粗骨 / 关节球 / 小圆头 / 头）是否画。 */
+  readonly silhouette: boolean;
+  /** 骨架几何（细骨）是否画。 */
+  readonly skeleton: boolean;
+}
+
+/**
+ * 解析人偶形态的可见性（**唯一实现** —— `figure.ts` 与 `scene.ts` 共用）。
+ *
+ * @param form 人偶形态
+ * @returns 各套几何是否可见
+ */
+export function resolveFigureForm(form: FigureForm): FigureFormVisibility {
+  return {
+    silhouette: form === 'silhouette' || form === 'both',
+    skeleton: form === 'skeleton' || form === 'both',
+  };
+}
 
 /** 人偶用的材质（**由场景创建并共享**；颜色来自 `resolvePresentation`）。 */
 export interface FigureMaterials {
@@ -189,7 +225,9 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
     (name) => roles[name] === 'arm' && name.startsWith('r_'),
   );
 
-  let present = true;
+  // ⚠️ **入场状态的初值**（审计 AD2 · P2）：`start_index > 0` 的成员在第 0 帧**还没入场**
+  //   → 初值不能是 `true`（否则第一次 `update()` 之前，舞台原点上就有一个幽灵成员）。
+  let present = track.startIndex === 0 && track.frameCount > 0;
   let visible = true;
 
   // 根关节（`joint_parents` 为 null 的那个）—— 走位的锚点。
@@ -202,6 +240,9 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
     for (let i = 0; i < names.length; i += 1) result.push(track.getPosition(frame, i));
     return result;
   }
+
+  // 未入场 → 整个组先藏起来（与 `present` 的初值一致）。
+  group.visible = present;
 
   const figure: FigureAssembly = {
     memberId: track.memberId,
@@ -224,6 +265,8 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
       group.visible = inTrack && visible;
       if (!inTrack) return;
 
+      // ⚠️ **形态可见性的单一真相源**（审计 AD1 · P2）。
+      const form = resolveFigureForm(presentation.figure);
       const radius = presentation.figureRadiusM;
       const world = worldPositions(frame);
       const direction = new THREE.Vector3();
@@ -266,7 +309,9 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         const ball = jointBalls[i];
         if (ball !== undefined) {
           ball.scale.setScalar(radius * JOINT_BALL_SCALE);
-          ball.visible = !omitted;
+          // ⚠️ **与形态合取**（审计 AD1 · P2）：`skeleton` 形态**不画关节球**
+          //   （原实现无条件写回 `!omitted` → 每帧把关节球拉回来 → 形态切换只生效一半）。
+          ball.visible = form.silhouette && !omitted;
           ball.material =
             presentation.confidenceHighlight && low
               ? materials.highlight
@@ -275,7 +320,8 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         const cap = endCaps[i];
         if (cap !== undefined) {
           cap.scale.setScalar(radius * END_CAP_SCALE);
-          cap.visible = !presentation.simplifiedFigure && !omitted;
+          // ⚠️ **与形态合取**（审计 AD1 · P2）：小圆头属于剪影几何。
+          cap.visible = form.silhouette && !presentation.simplifiedFigure && !omitted;
         }
       }
 
@@ -309,7 +355,9 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         head.quaternion.setFromRotationMatrix(basis);
         head.scale.set(HEAD_RADIUS.x, HEAD_RADIUS.y, HEAD_RADIUS.z);
         const headConfidence = track.getConfidence(frame, headIndex);
+        // ⚠️ **与形态合取**（审计 AD1 · P2）：头（椭圆）属于剪影几何；`skeleton` 形态**不画头**。
         head.visible =
+          form.silhouette &&
           !(presentation.omitLowConfidenceJoints && headConfidence < presentation.confidenceThreshold);
       }
     },

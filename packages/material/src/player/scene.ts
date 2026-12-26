@@ -15,7 +15,12 @@ import * as THREE from 'three';
 
 import type { Material as MaterialPackage } from '@material/material/core/model';
 
-import { createFigure, type FigureAssembly, type FigureMaterials } from './figure.js';
+import {
+  createFigure,
+  resolveFigureForm,
+  type FigureAssembly,
+  type FigureMaterials,
+} from './figure.js';
 import type { ResolvedPresentation } from './presentation.js';
 
 /**
@@ -139,15 +144,23 @@ export function createSceneAssembly(
    * 按呈现参数切换可见性（人偶形态 / 地面投影）。
    */
   function applyForm(next: ResolvedPresentation): void {
-    const showSilhouette = next.figure === 'silhouette' || next.figure === 'both';
-    const showSkeleton = next.figure === 'skeleton' || next.figure === 'both';
+    // ⚠️ **形态可见性走唯一实现**（审计 AD1 · P2）：`figure.ts` 的每帧更新用同一份口径
+    //   → 不会出现「形态切换只生效一半」（关节球 / 小圆头 / 头每帧被覆写回来）。
+    const form = resolveFigureForm(next.figure);
     for (const figure of figures) {
-      for (const bone of figure.silhouetteBones) if (bone !== undefined) bone.visible = showSilhouette;
-      for (const bone of figure.skeletonBones) if (bone !== undefined) bone.visible = showSkeleton;
-      for (const ball of figure.jointBalls) if (ball !== undefined) ball.visible = showSilhouette;
-      if (figure.head !== undefined) figure.head.visible = showSilhouette || showSkeleton;
+      for (const bone of figure.silhouetteBones) if (bone !== undefined) bone.visible = form.silhouette;
+      for (const bone of figure.skeletonBones) if (bone !== undefined) bone.visible = form.skeleton;
+      for (const ball of figure.jointBalls) if (ball !== undefined) ball.visible = form.silhouette;
+      for (const cap of figure.endCaps) if (cap !== undefined) cap.visible = form.silhouette;
+      // ⚠️ 头属于**剪影**几何 → `skeleton` 形态**不画头**（审计 AD1 的验收判据）。
+      if (figure.head !== undefined) figure.head.visible = form.silhouette;
     }
-    for (const disc of shadows) disc.visible = next.groundShadow;
+    for (const [index, disc] of shadows.entries()) {
+      const figure = figures[index];
+      // ⚠️ **与「成员是否入场」合取**（审计 AD2 · P2）：未入场的成员**不画任何东西**
+      //   （含地面投影）—— 否则舞台原点上会出现一个「幽灵成员」。
+      disc.visible = next.groundShadow && figure !== undefined && figure.present;
+    }
   }
 
   applyForm(presentation);
@@ -159,11 +172,16 @@ export function createSceneAssembly(
     figures,
     materials,
     update(frame: number, next: ResolvedPresentation): void {
+      // 先推进人偶（`figure.update()` 会更新 `figure.present`）→ 再据此决定投影的可见性。
       for (const figure of figures) figure.update(frame, next);
       // 地面投影跟随成员的走位（水平投影 = 髋部的 x / z）。
       for (const [index, figure] of figures.entries()) {
         const disc = shadows[index];
         if (disc === undefined) continue;
+        // ⚠️ **未入场 → 投影也不可见**（审计 AD2 · P2）：`start_index > 0` 的成员在出场前
+        //   **不能**在舞台原点留下一个淡圆盘（出场后再「跳」到脚下 = 凭空多出一个人）。
+        disc.visible = next.groundShadow && figure.present;
+        if (!figure.present) continue;
         const node = figure.rootNode;
         if (node === undefined) continue;
         disc.position.x = node.position.x;

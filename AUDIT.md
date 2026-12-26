@@ -3847,3 +3847,38 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 > · 探针与临时改动**全部还原**（`git status --porcelain` **空**、`git diff --exit-code` **0**）；自己的 clone 与临时脚本**已删除**（或在 `workspace/` 内，已 gitignore）。
 
 
+
+## 附录 F.1：实施方执行记录（第三十一轮整改批次 · 2026-12-26）
+
+> ⚠️ **本节只登记「实施方做了什么」** —— **AD1 ~ AD8 的闭环判定归审计方**。
+> 第三十一轮的**原文**（§2F / §4.0F / §5F / §6F / §7H / 附录 F）**一字未改**；
+> §4.0F 落点台账的**状态列也未由实施方改动**（那是审计方的动作）。
+> → **复审入口**：`后台工具实施计划.md` 头部的「✅ 第三十一轮整改记录」（落点 / 实测 / 复核 / 未做项）。
+
+**执行结果一览**
+
+| 编号 | 实施方落点 | 可证伪实测（破坏 → 变红 → 复原 → 绿） |
+|---|---|---|
+| **AD1** | `player/figure.ts`（新增 `resolveFigureForm()`；`update()` 三处 `visible` 与形态合取）+ `player/scene.ts`（`applyForm()` 用同一份口径；**头属剪影几何**） | 去掉形态合取 → `player-figure.test.ts` **2 红** → 复原 **18 绿** |
+| **AD2** | `player/scene.ts`（`disc.visible = groundShadow && figure.present`）+ `player/figure.ts`（`present` 初值 = `start_index === 0`） | 去掉 `&& figure.present` → **1 红** → 复原 **18 绿** |
+| **AD3** | `scripts/generate-models.py`（新增 `normalize_to_lf()`，按字节规范成 LF）+ `test/line-endings.test.ts`（无 CR + 与入库 blob 逐字节一致）+ `services/pipeline/tests/test_generated_line_endings.py`（规范化函数本身）+ `fixtures/README.md` §5.4（状态判据的适用范围） | 撤回规范化 → 产物 **492 处 CRLF** + `git status` 报**假 M**（`git diff --exit-code` 仍 = 0）→ 行尾契约 **2 红** → 复原 **CRLF 0 / status 空 / 6 绿** |
+| **AD4** | `scripts/check.mjs`（⑬ 的**色值 / 线宽扫描范围 → 共享层全量**（core + player + tool）+ **显式豁免登记表**（默认不豁免、范围限定到声明块内）+ 新增「写死线宽」规则）+ `实施方案.md` §4.2 / §4.5.1（**作废**那句把「稀释」写成「理由」的措辞） | `core/model.ts` 塞一个色值 + `core/presentation.ts` 在**调色板声明块之外**塞一个 → 门禁 ⑬ **红**（点名两处文件与行号）→ 复原 **绿** |
+| **AD5** | `player/player.ts`（`getFraming()` 改为**惰性求值**；`setRenderSize()` 标记「视口已知」；构造时**有容器则用容器尺寸**；显式比例不受视口影响） | `setRenderSize()` 不标记视口 → `player-player.test.ts` **1 红** → 复原 **15 绿** |
+| **AD6** | `player/presentation.ts`（**删掉** `ResolvedPresentation.interpolation` → 单一真相源 = `Transport.interpolation`）+ `实施方案.md` §4.5.1 / §4.7 | 单测断言 `'interpolation' in presentation === false` → 重新加回去即红 |
+| **AD7** | `test/player-transport.test.ts`（「幂等」改成**事件序列**断言）+ `test/player-figure.test.ts`（**入场可见性**反例：本体 + 地面投影） | 删掉 `pause()` 的幂等守卫 → 事件序列断言**变红**（旧用例只验末态 → 删了守卫仍全绿） |
+| **AD8** | `packages/material/package.json`（`@types/three` **对齐** `^0.187.0`）+ `pnpm-lock.yaml` + `test/dependency-versions.test.ts`（读**装在磁盘上的**两个版本号 → 断言相等） | 把 devDep 改回 `^0.188.0` → 版本一致性断言**变红** |
+
+**整改批次的自测结果**
+
+    门禁 19 步 = 16 通过 / 3 跳过 / 0 失败（跳过：① 视觉回归 / ② parity / ③ 线上渲染器校验 —— 各自原因已打印）
+    TS 单测：@material/material 14 文件 / 266 用例 + tool-web 1 文件 / 7 用例（基线同批更新：13 → 14 文件、254 → 266 用例）
+    Python 单测：pytest -q → 4 例（新增 3 例）
+    **全新 clone（CRLF 检出态）**：跑完 19 步后 `git status --porcelain` **为空**（AD3 的核心判据）
+
+**数据契约**：**零变化** —— `schema/material.schema.json` 未动、生成物未手改、`schema_version` 仍为 **1**；
+**运行期依赖集合不变**（`{ajv, ajv-formats, three}`；只把 **devDependency** `@types/three` **对齐**到运行期版本 —— 是**对齐**，不是新增依赖）。
+
+⚠️ **实施方发现但未改（范围外，登记给下一棒）**：`packages/material/test/helpers/player-package.ts` 的 `JOINTS`
+顺序与基包的**规范 19 名顺序**在第 12 ~ 18 位**不一致** → 那几帧的二进制关节数据与 `joint_names` **错位**；
+不影响本批断言（新增用例只涉**可见性 / 入场 / 构图**，不用那几位的几何），但 **T09 出画前应当更正**。
+

@@ -125,6 +125,22 @@ describe('Transport · 状态与推导', () => {
     expect(transport.playing).toBe(false);
   });
 
+  it('**play / pause 是幂等的**（连按两次只广播**一次**事件 —— 审计 AD7）', () => {
+    const transport = createTransport(material);
+    const events: string[] = [];
+    transport.on('play', () => events.push('play'));
+    transport.on('pause', () => events.push('pause'));
+    transport.play();
+    transport.play();
+    transport.pause();
+    transport.pause();
+    transport.toggle();
+    transport.toggle();
+    // ⚠️ **断言的是事件序列**（不是最终状态）—— 删掉 `pause()` 的幂等守卫，这里立刻变红。
+    expect(events).toEqual(['play', 'pause', 'play', 'pause']);
+    expect(transport.playing).toBe(false);
+  });
+
   it('play / pause / toggle 是幂等的状态切换', () => {
     const transport = createTransport(material);
     transport.play();
