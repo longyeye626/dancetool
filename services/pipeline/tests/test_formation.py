@@ -1,0 +1,414 @@
+"""`pipeline/formation.py` 的单测（阶段 ② · T16）。
+
+逐条覆盖**第四十六轮 §7Y.2「T16 准入清单」**的硬约束（每条都有**真能触发它的反例**）：
+
+1. **root = 髋部在地面上的水平投影**（`root.y = 0`）；
+2. **单人 = 像素代理 → root**；3. **多成员队形 = 人工标注**（不许假装自动多目标）；
+4. **root 轨的布局**（stride = 3 · 无 `skeleton`）；
+5. **root 轨的 facing ≠ full 轨的偏移量**；
+6. **scale 自洽**（不许再乘一次 `scale`）；
+7. **`start_index` 的全局帧基准**（与朝向登记同一套）；
+8. **`stage_rotation` 属 T17**（不旋 root）；9. **节拍产物不是走位数据源**；
+10. **契约零变化**（root 轨的规格与 schema 逐字对齐）。
+
+⚠️ 本文件**不依赖 MediaPipe、不联网**（用**合成关节序列**）。
+⚠️ **期望值是手算的**（不复用生产代码的公式）→ 否则断言会变成「用同一个式子自证」。
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import math
+import re
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+from pipeline.facing import resolve_facing
+from pipeline.formation import (
+    MANUAL_SOURCE,
+    PIXEL_PROXY_SOURCE,
+    ROOT_TRACK_FORMAT,
+    ROOT_TRACK_LAYOUT,
+    ROOT_TRACK_STRIDE,
+    STAGE_X_RANGE_M,
+    STAGE_Z_RANGE_M,
+    FormationError,
+    build_root_track,
+    pixel_proxy_root,
+    root_from_hips,
+)
+from pipeline.generated.material_models import Track as GeneratedTrack
+from pipeline.joints import JointFrame, map_frame
+from pipeline.transform import to_world
+from source_guards import (
+    ROTATION_PATTERN,
+    SRC_DIR,
+    assert_no_identifier_matching,
+    assert_no_rotation_entry,
+    public_api_names,
+)
+from synthetic_pose import PROJECT_FIGURE, mp_landmarks_from_project
+
+#: **schema 的唯一真相源**（包内轨道的布局写死在它那里）。
+SCHEMA_PATH = Path(__file__).resolve().parents[3] / "schema" / "material.schema.json"
+
+#: **手算**的合成人偶的身高估计（局部单位）：
+#: `h = (鼻尖局部高 + 0.15 m 头顶补偿) − 最低脚局部 y = (0.62 + 0.15) − (−0.97) = 1.74`
+SYNTHETIC_HEIGHT_M: float = 1.74
+
+
+def _figure(**overrides: tuple[float, float, float]) -> dict[str, tuple[float, float, float]]:
+    """假人偶坐标表（默认 `PROJECT_FIGURE` + 覆盖）。
+
+    :param overrides: 关节名 → 坐标
+    :returns: 坐标表
+    """
+    figure = {name: tuple(point) for name, point in PROJECT_FIGURE.items()}
+    figure.update(overrides)
+    return figure
+
+
+def _frame(
+    figure: Mapping[str, tuple[float, float, float]] | None = None,
+) -> JointFrame:
+    """造一帧（走 **T13 的映射链路** → 本项目坐标系）。
+
+    :param figure: 项目坐标表（默认 `PROJECT_FIGURE`）
+    :returns: 一帧的 19 个关节读数
+    """
+    source = dict(PROJECT_FIGURE) if figure is None else dict(figure)
+    return map_frame(tuple(mp_landmarks_from_project(source)))
+
+
+def _swapped_shoulders() -> dict[str, tuple[float, float, float]]:
+    """**左右标签认反**的假人偶（产生一次 180° 翻转 → 产生一条消歧登记）。
+
+    :returns: 坐标表
+    """
+    return _figure(
+        l_shoulder=PROJECT_FIGURE["r_shoulder"],
+        r_shoulder=PROJECT_FIGURE["l_shoulder"],
+    )
+
+
+# ------------------------------------------------- ① root = 髋部在地面上的水平投影
+
+
+def test_the_root_is_the_horizontal_projection_of_the_hips() -> None:
+    """**root = 髋部在地面上的水平投影**（`root.y = 0`）。
+
+    ⚠️ **若把 `root.y` 写成髋高**（或任何非 0 值）→ root 不再是**地面投影**
+    → `transform.to_world` 会直接抛错 → 这条立刻变红。
+    """
+    frame = _frame()
+    world = to_world(frame, root=(0.0, 0.0, 0.0), hip_height=0.95, scale=1.0)
+
+    root = root_from_hips(world)
+    hips = world[0]
+    assert hips is not None
+
+    assert root[1] == 0.0
+    assert root[0] == pytest.approx(hips[0])
+    assert root[2] == pytest.approx(hips[2])
+
+
+def test_a_missing_hip_is_reported_instead_of_guessed() -> None:
+    """`hips` 缺失 → **明确报错**（不许拿 0 冒充）。"""
+    world: list[tuple[float, float, float] | None] = [(0.0, 0.0, 0.0)] * 19
+    world[0] = None
+
+    with pytest.raises(FormationError):
+        root_from_hips(tuple(world))
+
+
+# ------------------------------------------------- ② 单人 = 像素代理 → root
+
+
+def test_the_pixel_proxy_maps_the_image_axes_to_the_stage_axes() -> None:
+    """**像素代理** → 舞台坐标（米）：符号与范围**写死**。
+
+    ⚠️ **符号不能想当然**：旧坐标系（+X = 解剖学右）下必须写 `x = -normalize(px)`
+    → 改成右手系后**取反号**会正好把队形图左右翻转，且**不报错**（方案 §5.5.4）。
+
+    **若把 x 或 z 的符号取反**，这条立刻变红。
+    """
+    assert pixel_proxy_root(0.0, 0.0) == pytest.approx((STAGE_X_RANGE_M[0], STAGE_Z_RANGE_M[0]))
+    assert pixel_proxy_root(1.0, 1.0) == pytest.approx((STAGE_X_RANGE_M[1], STAGE_Z_RANGE_M[1]))
+    assert pixel_proxy_root(0.5, 0.5) == pytest.approx((0.0, 0.0))
+
+    # 图像右 = 材料帧的 +X（不取反）；图像下 = 材料帧的 +Z
+    assert pixel_proxy_root(0.75, 0.25)[0] > pixel_proxy_root(0.25, 0.25)[0]
+    assert pixel_proxy_root(0.5, 0.75)[1] > pixel_proxy_root(0.5, 0.25)[1]
+
+    # 舞台范围（`AGENTS.md` §3.1）
+    assert STAGE_X_RANGE_M == (-3.0, 3.0)
+    assert STAGE_Z_RANGE_M == (-4.0, 4.0)
+
+    with pytest.raises(FormationError):
+        pixel_proxy_root(1.5, 0.5)
+    with pytest.raises(FormationError):
+        pixel_proxy_root(0.5, -0.1)
+
+
+# ------------------------------------------------- ③ 多成员队形 = 人工标注
+
+
+def test_the_multi_member_formation_must_come_from_manual_annotation() -> None:
+    """**多成员队形只能人工标注** —— 不许有「自动多目标」这条来源。
+
+    ⚠️ MediaPipe 是**单人**检测器 → v1 的多成员队形**一律人工标注**（方案 §5.5.4）
+    → **不许**假装有自动多目标检测。
+
+    **若给 `source` 塞一个「自动多成员」的值**，这条立刻变红。
+    """
+    with pytest.raises(FormationError):
+        build_root_track(
+            member_id="a",
+            roots=[(0.0, 0.0)],
+            facings=[0.0],
+            source="auto_multi",  # type: ignore[arg-type]
+        )
+
+    manual = build_root_track(
+        member_id="b",
+        roots=[(0.0, 0.0), (0.1, 0.2)],
+        facings=[0.0, 0.0],
+        source=MANUAL_SOURCE,
+    )
+    assert manual.source == MANUAL_SOURCE
+    assert manual.frame_count == 2
+
+
+def test_formation_exposes_no_multi_person_detection_entry() -> None:
+    """**不许**开「自动多目标」的入口（API 层面的守卫）。
+
+    ⚠️ **若有人给本模块加一个 `detect_members` / `multi_track` 之类的入口**，这条立刻变红。
+    """
+    from pipeline import formation
+
+    hits = sorted(
+        name
+        for name in public_api_names(formation)
+        if re.search(r"detect|multi|people|person", name, re.IGNORECASE)
+    )
+    assert hits == [], f"v1 不许有自动多成员检测的入口：{hits}"
+
+
+# ------------------------------------------------- ④ root 轨的布局（schema 已定）
+
+
+def test_the_root_track_layout_matches_the_schema() -> None:
+    """**root 轨的布局**与 schema **逐字对齐**（stride = 3 · 格式 · 布局）。
+
+    ⚠️ **契约零变化** —— schema 里这三个值**早已存在**，本模块**只消费**。
+    **若把 `ROOT_TRACK_STRIDE` 改成 77**（或改了格式 / 布局常量），这条立刻变红。
+    """
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    track_schema = schema["$defs"]["track"]
+
+    assert track_schema["properties"]["root_format"]["const"] == ROOT_TRACK_FORMAT
+    assert track_schema["properties"]["root_layout"]["const"] == ROOT_TRACK_LAYOUT
+    assert ROOT_TRACK_STRIDE == 3
+    assert ROOT_TRACK_FORMAT == "bin_root_f32_v1"
+    assert ROOT_TRACK_LAYOUT == "xz_facing"
+
+
+def test_the_root_track_spec_has_no_skeleton_and_validates() -> None:
+    """**root 轨无 `skeleton`** —— schema 对 `kind == "root"` 明确**禁止**该字段。
+
+    ⚠️ `additionalProperties: false` → 给了 `skeleton` 就是**非法**的包。
+    **若 `to_track_spec` 塞进 `skeleton`**，这条立刻变红。
+
+    另外：**生成的 Pydantic 模型**必须接受这条轨道记录（= 与 schema 同源）。
+    """
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    rules = schema["$defs"]["track"]["allOf"]
+    root_rules = [
+        rule
+        for rule in rules
+        if rule.get("if", {}).get("properties", {}).get("kind", {}).get("const") == "root"
+    ]
+    assert root_rules, "schema 必须保留「root 轨禁 skeleton」的规则"
+    assert "not" in root_rules[0]["then"]
+
+    track = build_root_track(member_id="a", roots=[(0.0, 0.0)], facings=[0.0], source=MANUAL_SOURCE)
+    spec = track.to_track_spec(data="motion/a.bin")
+
+    assert "skeleton" not in spec
+    assert spec["kind"] == "root"
+    assert spec["root_format"] == "bin_root_f32_v1"
+    assert spec["root_layout"] == "xz_facing"
+    assert spec["start_index"] == 0
+
+    # 同源校验：生成的 Pydantic 模型（由 schema 生成）必须接受它
+    GeneratedTrack(**spec)
+
+
+# ------------------------------------------------- ⑤ root 轨的 facing ≠ full 轨的偏移量
+
+
+def test_the_root_track_facing_is_not_the_full_track_offset() -> None:
+    """**root 轨的 facing 是 stride 3 的第 3 个**（**不是** full 轨 stride 77 的第 77 个）。
+
+    ⚠️ 两者**单位相同**（弧度）、**来源相同**（T15 的消歧结果），但**落位完全不同**
+    → 把 full 轨的偏移量用到 root 轨上 → 读侧**多读/少读一个 float** → 朝向**整段错位**
+    → **不报错**。
+
+    **若在 `formation.py` 里写下数字 77**（full 轨的 stride），这条立刻变红。
+    """
+    track = build_root_track(member_id="a", roots=[(1.0, 2.0)], facings=[0.5], source=MANUAL_SOURCE)
+    sample = track.samples[0]
+    assert (sample.x, sample.z, sample.facing) == (1.0, 2.0, 0.5)
+
+    tree = ast.parse((SRC_DIR / "formation.py").read_text(encoding="utf-8"))
+    numbers = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, int)
+    }
+    assert 77 not in numbers, "full 轨的 stride（77）不许出现在 root 轨的模块里"
+
+
+# ------------------------------------------------- ⑥ scale 自洽
+
+
+def test_the_root_does_not_multiply_the_scale_again() -> None:
+    """**root 的 x / z 是世界坐标**（**已经乘过 `scale`**）→ **不许**再乘一次。
+
+    ⚠️ 漏乘 / 多乘 → 走位与骨架**不同尺度** → 队形图里高矮不一 → **不报错**。
+    ⚠️ **不许**拿**缩放前**的局部坐标当走位（同样不同尺度）。
+
+    **若 `root_from_hips` 里再乘一次 `scale`**（或改用局部坐标），这条立刻变红。
+    """
+    scale = 2.0
+    frame = _frame()
+    world = to_world(frame, root=(0.0, 0.0, 0.0), hip_height=0.95, scale=scale)
+
+    root = root_from_hips(world)
+    local_hips = frame.position_of("hips")
+    assert local_hips is not None
+
+    # 世界坐标 = local × scale（**已经乘过**）→ root 必须**原样**取世界坐标
+    assert root[0] == pytest.approx(local_hips[0] * scale)
+    assert root[2] == pytest.approx(local_hips[2] * scale)
+
+    # 旧式一：再乘一次 scale → 必错
+    assert root[0] != pytest.approx(local_hips[0] * scale * scale)
+    # 旧式二：拿缩放前的局部坐标当走位 → 必错
+    assert root[0] != pytest.approx(local_hips[0])
+
+
+# ------------------------------------------------- ⑦ start_index 的全局帧基准
+
+
+def test_the_root_track_uses_the_global_frame_basis() -> None:
+    """**root 轨的 `start_index`** 与朝向登记**同一套基准**（全局帧号）。
+
+    ⚠️ `tracks[].start_index` 是**同一个**字段（`AGENTS.md` §3.3）→ 走位与朝向登记
+    **必须**指向同一段全局帧。
+
+    **若 root 轨把 `start_index` 当段内偏移**（或干脆丢掉），这条立刻变红。
+    """
+    track = build_root_track(
+        member_id="a",
+        roots=[(0.0, 0.0)] * 10,
+        facings=[0.0] * 10,
+        source=PIXEL_PROXY_SOURCE,
+        start_index=50,
+    )
+    assert track.start_index == 50
+    assert track.global_frame_range() == (50, 60)
+    assert track.frame_count == 10
+
+
+def test_the_root_track_and_the_facing_registration_share_the_global_frame_basis() -> None:
+    """**走位与朝向登记共用同一套全局帧基准**（跨模块的集成断言）。
+
+    ⚠️ 这一条同时守住 **AS1**（朝向登记的全局帧基准）与 **T16**（root 轨的 `start_index`）
+    —— 两者**必须**落在同一段全局帧上。
+
+    **若其中一边改成段内局部下标**，这条立刻变红（登记还原出的全局帧会跑到轨外）。
+    """
+    frames = [
+        _frame() if index < 4 or index >= 7 else _frame(_swapped_shoulders()) for index in range(10)
+    ]
+    facing_track = resolve_facing(frames, member_id="center", fps=30, start_index=50)
+    assert facing_track.overrides, "样本必须含一次 180° 翻转（否则这条断言是空的）"
+
+    root_track = build_root_track(
+        member_id="center",
+        roots=[(0.0, 0.0)] * 10,
+        facings=facing_track.facings,
+        source=PIXEL_PROXY_SOURCE,
+        start_index=facing_track.start_index,
+    )
+    assert root_track.start_index == facing_track.start_index == 50
+    assert root_track.global_frame_range() == (50, 60)
+
+    # 朝向登记按秒还原出的**全局**帧区间必须落在 root 轨的全局帧区间里
+    for item in facing_track.overrides:
+        start = math.floor(item.start * 30 + 0.5)
+        end = math.floor(item.end * 30 + 0.5)
+        assert 50 <= start < end <= 60
+
+
+# ------------------------------------------------- ⑧ stage_rotation 属 T17
+
+
+def test_formation_does_not_rotate_the_root() -> None:
+    """**`stage_rotation` 属 T17** —— T16 **不旋** root（x / z 原样）。
+
+    ⚠️ **若在 `formation.py` 里引入任何旋转入口 / 旋转常量**，这条立刻变红。
+    """
+    assert_no_identifier_matching(
+        SRC_DIR / "formation.py", ROTATION_PATTERN, "stage_rotation 属 T17"
+    )
+    from pipeline import formation
+
+    assert_no_rotation_entry(formation, "stage_rotation 属 T17")
+
+
+# ------------------------------------------------- ⑨ 节拍产物不是走位数据源
+
+
+def test_formation_does_not_read_the_beat_products() -> None:
+    """**走位不读 `beats.py` 的任何产物**（节拍只用于候选标注的时间点）。"""
+    text = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
+    imports = [line for line in text.splitlines() if line.strip().startswith(("import ", "from "))]
+    assert not any("beats" in line for line in imports)
+    assert "downbeats" not in text
+
+
+# ------------------------------------------------- ⑩ 其余的硬约束
+
+
+def test_a_missing_facing_is_warned_instead_of_guessed() -> None:
+    """某帧的朝向**无法解算** → 该帧 facing 为空 + **一条 warning**（不许拿 0 冒充）。"""
+    track = build_root_track(
+        member_id="a",
+        roots=[(0.0, 0.0), (0.0, 0.0)],
+        facings=[0.0, None],
+        source=PIXEL_PROXY_SOURCE,
+    )
+    assert track.samples[1].facing is None
+    assert len(track.warnings) == 1
+    assert track.warnings[0].code == "facing_unavailable"
+    assert track.warnings[0].frame_indices == (1,)
+
+
+def test_an_inconsistent_track_is_reported_instead_of_guessed() -> None:
+    """走位与朝向的**帧数不一致** → **明确报错**（不许截断 / 补齐）。"""
+    with pytest.raises(FormationError):
+        build_root_track(
+            member_id="a", roots=[(0.0, 0.0)], facings=[0.0, 0.0], source=MANUAL_SOURCE
+        )
+    with pytest.raises(FormationError):
+        build_root_track(
+            member_id="a",
+            roots=[(0.0, 0.0)],
+            facings=[0.0],
+            source=MANUAL_SOURCE,
+            start_index=-1,
+        )

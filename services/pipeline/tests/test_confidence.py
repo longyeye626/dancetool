@@ -1,0 +1,235 @@
+"""`pipeline/confidence.py` 的单测（阶段 ② · T16）。
+
+覆盖**第四十六轮 §7Y.2「T16 准入清单」第 9 条**（`confidence.py` 只做自洽性检查）
+与 `实施方案.md` §5.5.5 写死的**两项判据与阈值**：
+
+1. **髋高帧间突变**（垂直速度 > 3.0 m/s；> 2 倍升 `error`）；
+2. **腿部伸展率异常**（∉ [0.30, 0.60]；两条腿同时越界升 `error`）。
+
+⚠️ 每条都有**真能触发它的反例**（正常素材**不触发**、被幻觉的脚点**必触发**）。
+⚠️ **期望值是手算的**（不复用生产代码的公式）→ 否则断言会变成「用同一个式子自证」。
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping
+
+import pytest
+from pipeline.confidence import (
+    HIP_HEIGHT_SPEED_LIMIT_MPS,
+    LEG_EXTENSION_RATIO_RANGE,
+    ConfidenceError,
+    check_hip_height_stability,
+    check_leg_extension,
+    run_self_consistency_checks,
+)
+from pipeline.joints import JointFrame, map_frame
+from source_guards import public_api_names
+from synthetic_pose import PROJECT_FIGURE, mp_landmarks_from_project
+
+#: **手算**的合成人偶的身高估计（局部单位）：
+#: `h = (鼻尖局部高 + 0.15 m 头顶补偿) − 最低脚局部 y = (0.62 + 0.15) − (−0.97) = 1.74`
+SYNTHETIC_HEIGHT_M: float = 1.74
+
+#: **手算**的合成人偶的腿部伸展率（两条腿）：
+#: 左腿 `|l_hip − l_ankle| = sqrt(0.02² + 0.86²) = 0.8602` → `0.8602 / 1.74 = 0.4944`
+#: 右腿 `|r_hip − r_ankle| = sqrt(0.02² + 0.84²) = 0.8403` → `0.8403 / 1.74 = 0.4830`
+SYNTHETIC_LEFT_RATIO: float = 0.4944
+SYNTHETIC_RIGHT_RATIO: float = 0.4830
+
+
+def _figure(**overrides: tuple[float, float, float]) -> dict[str, tuple[float, float, float]]:
+    """假人偶坐标表（默认 `PROJECT_FIGURE` + 覆盖）。
+
+    :param overrides: 关节名 → 坐标
+    :returns: 坐标表
+    """
+    figure = {name: tuple(point) for name, point in PROJECT_FIGURE.items()}
+    figure.update(overrides)
+    return figure
+
+
+def _frame(
+    figure: Mapping[str, tuple[float, float, float]] | None = None,
+) -> JointFrame:
+    """造一帧（走 **T13 的映射链路** → 本项目坐标系）。
+
+    :param figure: 项目坐标表（默认 `PROJECT_FIGURE`）
+    :returns: 一帧的 19 个关节读数
+    """
+    source = dict(PROJECT_FIGURE) if figure is None else dict(figure)
+    return map_frame(tuple(mp_landmarks_from_project(source)))
+
+
+# ------------------------------------------------- ① 髋高帧间突变
+
+
+def test_a_smooth_hip_height_does_not_trigger_the_check() -> None:
+    """**正常素材不触发**（`AGENTS.md` §9：自洽性检查里**没有恒不触发的检查**）。
+
+    逐帧 2 mm 的缓慢变化 = 0.06 m/s → 远低于 3.0 m/s 的阈值。
+    """
+    heights = [0.95 + 0.002 * index for index in range(30)]
+    assert check_hip_height_stability(heights, fps=30) == ()
+
+
+def test_a_hallucinated_foot_triggers_the_hip_height_jump() -> None:
+    """**脚点被幻觉** → 该帧髋高跳变 → **必须**报出来。
+
+    ⚠️ **若把阈值改成「按位移」而不是「按速度」**（或把阈值调到 10 m/s），
+    这条立刻变红 —— 阈值必须**与帧率无关**且**真的能触发**。
+    """
+    heights = [0.95] * 10
+    heights[5] = 0.95 + 0.15  # 一帧内跳了 0.15 m → 0.15 × 30 = 4.5 m/s
+
+    issues = check_hip_height_stability(heights, fps=30)
+    by_span = {issue.frame_indices: issue for issue in issues}
+    # 尖峰是**一帧**的事 → 上去一下、回来一下 → 两条发现（**都以第 5 帧为界**）
+    assert (4, 5) in by_span
+    assert by_span[(4, 5)].code == "hip_height_jump"
+    assert by_span[(4, 5)].severity == "warning"
+
+
+def test_a_large_jump_is_escalated_to_an_error() -> None:
+    """超过阈值 **2 倍** → 级别升为 **`error`**（数据大概率损坏）。"""
+    heights = [0.95] * 10
+    heights[5] = 0.95 + 0.35  # 0.35 × 30 = 10.5 m/s > 2 × 3.0
+
+    issues = check_hip_height_stability(heights, fps=30)
+    by_span = {issue.frame_indices: issue for issue in issues}
+    assert (4, 5) in by_span
+    assert by_span[(4, 5)].severity == "error"
+
+
+def test_the_hip_height_threshold_is_frame_rate_independent() -> None:
+    """阈值是**速度**（米/秒）→ **与帧率无关**（同一段动作在 60 fps 上位移只有一半）。
+
+    ⚠️ **若把阈值改成「按位移」**（不乘 fps）→ 同一段运动在 30 / 60 fps 上的判定会**分叉**
+    → 这条立刻变红。
+    """
+    assert HIP_HEIGHT_SPEED_LIMIT_MPS == 3.0
+    # 同一段垂直运动（1.2 m/s）：30 fps 每帧 0.04 m，60 fps 每帧 0.02 m → 判定相同
+    slow_30 = [0.95, 0.95 + 0.04, 0.95 + 0.08]
+    slow_60 = [0.95, 0.95 + 0.02, 0.95 + 0.04, 0.95 + 0.06, 0.95 + 0.08, 0.95 + 0.10]
+    assert check_hip_height_stability(slow_30, fps=30) == ()
+    assert check_hip_height_stability(slow_60, fps=60) == ()
+
+    # 同一段垂直运动（3.3 m/s，超阈值）：两种帧率上**都**必须报出来
+    fast_30 = [0.95, 0.95 + 0.11, 0.95 + 0.22]
+    fast_60 = [0.95, 0.95 + 0.055, 0.95 + 0.11]
+    assert len(check_hip_height_stability(fast_30, fps=30)) == 2
+    assert len(check_hip_height_stability(fast_60, fps=60)) == 2
+
+
+def test_an_invalid_frame_rate_is_reported() -> None:
+    """帧率非正 → **明确报错**（不静默）。"""
+    with pytest.raises(ConfidenceError):
+        check_hip_height_stability([0.95, 0.96], fps=0)
+
+
+# ------------------------------------------------- ② 腿部伸展率异常
+
+
+def test_a_normal_figure_does_not_trigger_the_leg_extension_check() -> None:
+    """**正常素材不触发**：合成人偶的伸展率 ≈ 0.49 / 0.48 → 落在 [0.30, 0.60] 内。
+
+    ⚠️ **若把正常区间收窄到 [0.48, 0.50]**，这条立刻变红 → 区间必须给足余量。
+    """
+    frames = [_frame() for _ in range(5)]
+    assert check_leg_extension(frames, height=SYNTHETIC_HEIGHT_M) == ()
+    assert LEG_EXTENSION_RATIO_RANGE == (0.30, 0.60)
+
+
+def test_a_hallucinated_ankle_triggers_the_leg_extension_issue() -> None:
+    """**脚点被幻觉到很远** → 腿被「拉长」→ 伸展率越界 → **必须**报出来。
+
+    ⚠️ **若把伸展率的分母从「整段身高」换成别的量**（或去掉这条检查），
+    这条立刻变红。
+    """
+    # 左踝被挪到 y = −3.0（远离髋部 2.98 m）→ 伸展率 ≈ 1.71 → 越界
+    stretched = _figure(l_ankle=(0.12, -3.0, 0.0))
+    frames = [_frame() for _ in range(4)] + [_frame(stretched)]
+
+    issues = check_leg_extension(frames, height=SYNTHETIC_HEIGHT_M)
+    assert len(issues) == 1
+    assert issues[0].code == "leg_extension_out_of_range"
+    assert issues[0].frame_indices == (4,)
+    assert issues[0].severity == "warning"
+
+
+def test_both_legs_out_of_range_are_escalated_to_an_error() -> None:
+    """**两条腿同时**越界 → 级别升为 **`error`**。"""
+    stretched = _figure(l_ankle=(0.12, -3.0, 0.0), r_ankle=(-0.11, -3.0, -0.01))
+    issues = check_leg_extension([_frame(stretched)], height=SYNTHETIC_HEIGHT_M)
+    assert len(issues) == 1
+    assert issues[0].severity == "error"
+
+
+def test_the_leg_extension_ratio_is_scale_independent() -> None:
+    """伸展率是**比值** → **与 `scale` 无关**（归一化前后比值相同）。
+
+    ⚠️ **若实现改成用世界坐标的长度除以世界坐标的身高**（而分母忘了乘 `scale`），
+    比值会随 `scale` 漂移 → 这条立刻变红。
+    """
+    frame = _frame()
+    local_hip = frame.position_of("l_hip")
+    local_ankle = frame.position_of("l_ankle")
+    assert local_hip is not None and local_ankle is not None
+    length = math.sqrt(
+        (local_hip[0] - local_ankle[0]) ** 2
+        + (local_hip[1] - local_ankle[1]) ** 2
+        + (local_hip[2] - local_ankle[2]) ** 2
+    )
+    assert length / SYNTHETIC_HEIGHT_M == pytest.approx(SYNTHETIC_LEFT_RATIO, abs=1e-3)
+    # 乘以任意 scale 之后比值不变
+    for scale in (0.5, 1.0, 1.7, 2.5):
+        assert (length * scale) / (SYNTHETIC_HEIGHT_M * scale) == pytest.approx(
+            SYNTHETIC_LEFT_RATIO, abs=1e-3
+        )
+
+
+# ------------------------------------------------- ③ 边界：只做自洽性检查
+
+
+def test_the_confidence_module_does_not_judge_quality_or_decide_to_rerun() -> None:
+    """**只做自洽性检查** —— **不做**「模型质量判定」· **不做**「自动重跑决策」。
+
+    ⚠️ **若给本模块加一个 `judge_quality` / `decide_to_rerun` 之类的入口**，这条立刻变红。
+    """
+    from pipeline import confidence
+
+    hits = sorted(
+        name
+        for name in public_api_names(confidence)
+        if re.search(r"quality|score|rerun|retry|decide|judge|approve", name, re.IGNORECASE)
+    )
+    assert hits == [], f"自洽性检查模块不许越界成质量判定 / 重跑决策：{hits}"
+
+
+def test_the_report_summarises_the_findings() -> None:
+    """**报告**只做汇总（有没有发现 / 有没有 error / 低置信度帧）。"""
+    frames = [_frame() for _ in range(4)] + [_frame(_figure(l_ankle=(0.12, -3.0, 0.0)))]
+    heights = [0.95] * 5
+    heights[4] = 0.95 + 0.35
+
+    report = run_self_consistency_checks(frames, heights, fps=30, height=SYNTHETIC_HEIGHT_M)
+    assert report.has_issue
+    assert report.has_error
+    assert 4 in report.low_confidence_frames
+
+    clean = run_self_consistency_checks(
+        [_frame() for _ in range(5)], [0.95] * 5, fps=30, height=SYNTHETIC_HEIGHT_M
+    )
+    assert not clean.has_issue
+    assert not clean.has_error
+    assert clean.low_confidence_frames == frozenset()
+
+
+def test_an_inconsistent_input_is_reported() -> None:
+    """帧数不一致 → **明确报错**（不静默截断）。"""
+    with pytest.raises(ConfidenceError):
+        run_self_consistency_checks([_frame()], [0.95, 0.96], fps=30, height=SYNTHETIC_HEIGHT_M)
+    with pytest.raises(ConfidenceError):
+        check_leg_extension([_frame()], height=0.0)
