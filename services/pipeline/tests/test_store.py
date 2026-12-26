@@ -1,0 +1,323 @@
+"""`pipeline/store.py` 的单测（阶段 ② · T11）。
+
+覆盖五条：**目录布局** / **jobs 与 materials 分离（源片不会出现在 materials 里）** /
+**license 不在 jobs 里** / **素材 id 命名校验** / **原片处置策略**。
+
+⚠️ 本文件**不联网、不起服务、不读时钟**（时间戳一律注入）。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pipeline.store import (
+    InvalidIdentifierError,
+    LicensePlacementError,
+    OriginalRetentionPolicy,
+    SourceLeakError,
+    StoreError,
+    Workspace,
+    assert_license_in_materials,
+    assert_license_not_in_jobs,
+    assert_materials_clean,
+    assert_source_not_in_materials,
+    dispose_original,
+    find_video_files,
+    job_dir,
+    license_dir,
+    material_dir,
+    validate_job_id,
+    validate_material_id,
+)
+
+FIXED_NOW = datetime(2026, 12, 27, 8, 0, 0, tzinfo=UTC)
+
+
+# ---------------------------------------------------------------- 目录布局
+
+
+def test_ensure_layout_creates_three_blocks(tmp_path: Path) -> None:
+    """三块布局：`jobs/` / `materials/` / `staging/` 都建出来。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+
+    assert workspace.jobs_root.is_dir()
+    assert workspace.materials_root.is_dir()
+    assert workspace.staging_root.is_dir()
+
+
+def test_ensure_layout_does_not_create_quarantine(tmp_path: Path) -> None:
+    """默认口径（用完即删）下 **`quarantine/` 根本不存在**。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+
+    assert not workspace.quarantine_root.exists()
+
+
+def test_job_and_material_dirs_are_separate(tmp_path: Path) -> None:
+    """作业目录与素材目录**互不嵌套**（作业 ≠ 素材）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+
+    assert job_path.parent == workspace.jobs_root
+    assert material_path.parent == workspace.materials_root
+    assert workspace.jobs_root not in material_path.parents
+    assert workspace.materials_root not in job_path.parents
+
+
+def test_material_id_and_job_id_paths_are_pure_functions(tmp_path: Path) -> None:
+    """路径构造是**纯函数**：同样的入参 → 同样的结果，且不创建任何目录。"""
+    assert job_dir(tmp_path, "job_001") == tmp_path / "jobs" / "job_001"
+    assert material_dir(tmp_path, "song_slug__original__edit01") == (
+        tmp_path / "materials" / "song_slug__original__edit01"
+    )
+    assert not (tmp_path / "jobs").exists()
+
+
+# ------------------------------------------------ jobs / materials 严格分离
+
+
+def test_source_inside_materials_is_rejected(tmp_path: Path) -> None:
+    """守卫：源片路径落在 `materials/` 里 → **报错**（红线 §6）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_material("song_slug__original__edit01")
+    leaked = workspace.material_file("song_slug__original__edit01", "source.mp4")
+    leaked.write_bytes(b"fake")
+
+    with pytest.raises(SourceLeakError):
+        assert_source_not_in_materials(leaked, workspace.materials_root)
+
+
+def test_source_inside_jobs_is_allowed(tmp_path: Path) -> None:
+    """源片落在 `jobs/` 里 → **放行**（作业目录本来就是它该待的地方）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    source = workspace.ensure_job("job_001") / "source.mp4"
+    source.write_bytes(b"fake")
+
+    assert_source_not_in_materials(source, workspace.materials_root)
+
+
+def test_materials_clean_guard_detects_video(tmp_path: Path) -> None:
+    """`materials/` 里出现视频 → **报错**；清掉后放行。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    (material_path / "source.mp4").write_bytes(b"fake")
+
+    assert find_video_files(workspace.materials_root) == [material_path / "source.mp4"]
+    with pytest.raises(SourceLeakError):
+        assert_materials_clean(workspace.materials_root)
+
+    (material_path / "source.mp4").unlink()
+    assert_materials_clean(workspace.materials_root)
+
+
+def test_ingest_products_never_land_in_materials(tmp_path: Path) -> None:
+    """**实测证据**：走一遍布局函数 → 产物全在 `jobs/`，`materials/` 里没有视频。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+    (job_path / "source.mp4").write_bytes(b"fake")
+    (job_path / "proxy.mp4").write_bytes(b"fake")
+    workspace.ensure_material("song_slug__original__edit01")
+
+    assert find_video_files(workspace.materials_root) == []
+    assert_materials_clean(workspace.materials_root)
+    assert find_video_files(workspace.jobs_root) != []
+
+
+# ------------------------------------------------------------ 授权凭证目录
+
+
+def test_license_dir_lives_under_materials(tmp_path: Path) -> None:
+    """授权凭证目录 = `materials/<material_id>/license/`（**不在** `jobs/`）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    license_path = workspace.ensure_license_dir("song_slug__original__edit01")
+
+    assert license_path == (workspace.materials_root / "song_slug__original__edit01" / "license")
+    assert license_path.is_dir()
+    assert license_dir(tmp_path, "song_slug__original__edit01") == license_path
+    assert_license_in_materials(workspace.materials_root, "song_slug__original__edit01")
+    assert_license_not_in_jobs(workspace.jobs_root)
+
+
+def test_license_inside_jobs_is_rejected(tmp_path: Path) -> None:
+    """守卫：`jobs/` 里出现 `license/` → **报错**（凭证必须与素材同寿命）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+    (job_path / "license").mkdir()
+
+    with pytest.raises(LicensePlacementError):
+        assert_license_not_in_jobs(workspace.jobs_root)
+
+
+def test_license_dir_missing_is_rejected(tmp_path: Path) -> None:
+    """素材没有授权凭证目录 → **报错**（§5 规则 4：今天不记两年后补不上）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_material("song_slug__original__edit01")
+
+    with pytest.raises(LicensePlacementError):
+        assert_license_in_materials(workspace.materials_root, "song_slug__original__edit01")
+
+
+# ------------------------------------------------------------ 素材 id 校验
+
+
+@pytest.mark.parametrize(
+    "material_id",
+    [
+        "song_slug__original__edit01",
+        "bp_bde_born_to_die__practice__edit12",
+        "a__b__edit1",
+        "song__dance_break__edit123",
+    ],
+)
+def test_valid_material_ids(material_id: str) -> None:
+    """合法素材 id → 放行。"""
+    assert validate_material_id(material_id) == material_id
+
+
+@pytest.mark.parametrize(
+    "material_id",
+    [
+        "song_slug__original",  # 缺末段
+        "song_slug__original__edit",  # 末段缺数字
+        "song_slug__original__edit01__x",  # 多了一段
+        "Song_Slug__original__edit01",  # 大写
+        "song slug__original__edit01",  # 空格
+        "song__original__edit01/",  # 路径分隔符
+        "..__original__edit01",  # 目录穿越
+        "song__original__edit0001",  # 数字位数超限
+    ],
+)
+def test_invalid_material_ids(material_id: str) -> None:
+    """非法素材 id → **报错**（不是「随便拼」）。"""
+    with pytest.raises(InvalidIdentifierError):
+        validate_material_id(material_id)
+
+
+@pytest.mark.parametrize(
+    "job_id",
+    ["", "..", "../evil", "job/001", "job 001", "job_001/x"],
+)
+def test_invalid_job_ids(job_id: str) -> None:
+    """非法作业 id → **报错**（防目录穿越）。"""
+    with pytest.raises(InvalidIdentifierError):
+        validate_job_id(job_id)
+
+
+def test_job_id_path_traversal_cannot_escape_jobs(tmp_path: Path) -> None:
+    """**实测**：带 `..` 的 job_id **构造不出**越界路径。"""
+    with pytest.raises(InvalidIdentifierError):
+        job_dir(tmp_path, "../evil")
+
+
+# ------------------------------------------------------------ 原片处置策略
+
+
+def test_dispose_original_delete_policy(tmp_path: Path) -> None:
+    """口径一：**用完即删** —— 文件没了，作业日志里有「谁 / 何时 / 删了哪个」。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+    source = job_path / "source.mp4"
+    source.write_bytes(b"fake")
+
+    record = dispose_original(
+        source,
+        workspace=workspace,
+        job_id="job_001",
+        policy=OriginalRetentionPolicy.DELETE,
+        actor="tool",
+        now=FIXED_NOW,
+    )
+
+    assert not source.exists()
+    assert record.result == "deleted"
+    assert record.quarantined_to is None
+    assert not workspace.quarantine_root.exists()
+
+    log_path = job_path / "job_logs.jsonl"
+    entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert len(entries) == 1
+    assert entries[0]["action"] == "delete_original"
+    assert entries[0]["actor"] == "tool"
+    assert entries[0]["timestamp"] == FIXED_NOW.isoformat(timespec="seconds")
+    assert entries[0]["source_path"].endswith("source.mp4")
+
+
+def test_dispose_original_quarantine_policy(tmp_path: Path) -> None:
+    """口径二：**隔离存储 + 访问日志** —— 原片移到 `quarantine/`，并留访问日志。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+    source = job_path / "source.mp4"
+    source.write_bytes(b"fake")
+
+    record = dispose_original(
+        source,
+        workspace=workspace,
+        job_id="job_001",
+        policy=OriginalRetentionPolicy.QUARANTINE,
+        actor="tool",
+        now=FIXED_NOW,
+    )
+
+    assert not source.exists()
+    assert record.result == "quarantined"
+    assert record.quarantined_to is not None
+    quarantined = Path(record.quarantined_to)
+    assert quarantined == workspace.quarantine_root / "job_001" / "source.mp4"
+    assert quarantined.is_file()
+
+    access_log = workspace.quarantine_root / "job_001" / "access.log"
+    assert access_log.is_file()
+    assert "quarantine" in access_log.read_text(encoding="utf-8")
+
+
+def test_dispose_original_failure_raises(tmp_path: Path) -> None:
+    """删不掉（文件不存在）→ **明确抛错**，不静默吞异常。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_job("job_001")
+
+    with pytest.raises(StoreError):
+        dispose_original(
+            workspace.job_file("job_001", "source.mp4"),
+            workspace=workspace,
+            job_id="job_001",
+            policy=OriginalRetentionPolicy.DELETE,
+            now=FIXED_NOW,
+        )
+
+
+def test_dispose_original_never_writes_into_materials(tmp_path: Path) -> None:
+    """**实测证据**：两种处置口径下，`materials/` 里都没有视频文件。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_material("song_slug__original__edit01")
+
+    for index, policy in enumerate(OriginalRetentionPolicy):
+        job_path = workspace.ensure_job(f"job_00{index}")
+        source = job_path / "source.mp4"
+        source.write_bytes(b"fake")
+        dispose_original(
+            source,
+            workspace=workspace,
+            job_id=f"job_00{index}",
+            policy=policy,
+            now=FIXED_NOW,
+        )
+
+    assert find_video_files(workspace.materials_root) == []
+    assert_materials_clean(workspace.materials_root)
