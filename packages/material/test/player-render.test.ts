@@ -12,13 +12,21 @@
 import { describe, expect, it } from 'vitest';
 
 import { readMaterial, type Material as MaterialPackage } from '../src/core/model';
+import { CONF_OFFSET, FACING_OFFSET, FULL_STRIDE, XYZ_STRIDE } from '../src/core/stride';
 import type { CameraMode } from '../src/player/camera';
 import type { DepthCue } from '../src/player/presentation';
 import { createPlayer } from '../src/player/player';
 import type { PlannedItem, PlannedJoint, RenderPlan } from '../src/player/render-plan';
 import { createViewState } from '../src/player/view-state';
 import { BASE_FRAME_COUNT, makeBasePackage, makeRootTrackBuffer } from './helpers/base-package';
-import { makeOffsetPlayerMaterial, makePlayerMaterial } from './helpers/player-package';
+import {
+  FRAMES,
+  JOINTS,
+  POSE,
+  makeOffsetPlayerMaterial,
+  makePlayerMaterial,
+  makePlayerMotion,
+} from './helpers/player-package';
 
 /** 相机六档位（**逐个都要有断言**）。 */
 const MODES: readonly CameraMode[] = ['front', 'back', 'side', 'top', 'free', 'follow'];
@@ -88,6 +96,53 @@ function itemOf(plan: RenderPlan, id: string): PlannedItem {
   const found = plan.items.find((item) => item.id === id);
   if (found === undefined) throw new Error(`渲染计划里找不到绘制项 ${id}`);
   return found;
+}
+
+
+/**
+ * 造一份「**facing 固定**」的运行时素材包（成员级压暗的**唯一变量** = 朝向）。
+ *
+ * ⚠️ **为什么要它**（审计 **AJ4 · P3**）：`back_dim` 的口径是**两级**（成员级 × 逐件级），
+ *   而既有 6 例断言**都不锁定两级结构** → 把成员级改成恒 1，测试**照样绿**。
+ *   → 这里造两份**只有 facing 不同**的包：facing = 0（**面向**相机 → 成员级 = 1）
+ *   与 facing = π（**背对**相机 → 成员级 = 0.6）。
+ *
+ * @param facing 朝向角（弧度）
+ * @returns 运行时素材包
+ */
+function makeFixedFacingMaterial(facing: number): MaterialPackage {
+  const pkg = makeBasePackage() as unknown as Record<string, unknown>;
+  const motion = makePlayerMotion();
+  const buffer = new ArrayBuffer(FRAMES * FULL_STRIDE * 4);
+  const values = new Float32Array(buffer);
+  const cos = Math.cos(facing);
+  const sin = Math.sin(facing);
+  for (let frame = 0; frame < FRAMES; frame += 1) {
+    for (let joint = 0; joint < JOINTS.length; joint += 1) {
+      const name = JOINTS[joint];
+      const local = name === undefined ? undefined : POSE[name];
+      if (local === undefined) continue;
+      const [x, y, z] = local;
+      const base = frame * FULL_STRIDE + joint * XYZ_STRIDE;
+      values[base] = x * cos + z * sin;
+      values[base + 1] = y;
+      values[base + 2] = -x * sin + z * cos;
+      values[frame * FULL_STRIDE + CONF_OFFSET + joint] = 1;
+    }
+    values[frame * FULL_STRIDE + FACING_OFFSET] = facing;
+  }
+  motion['motion/center.bin'] = buffer;
+  return readMaterial(pkg, motion);
+}
+
+/** 面向相机的成员（facing = 0 → 成员级压暗系数 = 1）。 */
+function makeFrontFacingMaterial(): MaterialPackage {
+  return makeFixedFacingMaterial(0);
+}
+
+/** 背对相机的成员（facing = π → 成员级压暗系数 = 0.6）。 */
+function makeBackFacingMaterial(): MaterialPackage {
+  return makeFixedFacingMaterial(Math.PI);
 }
 
 describe('T09 · renderAt(t) 的出画侧与纯函数', () => {
@@ -466,5 +521,40 @@ describe('第三十六轮 · 三条口径定稿（AH2 / AH7 / AH9）+ AH5 / AH6 
     const skeleton = (plan: RenderPlan): number[] =>
       plan.items.filter((item) => item.kind === 'skeleton_bone').map((item) => item.strokeWidthPx);
     expect(skeleton(off)).not.toEqual(skeleton(on));
+  });
+});
+
+describe('T10 · AH6：背向压暗的**两级**语义（成员级 × 逐件级）', () => {
+  it('**成员级**：背对相机的成员 → 成员级系数 ≈ 0.6（面向相机时 = 1）', () => {
+    // ⚠️ 成员**背对**相机（facing = π）→ 视线与身体前方同向 → **成员级**压暗到 `BACK_DIM_SCALE`。
+    const back = makePlan({ material: makeBackFacingMaterial(), camera: 'front', cues: ALL_CUES });
+    const front = makePlan({ material: makeFrontFacingMaterial(), camera: 'front', cues: ALL_CUES });
+    expect(back.items.length).toBeGreaterThan(0);
+    // ⚠️ **成员级 = max(dim)**（逐件级 ≤ 1）→ 面向相机时 = 1、背对相机时 ≈ 0.6。
+    //   （相机**略微俯视** → 视线与水平的「身体前方」夹角很小 → 背对时实测 0.6005 而非恰好 0.6）。
+    const memberLevel = (plan: RenderPlan): number =>
+      plan.items.reduce((max, item) => Math.max(max, item.dim), 0);
+    expect(memberLevel(front)).toBeCloseTo(1, 6);
+    expect(memberLevel(back)).toBeGreaterThanOrEqual(0.59);
+    expect(memberLevel(back)).toBeLessThanOrEqual(0.61);
+    // ⚠️ **反证**：把成员级改成恒 1 → 背对时 max(dim) = 1 → 这条断言**变红**。
+    expect(memberLevel(back)).toBeLessThan(memberLevel(front));
+  });
+
+  it('**逐件级**：成员级 = 1 时仍有项的 `dim` < 1；同成员内的 `dim` **不全相等**（两级结构）', () => {
+    // ⚠️ 成员**面向**相机（facing = 0）→ 成员级 = 1（相机看到的是正面，不压暗）。
+    const plan = makePlan({ material: makeFrontFacingMaterial(), camera: 'front', cues: ALL_CUES });
+    expect(plan.items.length).toBeGreaterThan(0);
+    // 逐件级**确实在压暗某些件**（否则这一层只有一个成员级 → 两级语义塌成一级）。
+    expect(plan.items.some((item) => item.dim < 1)).toBe(true);
+    // 逐件级的下界 = `BACK_DIM_SCALE`（0.6）→ 成员级 = 1 时 `dim` 落在 [0.6, 1]。
+    for (const item of plan.items) {
+      expect(item.dim).toBeGreaterThanOrEqual(0.6 - 1e-9);
+      expect(item.dim).toBeLessThanOrEqual(1 + 1e-9);
+    }
+    // ⚠️ **两级结构的直接证据**：同一成员内 `dim` **不全相等**（只有一级 → 全部相等）。
+    const distinct = new Set(plan.items.map((item) => item.dim));
+    expect(distinct.size).toBeGreaterThan(1);
+    // ⚠️ **反证**：把逐件级改成恒 1 → 没有 `dim < 1` 的项 → 这条断言**变红**。
   });
 });
