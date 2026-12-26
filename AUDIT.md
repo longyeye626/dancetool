@@ -5909,3 +5909,72 @@ No test files found, exiting with code 0        ← 静默通过，退出码 0
 顺序与基包的**规范 19 名顺序**在第 12 ~ 18 位**不一致** → 那几帧的二进制关节数据与 `joint_names` **错位**；
 不影响本批断言（新增用例只涉**可见性 / 入场 / 构图**，不用那几位的几何），但 **T09 出画前应当更正**。
 
+---
+
+## 附录 J.1：实施方执行记录（第三十五轮 AH1 整改批次 · 2026-12-26）
+
+> ⚠️ **本节只登记「实施方做了什么」** —— **AH1 的闭环判定归审计方**。
+> 第三十五轮的**原文**（§0.44 ~ §0.46 / §2J / §3J / §4.0J / §5J / §6J / §7L / 附录 J）**一字未改**；
+> §4.0J 落点台账的**状态列也未由实施方改动**（那是审计方的动作）。
+> → **复核入口**：`后台工具实施计划.md` 头部的「✅ 第三十五轮 AH1 整改记录」。
+
+**本棒是什么**：第三十五轮审计（AH1 ~ AH10）里**唯一的 P2** —— **AH1**：
+镜像 = **翻转投影矩阵的 x** → 屏幕上的**三角形缠绕方向反过来** → `FrontSide`（three.js 的默认值）被**背面剔除**
+→ **镜像视图里脚下的淡圆盘消失**，而且**不报错**。
+实施方早已给**人偶的 60 个网格**加了 `DoubleSide` 守卫（`figure.ts`），**漏了第 61 个**（地面投影圆盘）。
+
+**执行结果一览**
+
+| 编号 | 实施方落点 | 可证伪实测（破坏 → 变红 → 复原 → 绿） |
+|---|---|---|
+| **AH1** | `packages/material/src/player/scene.ts`（`shadowMaterial` 加 `side: THREE.DoubleSide` + 注释写明**为什么**：与 `figure.ts` 里人偶材质**同一个原因**）+ `packages/material/test/player-figure.test.ts`（新增 **3 例**守门断言，**未另起炉灶建新文件**） | 删掉 `side: THREE.DoubleSide` → `player-figure.test.ts` **2 红**（① 「场景里不得存在 `FrontSide` 网格」② 「地面投影圆盘：双面材质 + 镜像视图里仍然在场」）→ 复原 **295 绿** |
+
+**守门断言（3 例 · 全在既有测试文件里）**
+
+| # | 断言 | 判据分型 |
+|---|---|---|
+| ① | **运行期场景里不得存在 `FrontSide` 网格** —— 遍历 `assembly.scene` 的**每一个** `THREE.Mesh`、逐个材质查 `side`；含**非空断言**（网格数 > 0）且**强制地面投影圆盘必须在统计里**（否则这条断言管不到落点） | 拒绝型（对「单面材质」零容忍） |
+| ② | 地面投影圆盘 `ground-shadow:center`：**材质 `side === DoubleSide`** + **镜像视图里仍然在场**（`visible === true`） | 许可型 / 公式型 |
+| ③ | **镜像 = 翻转投影矩阵的 x** → 投影矩阵**行列式的符号翻转**（`sign(mirrored) === -sign(normal)`）—— 这正是「单面材质被剔掉」的**机制证据**（去掉翻转 → 断言即红） | 公式型 |
+
+**运行期 side 统计**（探针 `workspace/probe/ah1-side-probe.mjs` —— **只读探针，不入版本库**）
+
+    fixture = v1-minimal（成员 solo）
+    修复前：运行期网格总数 = 61 → DoubleSide 60 / FrontSide 1
+            非 DoubleSide 的网格 = [{"name":"ground-shadow:solo","side":"FrontSide"}]
+            地面投影圆盘: name=ground-shadow:solo side=FrontSide visible=true
+    修复后：运行期网格总数 = 61 → DoubleSide 61 / FrontSide 0
+            非 DoubleSide 的网格 = []
+            地面投影圆盘: name=ground-shadow:solo side=DoubleSide visible=true
+    镜像态（mirror = true）：修复后同为 DoubleSide 61 / FrontSide 0
+
+⚠️ **与审计原文的数字逐项对上**：61 个网格、`DoubleSide` 60 / `FrontSide` 1、那 1 个的 `name` = `ground-shadow:solo`。
+
+**「镜像视图里影子仍在」的立论（无 WebGL 条件下的诚实口径）**
+本环境**没有浏览器 / 没有 WebGL 上下文** → **本棒没有截过任何真实画面**（**不声称截图**）。立论由三部分组成：
+① **运行期实测**：镜像态与非镜像态下，地面投影圆盘的 `material.side` 均为 `DoubleSide`（探针输出）；
+② **代码路径**：背面剔除发生在**渲染阶段**（three.js 按材质的 `side` 与**屏幕上的缠绕方向**判定），
+   而缠绕反向由 `scene.ts` 的 `applyProjection()`（翻转 `projectionMatrix.elements[0]`）造成 ——
+   **同一处机制**早已把人偶的 60 个网格逼成 `DoubleSide`（`figure.ts` 的注释写明了这一点，本棒第 ③ 条断言把它钉成可证伪）；
+③ **可证伪**：把 `side` 改回默认 → ① 立刻变红（**已实测**：2 红），探针同时复现审计原文的 `FrontSide` 计数。
+
+**整改批次的自测结果**
+
+    门禁 20 步 = 17 通过 / 3 跳过 / 0 失败（跳过：① 视觉回归 / ② parity / ③ 线上渲染器校验 —— 各自原因已打印）
+    TS 单测：@material/material 15 文件 / 295 用例 + tool-web 1 文件 / 7 用例
+    TS 类型检查：pnpm -F @material/material typecheck → 退出码 0
+    基线同批更新：scripts/gate-baseline.json → @material/material **292 → 295 用例**（文件数 15 → 15 不变；note 追加本批 3 例的说明）
+
+**数据契约**：**零变化** —— `schema/material.schema.json` **未动**、生成物**未动**、`schema_version` 仍为 **1**；
+**运行期依赖集合不变**（`{ajv, ajv-formats, three}`）；`packages/material/fixtures/**` **未动**；
+`packages/material/test/helpers/player-package.ts` 的 `JOINTS` 顺序**未动**（审计 **AE5** 判定的误报 —— 改了会造成二进制 ↔ `joint_names` 错位）；
+R1 ~ R21 **未动**；`scripts/check.mjs` 的**白名单 / 门禁规则未动**（本棒**未新增**门禁步骤）。
+
+⚠️ **本棒未做（范围外 · 登记给下一棒）**：
+① **AH2 ~ AH10**（全 P3）**一条都没动**（审计 §5J 的 A / B / C / D 分组不变）；
+② **README.md 的「最新审计轮次」指针**仍写**第三十四轮**（审计 §5J 的 D 组把它留给实施方在下一批**文档**批次同步 —— 本棒是**代码**批次，未顺手改）；
+③ **真实 WebGL 出画未验**（本环境无 DOM / 无 WebGL）；
+④ **T10 的视觉基线 / 门禁 ① 转常开 / 镜像守门 ①** 未做（属 T10）；
+⑤ 本棒**未**在全新 CRLF clone 上重跑门禁。
+
+

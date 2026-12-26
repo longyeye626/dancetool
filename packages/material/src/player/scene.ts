@@ -162,6 +162,12 @@ export function createSceneAssembly(
     transparent: true,
     opacity: 0.35,
     depthWrite: false,
+    // ⚠️ **必须 `DoubleSide`**（审计 **AH1 · P2**）：
+    //   镜像是**翻转投影矩阵的 x** 实现的（见 `applyProjection()`）→ 屏幕上的
+    //   **三角形缠绕方向会反过来** → three.js 的默认值 `FrontSide` 会把圆盘
+    //   **背面剔除** → **镜像视图里脚下的淡圆盘消失**，而且**不报错**。
+    //   与 `figure.ts` 里人偶材质必须 `DoubleSide` 是**同一个原因**（同一处镜像机制）。
+    side: THREE.DoubleSide,
   });
   const shadows: THREE.Object3D[] = [];
   for (const figure of figures) {

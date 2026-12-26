@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 
 import { THEME_COLORS } from '@material/material/core/model';
 import type { Material as MaterialPackage } from '@material/material/core/model';
+import { resolveCameraPose } from '../src/player/camera';
 import { resolvePresentation } from '../src/player/presentation';
 import { createSceneAssembly, type SceneAssembly } from '../src/player/scene';
 import { createViewState, type ViewState } from '../src/player/view-state';
@@ -371,5 +372,71 @@ describe('场景装配 · 颜色与降级', () => {
     const root = assembly.figures[0]?.rootNode;
     expect(disc?.position.x).toBeCloseTo(root?.position.x ?? 0, 6);
     expect(disc?.position.z).toBeCloseTo(root?.position.z ?? 0, 6);
+  });
+});
+
+/**
+ * 收集运行期场景里的**所有网格**（含地面投影圆盘）。
+ *
+ * @param assembly 场景装配
+ * @returns 网格列表
+ */
+function meshesOf(assembly: SceneAssembly): readonly THREE.Mesh[] {
+  const meshes: THREE.Mesh[] = [];
+  assembly.scene.traverse((object) => {
+    if (object instanceof THREE.Mesh) meshes.push(object);
+  });
+  return meshes;
+}
+
+describe('场景装配 · 材质侧向（审计 AH1 · P2）', () => {
+  it('**运行期场景里不得存在 `FrontSide` 网格**（镜像 = 翻转投影矩阵 → 缠绕反向 → 单面材质被剔掉，且不报错）', () => {
+    const assembly = assemble(makePlayerMaterial(), createViewState(), 'mid');
+    const meshes = meshesOf(assembly);
+    // ⚠️ **非空断言**（否则「空集合的 every 恒真」= 假绿）。
+    expect(meshes.length).toBeGreaterThan(0);
+    // ⚠️ **地面投影圆盘必须在这份统计里**（否则这条断言根本管不到 AH1 的落点）。
+    const disc = meshes.find((mesh) => mesh.name.startsWith('ground-shadow:'));
+    expect(disc).toBeDefined();
+    const offenders: string[] = [];
+    for (const mesh of meshes) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        if (material.side !== THREE.DoubleSide) {
+          offenders.push(`${mesh.name}:${material.type}`);
+        }
+      }
+    }
+    // ⚠️ **反例**：把 `scene.ts` 的 `shadowMaterial` 改回默认（`FrontSide`）→ 这里**必红**。
+    expect(offenders).toEqual([]);
+  });
+
+  it('地面投影圆盘：**双面材质** + 镜像视图里**仍然在场**（不是被剔掉的那第 61 个网格）', () => {
+    const view = createViewState({ mirror: true });
+    const presentation = resolvePresentation(view, 'mid');
+    const assembly = assemble(makePlayerMaterial(), view, 'mid');
+    assembly.update(0, presentation);
+    const disc = assembly.scene.getObjectByName('ground-shadow:center');
+    expect(disc).toBeDefined();
+    const mesh = disc as THREE.Mesh;
+    // ⚠️ 材质是**双面** → 镜像后缠绕反向**不会**把它剔掉（AH1 的修复点）。
+    const discMaterial = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    expect(discMaterial?.side).toBe(THREE.DoubleSide);
+    // 圆盘**确实在场景里、且可见**（剔除发生在渲染阶段 → 可见性这一层不受影响）。
+    expect(mesh.visible).toBe(true);
+  });
+
+  it('**镜像 = 翻转投影矩阵的 x** → 投影矩阵行列式的**符号翻转**（单面材质被剔掉的机制证据）', () => {
+    const material = makePlayerMaterial();
+    const assembly = assemble(material, createViewState(), 'mid');
+    const pose = resolveCameraPose('front', material, 0);
+    assembly.setCameraPose(pose, false);
+    const normal = assembly.camera.projectionMatrix.determinant();
+    assembly.setCameraPose(pose, true);
+    const mirrored = assembly.camera.projectionMatrix.determinant();
+    expect(normal).not.toBe(0);
+    expect(mirrored).not.toBe(0);
+    // ⚠️ **符号翻转 = 缠绕反向** → 这正是「材质必须 `DoubleSide`」的由来。
+    expect(Math.sign(mirrored)).toBe(-Math.sign(normal));
   });
 });
