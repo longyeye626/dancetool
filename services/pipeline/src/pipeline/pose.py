@@ -29,6 +29,10 @@
   （否则本模块无从启动）→ 它**只落本机缓存目录**（**不进仓库 / 不进素材包 / 不进 CDN**），
   **缓存命中即不联网**；未命中时**明确下载**，下载失败**明确抛错**（不静默）。
   ⚠️ 该例外的登记见 `实施方案.md` §5.5。
+* **权重身份要可追**（第四十四轮 **AQ4**）：URL **钉版本化路径**（`float16/1/`，**不写 `latest`**）
+  + 缓存文件名**带版本段**（缓存命中即意味着字节来自那条 URL）+ 作业记录
+  （`jobs/<id>/pose.json`）里记 **`model_url`** 与 **`model_sha256`**
+  → 「当时用的哪份权重」**查得到**（`scale` 会写进 `.bin` → 权重不可复现 = 数据不可复现）。
 
 **依赖**：`mediapipe`（**Apache-2.0**，姿态估计模型，R1 / R2 无冲突）、`av`（PyAV，
 BSD 类，**纯解码**，不含任何模型权重）、`numpy`（BSD-3-Clause）。
@@ -36,6 +40,7 @@ BSD 类，**纯解码**，不含任何模型权重）、`numpy`（BSD-3-Clause�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -57,6 +62,7 @@ __all__ = [
     "DEFAULT_MODEL_NAME",
     "MODEL_ASSET_URLS",
     "MODEL_CACHE_ENV_VAR",
+    "MODEL_VERSION",
     "DecodedFrame",
     "FrameLandmarker",
     "MediaPipeFrameLandmarker",
@@ -74,11 +80,21 @@ __all__ = [
     "iter_decoded_frames",
     "model_asset_filename",
     "model_cache_dir",
+    "model_file_sha256",
     "resolve_model_path",
     "write_pose_job",
 ]
 
-#: MediaPipe PoseLandmarker 的**模型档位** → 官方下载地址（`float16`）。
+#: 模型权重的**版本段**（URL 里的那一段）—— **写死**，**不写 `latest`**（第四十四轮 **AQ4**）。
+#:
+#: ⚠️ **为什么不能写 `latest`**：`latest` 会随时间指向**不同的权重** → 同一段素材
+#: **跨时间 / 跨机器**可能用**不同的权重** → 关节坐标不同 → 而 `scale` **会写进 `.bin`**
+#: → **包里查不到当时用的哪份权重**（**不报错**）。
+#: ⚠️ **实测**（2026-12-27）：`float16/latest/` 与 `float16/1/` 的**字节不同**（大小相同、哈希不同）
+#: → 「钉版本」不是形式主义，它**真的**换了权重。
+MODEL_VERSION: Final[str] = "1"
+
+#: MediaPipe PoseLandmarker 的**模型档位** → 官方下载地址（`float16` + **版本段**）。
 #:
 #: ⚠️ **权重只进本机缓存**（`model_cache_dir`）：**不进仓库 / 不进素材包 / 不进 CDN**
 #: （`AGENTS.md` §5 规则 2 / §6）。
@@ -86,15 +102,15 @@ MODEL_ASSET_URLS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "lite": (
             "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-            "pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
+            f"pose_landmarker_lite/float16/{MODEL_VERSION}/pose_landmarker_lite.task"
         ),
         "full": (
             "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-            "pose_landmarker_full/float16/latest/pose_landmarker_full.task"
+            f"pose_landmarker_full/float16/{MODEL_VERSION}/pose_landmarker_full.task"
         ),
         "heavy": (
             "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-            "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
+            f"pose_landmarker_heavy/float16/{MODEL_VERSION}/pose_landmarker_heavy.task"
         ),
     }
 )
@@ -198,12 +214,16 @@ class PoseTrack:
     :param frames: 逐帧读数
     :param model_name: 用的模型档位
     :param source: 源视频路径（**仅记录**，不进素材包）
+    :param model_url: 权重下载 URL（**版本化**；`None` = 本机没有那份权重）
+    :param model_sha256: 权重字节的 sha256（**身份登记**；`None` = 没拿到权重）
     """
 
     fps: int
     frames: tuple[PoseFrameRecord, ...]
     model_name: str
     source: str
+    model_url: str | None = None
+    model_sha256: str | None = None
 
     @property
     def frame_count(self) -> int:
@@ -221,6 +241,9 @@ class PoseTrack:
             "fps": self.fps,
             "frame_count": self.frame_count,
             "model": self.model_name,
+            # 权重身份（第四十四轮 AQ4）：**当时用的哪份权重**要查得到 → URL + sha256
+            "model_url": self.model_url,
+            "model_sha256": self.model_sha256,
             "source": self.source,
             "joint_names": list(JOINT_NAMES),
             "frames": [
@@ -273,7 +296,11 @@ def model_cache_dir(explicit: Path | str | None = None) -> Path:
 
 
 def model_asset_filename(name: str) -> str:
-    """模型档位 → 缓存里的文件名。
+    """模型档位 → 缓存里的文件名（**带版本段**）。
+
+    ⚠️ **为什么文件名要带版本段**（第四十四轮 **AQ4**）：缓存命中即意味着**字节来自那条 URL**
+    → 作业记录里记的 `model_url` 与**实际用的字节**永远对得上（不各说各话）。
+    ⚠️ 代价：旧缓存（无版本段的文件名）**不再命中** → 首次运行会重下一次权重。
 
     :param name: 档位（`lite` / `full` / `heavy`）
     :returns: 文件名
@@ -281,7 +308,21 @@ def model_asset_filename(name: str) -> str:
     """
     if name not in MODEL_ASSET_URLS:
         raise KeyError(f"未知的模型档位：{name!r}（可选：{sorted(MODEL_ASSET_URLS)}）")
-    return f"pose_landmarker_{name}.task"
+    return f"pose_landmarker_{name}_v{MODEL_VERSION}.task"
+
+
+def model_file_sha256(path: Path) -> str:
+    """权重文件的 **sha256**（十六进制）—— 权重身份登记用。
+
+    :param path: 权重文件路径
+    :returns: sha256（十六进制）
+    :raises OSError: 读不动文件时
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def resolve_model_path(
@@ -540,12 +581,21 @@ def extract_pose(
 
     fps = resolve_target_fps(source_fps)
     detector = landmarker
+    asset_path: Path | None
     if detector is None:
+        # 先把权重落定（缓存命中即不联网；未命中则明确下载）→ 下面据此登记**权重身份**。
+        asset_path = ensure_model(model_name, cache_dir=cache_dir, allow_download=allow_download)
         detector = build_mediapipe_landmarker(
             model_name=model_name,
             cache_dir=cache_dir,
             allow_download=allow_download,
         )
+    else:
+        # 注入解算器（单测的接缝）→ 权重若在本机缓存里就登记它的身份，否则记 `None`。
+        asset_path = resolve_model_path(model_name, cache_dir=cache_dir)
+
+    model_url = MODEL_ASSET_URLS.get(model_name)
+    model_sha256 = model_file_sha256(asset_path) if asset_path is not None else None
 
     frames: list[PoseFrameRecord] = []
     for decoded in iter_decoded_frames(video_path, fps=fps):
@@ -581,6 +631,8 @@ def extract_pose(
         frames=tuple(frames),
         model_name=model_name,
         source=str(video_path),
+        model_url=model_url,
+        model_sha256=model_sha256,
     )
 
 

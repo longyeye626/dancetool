@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
+import subprocess
 import threading
 from collections.abc import Iterator, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +31,8 @@ from pipeline import pose
 from pipeline.ingest import resolve_target_fps
 from pipeline.joints import JOINT_NAMES, MpLandmark
 from pipeline.pose import (
+    MODEL_ASSET_URLS,
+    MODEL_VERSION,
     ModelDownloadError,
     ModelNotFoundError,
     PoseTrack,
@@ -36,11 +40,13 @@ from pipeline.pose import (
     ensure_model,
     extract_pose,
     iter_decoded_frames,
+    model_asset_filename,
     model_cache_dir,
     resolve_model_path,
     write_pose_job,
 )
 from pipeline.store import SourceLeakError, Workspace
+from source_guards import assert_no_identifier_matching, assert_no_rotation_entry
 from synthetic_pose import (
     EXPECTED_PROJECT_POSITIONS,
     mp_landmarks_from_project,
@@ -163,12 +169,12 @@ def test_cached_model_does_not_go_online(tmp_path: Path, monkeypatch: pytest.Mon
     """**缓存命中 → 不联网**（证据：`urlopen` 被换成「一调用就炸」）。"""
     cache = tmp_path / "cache"
     cache.mkdir()
-    (cache / "pose_landmarker_lite.task").write_bytes(b"cached-model")
+    (cache / model_asset_filename("lite")).write_bytes(b"cached-model")
     _no_network(monkeypatch)
 
     path = ensure_model("lite", cache_dir=cache)
 
-    assert path == cache / "pose_landmarker_lite.task"
+    assert path == cache / model_asset_filename("lite")
     assert path.read_bytes() == b"cached-model"
 
 
@@ -189,7 +195,7 @@ def test_model_is_downloaded_once_and_then_served_from_cache(
     first = ensure_model("lite", cache_dir=cache)
     second = ensure_model("lite", cache_dir=cache)
 
-    assert first == second == cache / "pose_landmarker_lite.task"
+    assert first == second == cache / model_asset_filename("lite")
     assert first.read_bytes() == _CountingHandler.payload
     assert _CountingHandler.hits == 1, "第二次不该再下载（缓存命中）"
 
@@ -208,8 +214,8 @@ def test_download_failure_raises_explicitly(
         cache = tmp_path / "cache"
         with pytest.raises(ModelDownloadError):
             ensure_model("lite", cache_dir=cache)
-        assert not (cache / "pose_landmarker_lite.task").exists()
-        assert not (cache / "pose_landmarker_lite.task.part").exists()
+        assert not (cache / model_asset_filename("lite")).exists()
+        assert not (cache / f"{model_asset_filename('lite')}.part").exists()
 
 
 # ------------------------------------------------- ④ PyAV 解码 + VIDEO 模式时间戳
@@ -379,9 +385,77 @@ def test_pose_does_not_read_the_beat_products() -> None:
 
 
 def test_pose_does_not_implement_stage_rotation() -> None:
-    """**`stage_rotation` 是 T17 的活**（整帧旋转）—— 本棒**不做**（别抢）。"""
-    text = (SRC_DIR / "pose.py").read_text(encoding="utf-8")
-    assert "stage_rotation" not in text
+    """**`stage_rotation` 是 T17 的活**（整帧旋转）—— 本棒**不做**（别抢）。
+
+    ⚠️ **大小写不敏感 + 行为级**（第四十四轮 **AQ5**：原先的子串匹配能被 `STAGE_ROTATION` 绕过）。
+    """
+    assert_no_identifier_matching(
+        SRC_DIR / "pose.py", r"rotation|yaw|heading|azimuth", "stage_rotation 属 T17"
+    )
+    assert_no_rotation_entry(pose, "stage_rotation 属 T17")
+
+
+def test_pose_uses_the_video_running_mode() -> None:
+    """**VIDEO 模式，不是 IMAGE 模式**（红线）—— **默认门禁就会红**（第四十四轮 **AQ3**）。
+
+    ⚠️ 这条是**源码级**守卫：原先唯一的守门用例带着
+    `@pytest.mark.skipif(os.environ.get("DANCETOOL_RUN_MEDIAPIPE_TESTS") != "1")`
+    → **默认门禁（`check.mjs` 跑的就是 `pytest -q`，不设该变量）根本不执行它**
+    → 一条**红线条级**的约束在 CI 里**没有任何断言在守**。
+    """
+    text = (SRC_DIR / "pose.py").read_text(encoding="utf-8").lower()
+    assert "runningmode.video" in text, "姿态必须跑在 VIDEO 模式"
+    assert "runningmode.image" not in text, "IMAGE 模式与 VIDEO 模式结果不同 → 改了就红"
+
+
+def test_model_weights_never_enter_the_repository() -> None:
+    """**`.task` 不进仓库**这条边界**有断言在守**（第四十四轮 **AQ6**）。
+
+    ⚠️ 原先这条边界只由仓根 `.gitignore` **被动**兜底（被人顺手删一行就失效）
+    → 现在**两头都断言**：`.gitignore` 里**含** `*.task`，且**索引里没有** `*.task`。
+    """
+    repo_root = Path(__file__).resolve().parents[3]
+    gitignore = (repo_root / ".gitignore").read_text(encoding="utf-8")
+    gitignore_lines = {line.strip() for line in gitignore.splitlines()}
+    assert "*.task" in gitignore_lines, (
+        "`.gitignore` 必须含一行 `*.task`（权重不入库的最后一道防线）"
+    )
+
+    result = subprocess.run(
+        ["git", "ls-files"], cwd=repo_root, capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0:
+        pytest.skip(f"git 不可用，跳过仓库清单检查：{result.stderr.strip()}")
+    offenders = [line for line in result.stdout.splitlines() if line.endswith(".task")]
+    assert offenders == [], f"权重文件进了版本库：{offenders}"
+
+
+def test_model_urls_are_version_pinned() -> None:
+    """**权重 URL 钉版本**（第四十四轮 **AQ4**）—— **不写 `latest`**。"""
+    for name, url in MODEL_ASSET_URLS.items():
+        assert "/latest/" not in url, name
+        assert f"/float16/{MODEL_VERSION}/" in url, name
+        assert url.endswith(f"pose_landmarker_{name}.task"), name
+
+
+def test_pose_job_records_the_model_identity(tmp_path: Path) -> None:
+    """**权重身份要可追**（第四十四轮 **AQ4**）：`pose.json` 里记 `model_url` + `model_sha256`。"""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    weights = cache / model_asset_filename("full")
+    weights.write_bytes(b"fake-weights")
+    video = write_synthetic_video(tmp_path / "clip.mp4", frames=2, fps=30)
+    workspace = Workspace(tmp_path / "ws")
+
+    track = extract_pose(
+        video, source_fps=30, landmarker=_FakeLandmarker(), model_name="full", cache_dir=cache
+    )
+    path = write_pose_job(workspace=workspace, job_id="job_001", track=track)
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["model"] == "full"
+    assert payload["model_url"] == MODEL_ASSET_URLS["full"]
+    assert payload["model_sha256"] == hashlib.sha256(b"fake-weights").hexdigest()
 
 
 # ------------------------------------------------- 可选：真 MediaPipe 推理
