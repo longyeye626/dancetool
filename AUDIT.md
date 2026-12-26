@@ -8915,3 +8915,171 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
 · **「音乐真中断」阈值由本实现自定**（2 × 拍间隔中位数）—— 规格只说「大间隔」、**没给数**；
 · **`beats.json` 尚未被任何下游消费**（组装属 T18）；**`downbeats` 的降级分支**在真实链路里几乎不会触发（DP 总会选出强拍）。
 
+---
+
+## 附录 T.1：实施方执行记录（第四十二轮 **T12 整改批次** · 2026-12-27）
+
+> ⚠️ **本节只登记「实施方做了什么」** —— **闭环判定归审计方**。
+> 第四十二轮的**原文**（编号段 `AO`）**一字未改**；§7U 未清项台账的**状态列**也**未由实施方改动**。
+> → **复核入口**：`后台工具实施计划.md` 头部的「✅ T12 整改批次实施记录」。
+
+**本棒是什么**：**T12 整改批次** —— 清 **AO1 / AO2**（两条限期 P2）+ **AN1**（上轮残留 P2）+ **八条 P3**（AO3 ~ AO10）。
+**前置**：第四十二轮审计结论 = **T12 ✅ 通过 → T13（姿态）可以开工**；
+AO1 / AO2 的清账期限是 **T18 开工前**，AN1 是 **T14 开工前 / 最迟 T19** → 本棒**提前**清完（**不阻塞 T13**）。
+
+**红线顺序**：本棒**触规格**（`实施方案.md` §5.5.2 的 ②④⑤⑦ + §5.5 的联网口径）→
+按 `AGENTS.md` §11 的三步执行：**先 `实施方案.md`（第 1 步 ✓）→ 再 `AGENTS.md`（第 2 步 ✓ · **只澄清**）→ 最后代码（第 3 步 ✓）**。
+**数据契约零变化**（schema **未动**、生成物**未重生成**、`schema_version` 仍为 **1**、R1 ~ R21 **一条未动**、
+`packages/material/**` **未动**、`scripts/check.mjs` **未动**）。
+
+**落点（分块）**
+
+| 块 | 文件 |
+|---|---|
+| **规格（第 1 步）** | `实施方案.md` —— §5.5.2 的 ②（平局取更早）/ ④（漂移基准 · 检测值 · 搜索窗 · hop · 边界比较）/ ⑤（大间隔倍数 · 组边界落点 · 跳号 · 断点载体）/ ⑦（指向 ⑤）+ §5.5（阶段 ② 的联网口径）+ §12 待定（漂移载体条目同步） |
+| **红线 · 只澄清（第 2 步）** | `AGENTS.md` —— §9 数据 checklist **三条**（漂移基准同源 / 大间隔覆盖整段拍点 / 断点后跳号）+ §12 变更记录**新增本批次条目**（写明「为什么原表述不再适用」） |
+| **AO1 / AO2 + 八条 P3（第 3 步）** | `services/pipeline/src/pipeline/beats.py` + `services/pipeline/tests/test_beats.py` + `services/pipeline/tests/synthetic_audio.py` |
+| **AN1（第 3 步）** | `services/pipeline/src/pipeline/store.py` + `services/pipeline/src/pipeline/ingest.py` + `services/pipeline/tests/test_store.py` + `services/pipeline/tests/test_ingest.py` |
+| **登记** | `后台工具实施计划.md`（头部一句指针 + **附录 B 的 T18 / T23** + 「T12 整改批次实施记录」段）、本附录、`README.md`（阶段状态指针） |
+
+**逐条落点与证据**
+
+| 编号 | 改了什么 | 证据（可证伪） |
+|---|---|---|
+| **AO1**（P2） | `beats.py`：**漂移基准**由「`offset + 拍序号 × 60/bpm`」改为 **实际检出的那一拍**（`theoretical_beat_time(beat, beats=…)` → `beats[beat_index]`，**与 `beats[]` 同源**）；**检测值**改用**短窗能量**（16 ms 窗 RMS）的**宽窗**峰值（半径 = min(128 ms, 半拍间隔)）；新增 `measure_drift()`（测量）与 `detect_drift_markers()`（判定）**分离**；`detect_beats()` 新增 `drift_threshold` 参数 | ① **完美 120 BPM 网格（30 s）→ 零标记**（旧基准实测 **11 个**）；② **强拍重音延后 100 ms → 标记数 0 → 1**（drift ≈ **0.104 s**）；③ **延后 30 ms → 偏移量可测（0.032 s）**，按 50 ms 的规格阈值**不标记**（旧实现的窄窗 ±8 ms **根本测不到**） |
+| **AO2**（P2） | `beats.py`：大间隔判定改到**整段拍点**上做（`find_breaks()`）；成组时判「**这一组的时间跨度 `[beats[beat_start], beats[beat_end+1]]` 里有没有大间隔**」—— **组内落点与组边界落点同一判据**；跨过大间隔的组**不编造**，下一组从**断点之后的第一拍**续接 | **组内断点**（拍 4→5）与**组边界断点**（拍 7→8）→ **各只编造一个组**，**时长都是 4.0 s**（旧口径的组边界落点：时长 **8.5 s**，静默被整段吞进一组）；「没有任何组的时间跨度跨过大间隔」的反例 |
+| **AO3**（P3） | `beats.py`：新增 `BeatBreak` 与 `BeatGrid.breaks`；`to_job_dict()` 落 `breaks[]`（`{beat_index, gap_start, gap_end, gap_seconds}`）；**不进包**（schema 的 `beats` 块是 `additionalProperties: false`） | 单测断言 `to_job_dict()["breaks"]` 有内容、且 `"breaks" not in to_package_dict()`；变异「断点不进作业记录」→ **变红** |
+| **AO4**（P3） | `beats.py`：新增 `BeatGrid.to_annotations_cues()`（**半拍标注点唯一的进包通道**）；`to_package_dict()` 的 docstring 写明「cues 不在本块内（`beats` 块塞不进去）→ 由组装器写进 `annotations.cues`」；**计划附录 B 的 T18 条目**补「组装时把 `grid.cues` 写进 `annotations.cues`」 | 单测断言 `to_annotations_cues()` 的内容 + `to_job_dict()["cues"]` 与之一致 + `"cues" not in to_package_dict()`；变异「通道返回空」→ **变红** |
+| **AO5**（P3） | **五条自定口径**全部写进 `实施方案.md` §5.5.2（① 平局取更早 ② 大间隔 = 2 × 拍间隔中位数 ③ 漂移基准 ④ 分析 hop = 128 帧 ⑤ 断点后跳号）+ 代码与规格**一致** | ① 平局取更早（既有反例）；② 「1 × 间隔**不算**断点 / 2 × 以上算」的反例 + `BREAK_GAP_RATIO == 2.0`；③ 基准 = `beats[beat_index]` 的反例；④ `ANALYSIS_HOP_LENGTH = 128`；⑤ 「被丢弃的组**消耗掉自己的编号**」的反例（断点后第一个组编号 = **2**） |
+| **AO6**（P3） | `beats.py`：阈值比较用**取整到微秒后的 drift 值**（`_round_time`），不再用原始浮点 | **三档边界反例**：起音 1.049 → 偏差 0.049 → **不标记**；1.05 → 0.05 → **不标记**；1.051 → 0.051 → **标记**；另附「`abs((1.0+0.05)-1.0) = 0.050000000000000044`」的浮点残渣断言；变异「`>` 改 `>=`」与「不取整」**各自变红** |
+| **AO7**（P3） | 补 **5 条断言**：① `bpm` 与 `beats[]` 的相邻间隔自洽（±1%）；② `offset == beats[0]`；③ `downbeats` **无重复**（含纯函数侧的「两个脉冲吸到同一拍只留一次」）；④ 「大间隔 = 2 × 中位间隔」的反例；⑤ **弱拍起始**端到端（首个强拍不在拍 0 → 锚点前的拍不编造组） | 五条反例全部**变红可复现**（变异矩阵 M-AO7a / M-AO7b / M-AO7c + M-AO5a） |
+| **AO8**（P3） | **计划附录 B 的 T23 条目**补：「**改拍点时间 → 只改该拍时间；所属 8 拍组的 `start/end` 由首末拍点时间重算；`beat_start/beat_end` 不变**」（§5.5.2 ⑥） | 读计划即证（本棒**未实现**该入口 —— 属 T23） |
+| **AO9**（P3） | `实施方案.md` §5.5 登记「**阶段 ② 除「① 导入」按用户给的 URL 取源片外一律不联网；不得调用任何库自带的「下载示例数据」接口**」；`beats.py` 的模块 docstring 写明「只调算法接口」；新增单测**扫源码**守住 | grep 证据见下（**分析步骤零命中**；`ingest.py` 的 `urllib.request.urlopen` 是「① 导入」的**唯一**合法联网点） |
+| **AO10**（P3） | `beats.py`：`group_eight_counts()` 与 `find_breaks()` **复用 `_assert_strictly_ascending()`**（非升序 → `BeatDetectionError`） | 反例：非升序拍点 → 明确抛错（**不再**产出 `end < start` 的非法组）；变异「两处守卫都拆掉」→ **变红** |
+| **AN1**（P2） | `store.py`：源片判据补**内容判据**（`looks_like_video()`：ISO-BMFF / Matroska / AVI / FLV / Ogg / ASF / MXF / MPEG-PS / MPEG-TS 的**文件头魔数**）→ `find_video_files()` = 后缀 **或** 内容；新增「**无法判定 ⇒ 拒绝放行**」（`MATERIAL_ALLOWED_SUFFIXES` + `find_disallowed_artifacts()` + `UnrecognizedArtifactError`）。`ingest.py`：**守卫②改检源片的原始路径**（用户给的那个路径）且**在拷贝之前**执行；拷贝落点与代理视频两处守卫标注为**防御性冗余** | ① **改名过的（非白名单后缀）视频放进 `materials/` → 走导入编排**抛 `SourceLeakError`**；② **无法判定的文件** → 抛 `UnrecognizedArtifactError`；③ **源片的原始路径在 `materials/` 里**（且**看不出**是视频）→ **拷贝之前**就抛错，**没有被复制进 `jobs/`**；④ **已知制品**（`package.json` / `motion/*.bin` / `cover.jpg` / `license/*.pdf`）→ **放行**；⑤ 变异「去掉内容判据」「去掉拒绝放行」「守卫②改检落点」→ **各自变红** |
+
+**实测（可证伪）**
+
+1. **AO1 · 完美 120 BPM 网格 → 零漂移标记**（30 s 的 click 轨；旧基准实测 **11 个**）：
+
+   ```text
+   bpm = 120.967742   拍点数 = 59   强拍数 = 15
+   漂移标记数 = 0   → ()
+   ```
+
+2. **AO1 · 真漂移 → 检出**（强拍重音延后 **100 ms**）：
+
+   ```text
+   基准标记数 = 0   目标强拍 = 5.0160 s
+   延后 100 ms → 标记数 = 1
+       {'beat_index': 9, 'detected_time': 5.12, 'theoretical_time': 5.016, 'drift': 0.104}
+   ```
+
+3. **AO1 · 阈值以下的偏移也测得出**（延后 **30 ms**；旧实现的窄窗 ±8 ms **根本测不到**）：
+
+   ```text
+   默认阈值（50 ms）→ 标记数 = 0
+   阈值调低到 20 ms → 标记数 = 1
+       {'beat_index': 9, 'detected_time': 5.048, 'theoretical_time': 5.016, 'drift': 0.032}
+   ```
+
+   ⚠️ **口径说明（如实登记）**：**30 ms < 50 ms 的规格阈值**（`实施方案.md` §5.5.2 ④ / AO6 的三档边界）
+   → **按规格不产生漂移标记**；本棒**没有**擅自把阈值降到 30 ms（那会与 AO6 的三档边界冲突）。
+   **「检出」体现在「偏移量被测出来」**（0.032 s，旧实现恒为 0）→ 若要让 30 ms 也**标记**，
+   须把 §5.5.2 ④ 的阈值改到 ≤ 30 ms —— 那是**规格变更**，须走 `AGENTS.md` §11 三步，**留给项目裁决**。
+
+4. **AO6 · 漂移阈值的三档边界**：
+
+   ```text
+   起音 1.049  →  偏差 0.049 s  →  标记数 0
+   起音 1.05   →  偏差 0.05  s  →  标记数 0
+   起音 1.051  →  偏差 0.051 s  →  标记数 1
+   浮点残渣：abs((1.0 + 0.05) - 1.0) = 0.050000000000000044  （> 0.05 → 不取整就会被误判）
+   ```
+
+5. **AO2 · 断点落在组内 / 组边界 → 行为一致**：
+
+   ```text
+   组内断点（拍 4→5）:
+       组 2: beat [5, 12]  start = 5.0  end = 9.0  时长 = 4.0 s
+   组边界断点（拍 7→8）:
+       组 2: beat [8, 15]  start = 8.5  end = 12.5  时长 = 4.0 s
+   ```
+
+6. **AN1 · 三种情形都在导入编排上抛错**：
+
+   ```text
+   改名过的源片躺在 materials/：
+       ✅ 抛错：SourceLeakError: materials/ 下出现了视频文件（源片不得进素材库）：…\raw_source.dat
+   无法判定的文件在 materials/：
+       ✅ 抛错：UnrecognizedArtifactError: materials/ 下出现了无法判定的文件（不是已知制品 → **拒绝放行**，
+           以免源片留在长期库）：…\mystery.dat（若确属新制品类型，请显式登记到 `MATERIAL_ALLOWED_SUFFIXES`）
+   源片的原始路径就在 materials/：
+       ✅ 抛错：SourceLeakError: 源片不得出现在 materials/ 下：…\motion\clip.bin
+       源片有没有被复制进 jobs/ ：False
+   ```
+
+7. **AO9 · 联网通道 grep**（`services/` 全量 + 分析步骤单文件）：
+
+   ```text
+   --- services/ 全量（命中项逐条列出）---
+   .\pipeline\tests\test_beats.py:737,743~747   ← **守卫本身**（禁用的 token 清单）
+   .\pipeline\tests\test_ingest.py:443          ← 注释里的 `urlopen` 一词
+   .\pipeline\src\pipeline\ingest.py:439,446    ← **「① 导入」的链接下载**（唯一合法联网点）
+   .\pipeline\src\pipeline\beats.py:37          ← **文档串里的说明文字**（不是调用）
+   --- beats.py（import urllib|urlopen(|requests.|httpx.|pooch|librosa.util）---
+   beats.py:37   ← 仅文档串提及，无任何调用
+   --- audio.py ---
+   No matches found
+   ```
+
+8. **变异矩阵（改坏 → 变红 → 复原 → 绿）**：**19 条变异，存活 0 条**。
+
+   ```text
+   变红 ✓  M-AO1a 漂移基准改成「全局线性反推」（不是实际检出的那一拍）
+   变红 ✓  M-AO1b 漂移搜索窗改回窄窗（±1 帧）
+   变红 ✓  M-AO1c 检测值改回 onset 强度包络（幅度不可比）
+   变红 ✓  M-AO2 大间隔只在候选组的 8 拍之内找（组边界落点看不见）
+   变红 ✓  M-AO3 断点不进作业记录（载体丢失）
+   变红 ✓  M-AO4 cue 的进包通道返回空（半拍静默丢失）
+   变红 ✓  M-AO5a 大间隔倍数 2× → 1×
+   变红 ✓  M-AO5b 断点后编号不跳号（被丢弃的组不占号）
+   变红 ✓  M-AO6a 阈值比较改成 >=
+   变红 ✓  M-AO6b 边界比较改用未取整的浮点值
+   变红 ✓  M-AO7a offset 改成 beats[0] + 1.0
+   变红 ✓  M-AO7b 相位 DP 改成「假定拍 0 是强拍」
+   变红 ✓  M-AO7c downbeat 去重取消
+   变红 ✓  M-AO10 成组 / 断点判定都不验升序（非升序输入不再报错）
+   变红 ✓  M-AO10' 断点判定单独不验升序（成组的守卫仍在 → 行为未变）
+   变红 ✓  M-AO9 分析步骤调用了库的「下载示例数据」接口
+   变红 ✓  M-AN1a 源片判据去掉内容判据（只认后缀）
+   变红 ✓  M-AN1b 去掉「无法判定 ⇒ 拒绝放行」
+   变红 ✓  M-AN1c 守卫②改检拷贝后的落点（恒真）
+   全部变异均被用例抓住（存活 0 条）
+   ```
+
+9. **质量三步 + 门禁**：`uv run ruff format --check services scripts` **通过**；`uv run ruff check services scripts` **通过**；
+   `uv run pytest -q` **通过**；`node scripts/check.mjs` **通过**（**通过 / 跳过 / 失败数以门禁实测为准** ——
+   本附录**不写死计数**；跳过项**照旧打印原因**、待落地 ⑫ 可见）。
+
+**依赖登记与许可核对**：**本棒未新增任何依赖** —— `librosa` 仍是**上一批**登记的 **0.11.0（ISC，纯算法、无模型权重）**；
+`pooch` / `requests` 仍只是 **librosa 的传递依赖**（**代码零调用**，见上「实测 7」）→ R1 / R2 无冲突。
+
+**契约零变化**：`schema/material.schema.json` **未动**、生成物**未重生成**、**`schema_version` 仍为 1**、
+R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOINTS` 顺序）、`scripts/check.mjs` **未动**；
+**音频绝不进素材包**（R7）；**断点与漂移都只在作业侧**（`jobs/<id>/beats.json`）→ **不进包**。
+
+⚠️ **未做与未验证（如实登记）**：
+· **未 push / 未发布**（只 commit）；
+· **真实 K-pop 素材未跑**（本棒仍用**合成 click 轨**）；**真实音乐**的节拍质量**未评估**；
+· **librosa 升级的版本敏感性未评估**（本棒新增的端到端断言里，「弱拍起始」那条**依赖当前 librosa 的相位**；
+  若升级后相位改变 → 该条会提示重新确认，但**不变式**由纯函数侧的反例守住）；
+· **「拍点漂移」的 30 ms 偏移按规格阈值**不产生标记**（见「实测 3」的口径说明）—— **是否把阈值降到 ≤ 30 ms 留项目裁决**；
+· **漂移 / 断点在 `jobs` 表（SQLite）里仍无标记位**（属 T19）；**`beats.json` 尚无下游消费者**（组装属 T18）；
+· **「改拍点时间」的人工修正入口未实现**（属 T23，本棒只登记了计划条目）；
+· **真 ffmpeg 端到端**（合成视频 → 真提取 → 真检测）**本棒未重跑**（上一批 T12 已跑过）；
+· **「无法判定 ⇒ 拒绝放行」的口径未与未来的制品类型对齐**（新增制品类型须显式登记到
+  `MATERIAL_ALLOWED_SUFFIXES`）—— **这是一次显式的、可评审的动作**，不是静默放行；
+· **凭证目录（`license/`）不受后缀判据约束**（凭证文件名只要求 ASCII）→ 那里**只能靠内容判据**兜住
+  （标准容器认得出来；某些相机的专有二进制格式**认不出** → **已知限制**）。
+
