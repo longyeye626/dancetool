@@ -1,3 +1,279 @@
+# DanceTool 审计报告（第四十七轮 · 2026-12-27 · **AT1 ~ AT6** · **T16 批次的实施审计**）
+
+> ✅ **本轮结论：T16 批次 ✅ 通过 → 可以进 T17（舞台对齐 / `stage_rotation`）。**
+> （**带 6 条限期 P3**（**AT1 ~ AT6**）：**5 条是「登记了 ≠ 会被验」同族**（守卫失明 / 口径无反例）+ **1 条是红线口径分叉**（`root_from_hips` 的「回灌」性质**未写明**）—— **全部是「守卫 / 措辞」层，不是实现错**；实现本身我逐条实测复现，**没有一条会产出错误数据**。）
+> 被审对象 = **T16 批次**（**4 个提交**：`9c656ed` → `1ea8fb9`，HEAD = `1ea8fb9`，**只 commit、未 push** —— `origin/main` 仍停在 `b91ff10` ✓）。
+> 本轮**逐条自建探针实测复现**（**不复用实施方的 `services/pipeline/tests/*` 助手、不复用 `workspace/mutation_full.py`**；探针与临时 worktree 全在 `workspace/audit_at/`，已 gitignore，结束前清理）：
+> · **AS1〔P2〕全局帧基准 —— 逐条实测闭环**：我的探针 `probe_as1.py`（**自建合成人偶**，不碰实施方的 `synthetic_pose.py`）17 条断言**全绿** —— 成员轨 `start_index = 50`、段内消歧帧 4 ~ 6、fps = 30 → 登记 **`[54/30, 57/30) = [1.8, 1.9) s`**（= **全局帧号 / fps**）→ core 读侧口径 `Math.round(秒 × fps)` 还原出 **54 / 57** → `covered_frames` 返回的**全局**帧集合**正好 {54, 55, 56}** ✓；**旧式**（拿段内局部下标当帧号）给出 `[4/30, 7/30)` → 还原出 `{4,5,6}` → **与正确式完全不相交**、**一帧都没盖住本轨的全局区间 [50, 60)**、**错位恰好 50 帧 = 1.667 s** ✓；**错法**（自检拿全局帧号直接比段内下标）→ **必然假红**（3 条违规）✓；**帧 → 秒的换算点仍只有一处**（AST：`facing.py` 里所有 `Div` by `fps` 只落在 `_override` 一个函数里）✓。
+> · **跨语言一致性（我**不**读 TS 的期望表）**：我把仓库里那份 `packages/material/src/core/facing.ts` **原样**（只改 import 说明符以便 node 直接加载）在 **node 里跑真实实现** `appendFacingOverride` / `coveredFrameRanges` → 与 Python 侧 `covered_frames` **逐条比对 2144 组**（fps ∈ {23,24,25,29,30,60,120} × 起始帧 0~59 × 区间长 {1,2,3,7,13}）→ **全部相同** ✓；**半帧边界 44 条**（秒值落在 x.5 帧上）→ core 的 `Math.round` 确为**半值进位**（Python 的 `floor(x*fps+0.5)` **44/44 命中**），而 **Python 内置 `round()` 在其中 20 条上与 core 不一致** → **AS6 的反例成立** ✓。
+> · **AS2 ~ AS9 八条「登记了 ≠ 会被验」**：**六条的主干已守住**（AST 单一换算点 / 平局优先不翻转 / 多成员按成员过滤 / 零长度区间拒收 / 半值进位 / 肩向量退化不拿 0 冒充）—— 我逐条造变异**实测全红** ✓；**AS8**（过度登记顶掉守门）按实施方选的那条路径（`temporal_disambig` 的登记额外校验「差 ≈ π」）**实测拦住了**（一条覆盖整段 + 差 0.3 rad → **6 条违规**）且**不误伤 `manual_flip` / `manual_point`** ✓；**AS9**（VIDEO 守卫大小写）我实测：新守卫**抓得住** `'Image'`（变异 **M11b 红**），而**退回旧的大小写敏感比较就抓不住**（变异 **M11c 存活** = 对照组）→ **加固确实有牙** ✓。
+> · **T16 本体 · §7Y.2 14 条准入清单 —— 逐条实测闭环**（我的独立探针 `probe_t16.py`：**root = 髋部水平投影（root.y = 0）** ✓ · **像素代理 → 舞台坐标**（图像右 = +X、图像下 = +Z，范围 x ∈ [-3,3] / z ∈ [-4,4]）✓ · **多成员只认人工来源**（`source="auto_multi"` → 抛错；公开 API 无自动多目标入口）✓ · **root 轨布局与 schema 逐字对齐**（`kind="root"` · `bin_root_f32_v1` · `xz_facing` · **stride = 3** · **无 `skeleton`**；**生成的 Pydantic 模型实测拒收**带 `skeleton` 的 root 轨）✓ · **root 轨 facing ≠ full 轨偏移**（`formation.py` 里**没有 77**）✓ · **scale 自洽**（root = 世界坐标 = `local × scale`，两种旧式**都必错**）✓ · **`start_index` 全局帧基准与朝向登记同一套** ✓ · **不旋 root**（标识符与字符串常量都干净）✓ · **confidence 只做自洽性检查**（髋高突变 / 腿部伸展率，正常不触发、幻觉必触发、速度口径与帧率无关）✓ · **不读 beats 产物**（AST 级确认）✓）。
+> · **变异矩阵（我自建 · 默认门禁口径 `uv run pytest -q` · 不设任何 env 跳过）**：**40 条有效变异 → 33 红 / 7 存活**（逐条见 **§0.65.4**）→ **5 个不同的存活改法**（其中 1 条是**对照组**、1 条是**同一处改法重复跑**）→ **逐条复现并自建了缺失的反例** → **AT1 ~ AT5**。
+> · **门禁与自报逐字一致**：`ruff format --check`（**35 files already formatted**，退出码 0）· `ruff check`（**All checks passed!**，退出码 0）· `pytest -q`（**455 passed / 2 skipped**，退出码 0）· `node scripts/check.mjs`（**19 通过 / 2 跳过 / 0 失败**，退出码 0，**跳过项均打印原因**）—— 与实施方自报**逐字一致** ✓。
+> · **契约零变化**：`git diff --name-status 2f25598 HEAD -- schema packages scripts fixtures services/pipeline/src/pipeline/generated uv.lock` → **空** ✓；`schema_version` 仍为 **1** ✓；fixture 基线 **28 张 PNG** 未动 ✓；**`AGENTS.md` 的 diff 不含 R1 ~ R21 决策表的任何一行**（21 行**逐行**比对）✓；**`AGENTS.md` §4（共享层禁止事项 + 依赖白名单）逐字未动** ✓；**`scripts/check.mjs` 未动** ✓。
+> · **提交历史自洽**：**临时 worktree 逐提交**跑 `pytest -q` → **5 个提交（含基线）全绿**，并**断言导入的确实是该 worktree 内的源码**（⚠️ `uv run` 会把**主仓库**的 `services/*/src` 塞进 `PYTHONPATH` → 不强制覆盖就会导入**主仓库**的源码 → 「逐提交全绿」是**假绿**；我显式覆盖 `PYTHONPATH` 并逐次断言 `pipeline.facing.__file__` 落在 worktree 内）✓。
+> · **第四十六轮原文未被改动**：我按「第四十五轮标题」切段**逐字节比对** → 两边**都是 45496 字节、全等** ✓；全文件 diff **只删了 1 行**（在**实施方自己**的 `附录 Y.1` 执行记录里，把 **AR4** 的落点行补上 AS9 加固 —— 这**正是 AS9 点名要的**）→ **审计自身的原文一字未改** ✓。
+> · **交付纪律**：`git status --short --untracked-files=all` **为空** ✓；**只 commit、未 push** ✓。
+> ⚠️ **诚实记账（实施方自报的边界，我逐条核实，**全部属实**）**：**真实 K-pop 素材未跑** ✓（本棒全是合成关节序列）· **多成员只落了「来源必须人工标注」这条约束** ✓（`formation.py` 里只有来源校验；标注台的 `drawFormation` 属 **T25**，我查了计划的附录 B：`T25  @material/player：drawFormation（+Z 在下 / +X 在右）+ 工具端交互编辑 + 人工队形标注` ✓）· **confidence 两项阈值未标定** ✓（docstring 自称「按人体尺度推的」）· **manual_flip / manual_point 仍可顶掉守门** ✓（**我实测确认**，且 `AGENTS.md` §9 已**如实登记**这条边界）· **stage_rotation 未实现** ✓（`services/pipeline/src/pipeline/` 下无该模块）· **组包未接** ✓（没有任何 `.bin` 写出）· **不变式 ⑧ 的「与源视频左右叠加」仍属 T18** ✓。
+> **审计对象**：4 个提交 `9c656ed` / `1aba064` / `7f18b53` / `1ea8fb9`（**均未 push**）；父提交 `2f25598` = 第四十六轮审计报告。
+> **审计基准**：`AGENTS.md` R1 ~ R21 + §3.1 / §3.3 / §3.4 / §3.5 / §4 / §7.2 / §9 / §11 / §12；`实施方案.md` §3.2 / §5.5 / §5.5.1 / §5.5.4 / §5.5.5 / §9.2.1 / §11 / §13.13；`后台工具实施计划.md` 头部 + §5.1 + §5.3 ⑧⑨ + 附录 B；第四十六轮审计的 **§7Y.2「T16 准入清单」14 条** 与 **AS1 ~ AS9**；`schema/material.schema.json`（唯一真相源）；`services/pipeline/src/pipeline/{joints,transform,facing,formation,confidence,pose}.py`；`packages/material/src/core/facing.ts`（core 读侧）。
+> **审计日期**：2026-12-27
+> **状态**：*本轮只写本文件* + **因本轮审计动作而过期的指针**（计划头部一句）；**未修改任何实现代码 / schema / 生成物 / 规格正文 / `AGENTS.md` / README / fixture / 锁文件 / `scripts/check.mjs`**；**第四十六轮原文（编号段 `AS`）一字未改**；探针与临时 worktree 全在 `workspace/audit_at/`（已 gitignore）→ 结束前清理；**只 commit、未 push**。
+> ⚠️ **本轮问题编号沿用未用字母段 `AT`**（已用到 `X` / `Y` / `Z` / `AA` ~ `AR`；**全仓扫描确认 `\bAT\d*\b` 命中 0 处** —— `*.md / *.ts / *.tsx / *.mjs / *.json / *.py`，排除 `node_modules` / `.venv` / `workspace` / `.git`）。本轮新章节用 `§0.65` / `§7Z` / `附录 BB`（**均全仓未占用**）。
+> 🔎 **本轮的一句话**：**T16 的实现本身做得很干净** —— AS1 的**全局帧基准**真的钉死了（我的探针 + **直接跑仓库里那份 TS 实现**逐条比对 2144 组，全等）、**跨语言零分叉**、T16 的 **14 条准入清单逐条实测闭环**（root 的定义 / 像素代理的符号 / root 轨布局与 schema 逐字对齐 / 生成模型实测拒收 `skeleton` / scale 自洽 / 全局帧基准 / 不旋 root / 不读 beats）、**契约零变化**、**门禁计数与自报逐字一致**、**提交历史逐个可二分且断言导入的是 worktree 内的源码** —— **我没有找到任何「照着实现就会产出错误数据」的地方**；**但这一棒又留了 6 条「登记了 ≠ 会被验 / 口径没写死」**：**AS8 的 `manual` 豁免分支没有任何反例在守**（删掉它 **455 条用例照样全绿** · AT1）· **「不读节拍产物」的守卫是行前缀匹配**（多行 `import` 写法**整条绕过** · AT2）· **「stage_rotation 属 T17」的守卫漏掉 `rotate*` 这一类改名**（`rotate_root` **整条绕过** · AT3）· **confidence 的「不越界」守卫靠名字正则**（`should_reprocess` **绕过** · AT4）· **「root 不许再乘一次 scale」只在默认路径上有反例**（给 `root_from_hips` 加一个 `scale` 形参**整条绕过** · AT5）· **`root_from_hips` 的红线口径有分叉且「不可回灌」未写明**（我实测回灌一次偏移 **+0.0085 m** · AT6）。
+
+---
+
+## 0.65 本轮结论摘要与**施工指令**（第四十七轮 · T16 批次的实施审计）
+
+### 0.65.1 一句话结论 + **施工指令**
+
+**T16 ✅ 通过 → 可以进 T17（舞台对齐 / `stage_rotation`）。**
+
+被审方声称的**可信判据 / 降级与报错 / 帧→秒只在一处 / 全局帧基准 / 过度登记守门 / root 轨布局 / scale 自洽 / 契约零变化 / 门禁计数 / 提交历史可二分 / 诚实记账**，我**逐条自己造探针实测**（不是读文档说通过，也不是跑被审方的测试当证据）→ **主链全部闭环**。
+
+> ⚠️ **为什么本轮仍开 6 条 P3**：**实现的逻辑是对的**，问题全在**「守卫 / 措辞」层** —— 与第四十六轮 **AS2 ~ AS7**（P3）**同一族**：
+> · **AT1（P3）**：**AS8 的 `manual` 豁免分支没有任何反例在守** —— `AGENTS.md` §9 新登记的「`manual_flip` / `manual_point` **不适用**这条校验」这条**红线口径**删掉实现里的豁免分支 → **455 条用例照样全绿**；
+> · **AT2（P3）**：**「T16 不读节拍产物」的守卫是行前缀匹配** → 多行 `from pipeline import (
+    beats,
+)` 写法**整条绕过**；
+> · **AT3（P3）**：**「stage_rotation 属 T17」的守卫漏掉 `rotate*`** → `rotate_root` **整条绕过**；
+> · **AT4（P3）**：**confidence「不越界成质量判定 / 自动重跑」的守卫靠名字正则** → `should_reprocess` **绕过**；且该用例的 docstring **高估**了覆盖面；
+> · **AT5（P3）**：**「root 不许再乘一次 `scale`」只在默认路径上有反例** → 给 `root_from_hips` 加一个 `scale` 形参**整条绕过**；
+> · **AT6（P3）**：**`root_from_hips` 的红线口径有分叉**（`root` 自由参数 vs §3.2 的「走位 = body 轨 hips 的水平投影」）且**「不可回灌给 `to_world`」未写明**。
+> → **AT1 ~ AT4 随 T17 的首批清掉**（都是改测试里的守卫，成本极低、互不相干）；**AT5 / AT6 落在 T18 开工前**（那时才有 root 的生产者与组包代码）。
+
+### 0.65.2 **判据核对表**（第四十六轮 **AS1 ~ AS9** + **§7Y.2「T16 准入清单」14 条** + 工程纪律 · 逐条实测）
+
+#### （一）第四十六轮 **AS1 ~ AS9**（编号以**第四十六轮正文**为准；台账表的编号与此**不一致**，以内容为准）
+
+| # | 判据 | 我的实测 | 结论 |
+|---|---|---|---|
+| **AS1**〔P2〕 | **登记的「全局帧基准」钉死**（秒 = **全局帧号** / fps；`start_index > 0` **必须**先加偏移） | 自建探针 17 条断言全绿：`start_index=50`、段内消歧帧 4~6、fps=30 → 登记 **`[54/30, 57/30)`**；core 口径 `Math.round(秒×fps)` → **54 / 57**；`covered_frames` → **正好 {54,55,56}**；**旧式** `[4/30,7/30)` → `{4,5,6}` → **不相交**、**一帧没盖住 [50,60)**、**错位 50 帧**；**错法**（全局帧号直接比段内下标）→ **必然假红**；变异 **M01 / M02 / M03 / M34 / M35 / M37** → **6 条全红** | ✅ |
+| **AS2** | **帧 → 秒只在一处**（AST 断言） | 变异 **M04**（在 `_build_overrides` 里加第二处 `/ fps`）→ **红**；AST 断言确实只认 `_override` 一个函数 | ✅ |
+| **AS3** | **平局优先「不翻转」**（且**不产生任何登记**） | 变异 **M05**（平局改成优先翻转）→ **红**；锚点 = 几何值 + π/2 时两分支代价**完全相等** → 整段不翻转、**登记为空** | ✅ |
+| **AS4** | **多成员按成员过滤** | 变异 **M06**（去掉成员过滤）→ **红**；成员 A 的登记**不得**盖住成员 B | ✅ |
+| **AS5** | **零长度登记区间被拒** | 变异 **M07**（去掉区间校验）→ **红**；`FacingOverride(start=1.0, end=1.0)` → **抛 `FacingError`**（与 core 的 `checkFacingFrameRange` 同口径） | ✅ |
+| **AS6** | **半值进位**（对齐 core 的 `Math.round`，**不是**银行家舍入） | 变异 **M08**（改成 Python `round()`）/ **M08b**（改成截断 `floor()`）→ **两条全红**；**跨语言实测**：我直接跑仓库那份 TS → **2144 组逐条相同**、**44 条半帧边界全中半值进位**、**Python `round()` 在 20 条上与 core 不一致**（反例成立） | ✅ |
+| **AS7** | **肩向量退化不许拿 0 冒充** | 变异 **M09**（退化分支 `return 0.0`）→ **红**；退化帧 `geometric_facing` → **`None`** + **独立的 `shoulders_degenerate` warning**（与「缺肩」分成两条） | ✅ |
+| **AS8** | **过度登记顶不掉守门** | 变异 **M10**（去掉「差 ≈ π」校验）/ **M31**（容差放大到 3.0）→ **两条全红**；一条覆盖整段 + 差 0.3 rad → **6 条违规**；**不误伤** `manual_flip` / `manual_point`（各有专测） | ✅（**但见 AT1**：`manual` 豁免分支**自身**无反例） |
+| **AS9** | **VIDEO 守卫的大小写边界** | 变异 **M11b**（`pose.py` 加模块级字符串常量 `'Image'`）→ **红**（新守卫**抓得住**）；**对照组 M11c**（退回大小写敏感的精确比较）→ **存活** → **加固确实有牙**；「不误报 docstring 里的『IMAGE 模式』」实测通过；**运行时反射仍绕得过**这条边界**已如实登记**（docstring + 计划 §5.3 ④） | ✅ |
+
+#### （二）第四十六轮 **§7Y.2「T16 准入清单」14 条**
+
+| # | 判据 | 我的实测 | 结论 |
+|---|---|---|---|
+| 1 | **root = 髋部在地面上的水平投影**（`root.y = 0`；root 的 `(x,z)` **就是走位**） | `root_from_hips` → `(hips.x, 0.0, hips.z)`；`hips` 缺失 → **抛错**；变异 **M20**（`root.y` 改成髋高）→ **红** | ✅（**口径分叉见 AT6**） |
+| 2 | **单人 = 像素代理 → root**（MediaPipe 是单人检测器） | `(0,0)→(-3,-4)`、`(1,1)→(3,4)`、`(0.5,0.5)→(0,0)`；图像右 → **+X**（**不取反**）、图像下 → **+Z**；越界 → **抛错**；与 `实施方案.md` §5.5.4 的 `x = +normalize(px)` / `z = +normalize(py)` **逐字一致** | ✅ |
+| 3 | **多成员队形 = 人工标注**（不许假装自动多目标） | `source="auto_multi"` → **抛 `FormationError`**；变异 **M15**（去掉来源校验）→ **红**；公开 API 里**无** `detect/multi/people/person` 入口 | ✅ |
+| 4 | **root 轨布局**（schema 已定：`kind="root"` · `bin_root_f32_v1` · `xz_facing` · **stride = 3** · **无 `skeleton`**） | 三个常量与 **schema 唯一真相源逐字相同**；`to_track_spec` → **无 `skeleton`**；**生成的 Pydantic 模型实测拒收**带 `skeleton` 的 root 轨；schema 的 `kind=="root"` → `not required skeleton` 规则在；变异 **M13**（stride 写成 77）/ **M14**（塞 `skeleton`）→ **两条全红** | ✅ |
+| 5 | **不得把 root 轨的 facing 与 full 轨的混为一谈** | `formation.py` 的 AST 里**没有 77**（整数字常量集合 = {0, True, 2, 3}）；样本布局 **`(x, z, facing)`** | ✅（**AST 守卫只禁字面量 77** —— 见 **§0.65.3 备注**） |
+| 6 | **scale 自洽**（root 的 x/z 是**世界坐标**、**已乘过 scale** → 不许再乘一次、不许拿缩放前局部坐标） | root = **`local × scale`**（实测 0.005×2 = 0.01）；两种旧式**都必错**；变异 **M12**（再乘一个系数）→ **红** | ✅（**但见 AT5**：`scale` 形参变体**绕过**） |
+| 7 | **`start_index` 的全局帧基准**（root 轨与朝向登记**同一套**） | root 轨 `start_index == 50`、全局帧区间 **`[50, 60)`**；朝向登记还原出的全局帧区间**落在其内**；变异 **M17**（丢掉 `start_index`）/ **M35**（`resolve_facing` 忽略它）→ **两条全红** | ✅ |
+| 8 | **stage_rotation 属 T17**（T16 不旋 root） | 标识符与字符串常量**都干净**；变异 **M19**（私藏 `stage_rotation`）→ **红** | ✅（**但见 AT3**：`rotate_root` **绕过**） |
+| 9 | **confidence 只做自洽性检查**（不越界成质量判定 / 自动重跑决策） | 髋高突变（**速度**口径、与帧率无关、正常不触发 / 跳变必触发 / 2 倍升 error）、腿部伸展率（正常不触发 / 幻觉必触发 / 两条腿同时越界升 error）；变异 **M21 ~ M26** → **6 条全红** | ✅（**但见 AT4**：改名**绕过**） |
+| 10 | **不把节拍产物当走位数据源** | **AST 级**确认 `formation.py` 的导入集合里**无** `beats`；变异 **M18**（单行 `from pipeline import beats`）→ **红** | ✅（**但见 AT2**：多行写法**绕过**） |
+| 11 | **契约零变化** | `git diff --name-status 2f25598 HEAD -- schema packages scripts fixtures .../generated uv.lock` → **空**；`schema_version` **仍为 1**；fixture **28 张 PNG** 未动；**未新增依赖** | ✅ |
+| 12 | **每条硬约束都要有真能触发它的反例** | 我自建 **40 条有效变异 → 33 红 / 7 存活**（**5 个不同改法**）→ **AT1 ~ AT5**；实施方的 **23 条 → 23 红** 我**独立复核**（同口径下**我复现了它全部 23 条的红**，并**另外**造出 5 条它没造的存活） | 🚧 **AT1 ~ AT5** |
+| 13 | **提交历史可二分** | 临时 worktree 逐提交 → **5 个提交（含基线）全绿**（417 / 422 / 428 / 455 / 455），且**断言导入的是该 worktree 内的源码** | ✅ |
+| 14 | **交付前工作树干净** | `git status --short --untracked-files=all` → **为空** | ✅ |
+
+#### （三）工程纪律 / 文档一致性
+
+| # | 判据 | 我的实测 | 结论 |
+|---|---|---|---|
+| 15 | **`AGENTS.md` §11 三步顺序**（规格 → 红线 → 代码）**逐提交**落实 | `9c656ed`（规格 + 红线 + 代码**同批**）· `1aba064`（规格 + 代码同批）· `7f18b53`（规格 + 红线 + 代码同批）· `1ea8fb9`（**纯文档登记**，无代码）→ **无「代码先于文档落库」的提交** | ✅ |
+| 16 | **`AGENTS.md` 的 diff 不含 R1 ~ R21 决策表任何一行** | 21 行**逐行**比对 → **0 行**被改；**§4 共享层禁止事项 + 依赖白名单**逐字未动 | ✅ |
+| 17 | **门禁计数未写死进文档** | 文档里写的是「**35 files already formatted**」/「**455 passed / 2 skipped**」/「**19 通过 / 2 跳过 / 0 失败**」的**当批实测值**，**不是**「以后恒为 X」；我自己重跑 → **逐字一致** | ✅ |
+| 18 | **三方口径一致**（`AGENTS.md` / `实施方案.md` / `后台工具实施计划.md`） | 「全局帧号」基准 / `start_index` 先加偏移 / root 轨 stride = 3 / root 轨无 `skeleton` / 过度登记不适用 π 校验 → **三份文档**逐条命中（我的探针 `probe_contract.py` 26 条断言全绿） | ✅ |
+| 19 | **第四十六轮原文一字未改** | 按「第四十五轮标题」切段 → 两边**都 45496 字节、逐字节全等**；全文件 diff **只删 1 行**（**实施方自己**的 `附录 Y.1` 里 AR4 落点行补 AS9 加固 —— **AS9 点名要的**） | ✅ |
+| 20 | **只 commit、未 push** | `origin/main` = `b91ff10`（第二十五轮）→ 本批次**未 push** ✓；`git for-each-ref --contains 1ea8fb9` → `refs/heads/feat/t16-formation`（**有 ref 兜着**，无第四十六轮那种「提交不被任何 ref 包含」的风险） | ✅ |
+| 21 | **诚实记账属实** | 8 条边界**逐条核实全部属实**（详见头部「诚实记账」段） | ✅ |
+
+### 0.65.3 逐条发现
+
+#### AT1 〔P3〕**AS8 的 `manual` 豁免分支没有任何反例在守** —— 删掉它，**455 条用例照样全绿**
+
+* **触发条件**：把 `check_facing_invariant` 里的 `and not reasons & _MANUAL_REASONS` **整条删掉**（即让「差 ≈ π」的校验也套到人工覆盖上）。
+* **观察 / 推断的影响**：`AGENTS.md` §9 本批次**新登记**的那条红线 ——「**`temporal_disambig` 的登记必须真的对应『差 ≈ π』』…**`manual_flip` / `manual_point` **不适用**这条校验**」—— **不受任何断言保护**。而「一帧同时被人工覆盖与消歧登记覆盖」**不是假想场景**：core 的 `flipFacing()` 写的是 `manual_flip`（`packages/material/src/core/facing.ts:255`），管线写的是 `temporal_disambig` → **同一帧落两条记录**是现实。届时「豁免与否」由一条**没有反例**的分支决定 → 守门要么**误伤人工覆盖**（假红）要么**放行过度登记**（假绿）→ **不报错**。
+* **证据**：**变异实测存活** —— **M10b**（第一批）与 **M33**（第二批，同一处改法重复跑一次以排除偶然）→ **两次都是 455 passed / 2 skipped，全绿**；而**该分支的行为差异是可观测的**：我的探针 `probe_manual_exempt.py` 构造「同一帧被 `manual_flip` + `temporal_disambig` 覆盖、且 `facing` 与几何值差 0.3 rad」→ 现行实现 **0 条违规**（豁免生效）；删掉豁免分支则该帧会被判违规 → **行为确实变**，只是**没有任何用例在看**。
+* **落点**：`services/pipeline/tests/test_facing.py` 补一条反例 —— **同一帧被 `manual_flip` 与 `temporal_disambig` 同时覆盖** → 断言**豁免生效**（或，按项目对「登记的正当性」的取舍，明确断言**不豁免**）；同时把 `AGENTS.md` §9 那条 checklist 的措辞补上「**人工覆盖与消歧登记落在同一帧时怎么办**」的**唯一答案**（走 §11 三步）。
+* ⚠️ **诚实记账**：本条**不影响当前实现的行为**（现行实现的豁免语义是**合理**的）；它缺的是**「这条口径有人守」**。
+
+#### AT2 〔P3〕**「T16 不读节拍产物」的守卫是行前缀匹配** → 多行 `import` 写法**整条绕过**
+
+* **触发条件**：把 `formation.py` 的导入改写成多行形式 ——
+  ```python
+  from pipeline import (
+      beats,
+  )
+  ```
+* **观察 / 推断的影响**：`test_formation_does_not_read_the_beat_products` 的判据是
+  ```python
+  imports = [line for line in text.splitlines() if line.strip().startswith(("import ", "from"))]
+  assert not any("beats" in line for line in imports)
+  ```
+  → 第一行 `from pipeline import (` **不含** `beats`；第二行 `    beats,` **不以 import/from 开头** → **两行都不被检查** → **守卫失明**。于是 §7Y.2 第 10 条「节拍产物不是走位数据源」这条**硬约束**在一次**很普通的重构**（导入项变多 → 换成括号多行）后就**失去牙齿** → 走位模块开始依赖节拍模块 → 「节拍只用于候选标注的时间点」这条口径**没有牙**，且**不报错**。
+* **证据**：**变异实测存活** —— **M27** → **455 passed / 2 skipped，全绿**；**对照组 M29**（**单行** `from pipeline import beats`）→ **红** → 证明「单行写法抓得住、多行写法抓不住」正是这条守卫的**盲区**。
+* **落点**：`services/pipeline/tests/test_formation.py` 的 `test_formation_does_not_read_the_beat_products` 改成 **AST 级**（走 `ast.Import` / `ast.ImportFrom` 的 `names` / `module`）—— 仓里**已经有**现成的 AST 帮手（`source_guards.module_identifiers` / `module_string_constants`），照抄那个写法即可；建议**同时**把 `tests/test_facing.py` 里同款「不读 beats 产物」的守卫（`test_facing_does_not_read_the_beat_products`）**一起**改成 AST 级（**同一个盲区**）。
+
+#### AT3 〔P3〕**「stage_rotation 属 T17」的守卫漏掉 `rotate*` 这一类改名** → `rotate_root` **整条绕过**
+
+* **触发条件**：在 `formation.py` 里加一个公开函数 `rotate_root(x, z, degrees)`（或任何以 `rotate` / `rot_` 开头的入口）。
+* **观察 / 推断的影响**：两道守卫**同时失明** ——
+  ① `assert_no_identifier_matching(SRC_DIR / "formation.py", ROTATION_PATTERN, ...)`：`ROTATION_PATTERN` = `rotation|yaw|heading|azimuth|quaternion|euler|rot[_-]?y|angle|theta|spin|turn` → **`rotation` 不是 `rotate` 的子串**（`rotat-` vs `rotat-e`），**`rot[_-]?y` 只覆盖 `rot_y`** → `rotate_root` **不匹配**；
+  ② `assert_no_rotation_entry(formation, ...)`（查**公开 API 名 + 公开函数参数名**）→ 同一条正则 → `rotate_root` **也不匹配**。
+  → §7Y.2 第 8 条「`stage_rotation` 属 T17 → T16 **不旋** root」这条硬约束 → **T16 可以私藏旋转入口** → **与 T17 抢活** → 两棒各旋一次 → 走位**整体转了两次** → **不报错**。
+* **证据**：**变异实测存活** —— **M28** → **455 passed / 2 skipped，全绿**。
+* **落点**：`services/pipeline/tests/source_guards.py` 的 `ROTATION_PATTERN` **扩面**（至少覆盖 `rotate` / `rot_` / `rotated` 一类；同时**复核** `angle` / `turn` 这两个通用词别把 `return` 之类的词误伤 —— 标识符集合**不含关键字**，所以当前安全，但**将来若把关键字也收进来就会误伤**），并在 `tests/test_formation.py` 补一条**以 `rotate_root` 为样本**的反例。⚠️ **这条是第四十五轮 AR5 的同一族的残留**：AR5 把 `rot_y` 收了进去，但**没有把 `rotate*` 收进去**。
+
+#### AT4 〔P3〕**confidence「不越界成质量判定 / 自动重跑」的守卫靠名字正则** → 改名**绕过**；且该用例的 docstring **高估**了覆盖面
+
+* **触发条件**：在 `confidence.py` 里加一个入口 `def should_reprocess(...)`（或任何名字里**不含** `quality|score|rerun|retry|decide|judge|approve` 的越界入口）。
+* **观察 / 推断的影响**：`test_the_confidence_module_does_not_judge_quality_or_decide_to_rerun` 的判据是「**公开 API 名字**匹配那条正则」→ `should_reprocess` **不匹配** → **守卫失明**。而 §7Y.2 第 9 条「`confidence.py` **只做自洽性检查** → **不许**越界成『模型质量判定』或『自动重跑决策』」这条**边界约束**就成了一句**散文**。
+  ⚠️ **附带一条**（**措辞**）：该用例的 docstring 写「**若给本模块加一个 `judge_quality` / `decide_to_rerun` 之类的入口，这条立刻变红**」—— 这句话**只在名字恰好落在那条正则里时成立**，**高估**了覆盖面（与 `source_guards` 自己那段「**不声称能挡住**运行时反射」的**如实登记**相比，这里**少了一句**）。
+* **证据**：**变异实测存活** —— **M32** → **455 passed / 2 skipped，全绿**。
+* **落点**：两条**任选其一**（建议都做）：① 把守卫改成**行为级**（例如断言模块**没有**任何返回「质量分 / 要不要重跑」的**返回值形状**，或断言模块**只导出** `check_hip_height_stability` / `check_leg_extension` / `run_self_consistency_checks` 这三个**白名单**函数）；② 至少**如实登记**边界（「本守卫只到**名字**这一层 → **改名即绕过**」），并把 docstring 里那句**高估**的措辞改掉（`source_guards.py` 的同类措辞是现成的**范本**）。
+
+#### AT5 〔P3〕**「root 不许再乘一次 `scale`」只在默认路径上有反例** → 给 `root_from_hips` 加一个 `scale` 形参**整条绕过**
+
+* **触发条件**：把 `root_from_hips` 改成
+  ```python
+  def root_from_hips(world_frame, scale: float = 1.0) -> tuple[float, float, float]:
+      ...
+      return (hips[0] * scale, 0.0, hips[2] * scale)
+  ```
+  （**默认值 1.0** → **默认路径的行为逐位不变**）。
+* **观察 / 推断的影响**：`AGENTS.md` §9 本批次新登记的「root 的 `(x, z)` 是**世界坐标** —— **已经乘过 `scale`** → **不许**再乘一次」这条**红线口径**，以及 `实施方案.md` §5.5.4 的「**scale 自洽**」，就**没有反例在守**：仓里那条 `test_the_root_does_not_multiply_the_scale_again` 走的是**默认路径**（`root_from_hips(world)`，**不传 `scale`**）→ 改法对默认路径**无影响** → **全套用例全绿**。而 **T18 组包时**一旦调用方「顺手」把 `scale` 传进去 → 走位被**再乘一次 scale** → **走位与骨架不同尺度** → 队形图里高矮不一 → **不报错**（第四十五轮 **AR2** 那一族）。
+* **证据**：**变异实测存活** —— **M12b** → **455 passed / 2 skipped，全绿**；**对照组 M12**（直接乘 2 → 默认路径就变）→ **红** → 证明这条守卫**只覆盖默认路径**。
+* **落点**：`services/pipeline/tests/test_formation.py` 补一条 **AST 级**反例 —— `formation.py` 里**不得**出现名为 `scale` 的**形参 / 局部变量**，且 `root_from_hips` 的返回路径**不得**对 `hips` 的水平分量做**任何乘法**（与现有的「不得出现 77」同款写法）；或把「输入必须是**世界坐标**」这条前置条件变成**运行期可校验**的（例如要求调用方同时给出 `scale` 并断言一致性）。**期限：T18 开工前**（那时才有 root 的生产者）。
+
+#### AT6 〔P3〕**`root_from_hips` 的红线口径有分叉，且「不可回灌给 `to_world`」未写明**
+
+* **触发条件**：T18 的组装代码按 `root_from_hips` 的 docstring（「**root = 髋部在地面上的水平投影**」）把它当成 **root 的生产者**来用 ——
+  ```python
+  root = root_from_hips(to_world(frame, root=?, hip_height=?, scale=?))   # 循环
+  ```
+* **观察 / 推断的影响**：红线里**同一个「root」有两个读法**，而实现取的是**第二个**：
+  ① `AGENTS.md` §3.1：**root 是自由参数** ——「关节坐标 = 世界坐标 = **root + 局部偏移**」（局部偏移 = `scale ×` 缩放前局部坐标）→ 由 root **推出**世界坐标；
+  ② `AGENTS.md` §3.1 同段 + `实施方案.md` §3.2：**走位 = body 轨里 hips 的水平投影 `(hips.x, hips.z)`** → 由**世界坐标**读**走位**。
+  两者只在 `local_hips.xz ≡ 0` 时相等。`root_from_hips` 实现的是**②**（读走位），但**函数名与 docstring 写的是「root」** → **同一个词在红线里指两个量**，而 `to_world`（T14）实现的是**①**。**回灌一次 = 偏移叠加一次**（不幂等）→ 走位整体漂移 → **不报错**。
+* **证据**：**我的探针实测量化**（合成人偶 + `scale = 1.7`）：`root_from_hips(to_world(f, root=(1.7, 0, -2.3)))` = **`(1.7085, 0, -2.3085)`** → 与真 root **差 `(+0.0085, −0.0085) m` ≈ 0.85 cm**；**回灌一次偏移加倍**。
+  ⚠️ **影响到底多大（诚实记账）**：MediaPipe 的 `worldLandmarks` 原点**近似**髋部中点 → `local_hips.xz ≈ 0` → **真实素材上的偏差约毫米级** → **本条不是 P2**，是**口径 / 留痕**问题；但它是**红线里两个读法并存**的第一处**代码级**体现 —— 若不写死，T18 组包时**照着 docstring 写就会用错**。
+* **落点**：**走 `AGENTS.md` §11 三步** —— ① `实施方案.md`：把 §3.2「权威来源：`kind == "full"` 的成员 → body 轨中 hips 的水平投影」与 §5.5.4「代理出来的平面位置 = 该成员的 root」**统一成一句**（并明确**哪一个是包内的走位权威**、哪一个是**世界化用的自由参数**）；② `AGENTS.md` §3.1：把「root 的水平坐标 = 走位」与「髋部中心 (hips) = (root.x, hip_height, root.z)」**写成互不矛盾的一条**；③ 代码侧：`formation.py` 的 `root_from_hips` **改名 / 改 docstring**，明写「**这是『从已世界化的帧读出走位』，不是『root 的生产者』**；**不可回灌给 `to_world`**」。**期限：T18 开工前**。
+
+> ⚠️ **一条备注（不算问题，但请实施方知晓）**：§7Y.2 第 5 条的守卫（「不得把 root 轨的 facing 与 full 轨的混为一谈」）目前是**「`formation.py` 里不得出现整数字面量 77」**。本棒**没有**写二进制读写（组包属 T18），所以**当前**没有可混的偏移量 —— 这条**现在**是够的；但**当 T18 真正写 `.bin` 时**，这条必须换成**真正对着字节布局**的断言（例如「root 轨每帧恰好 3 个 float，第 3 个是 facing」），否则「77」可以写成 `19 * 3 + 19 + 1` 而**绕过**。请在 **T18 的准入清单**里写明这一条。
+
+### 0.65.4 **变异矩阵**（我**自建** · 默认门禁口径 `uv run pytest -q` · **不设**任何 env 跳过 · **不复用**实施方的 `workspace/mutation_full.py`）
+
+```text
+—— 第一批（29 条，M11 因**锚点落在函数调用实参里 → 语法错误 → 假红**已作废）
+MA01  红   AS1：登记改用段内局部下标（去掉 start_index 偏移）
+MA02  红   AS1：不变式⑧拿全局帧号直接比段内下标
+MA03  红   AS1：覆盖帧裁剪忽略 start_index
+MA04  红   AS2：在 _build_overrides 里加第二处帧→秒换算
+MA05  红   AS3：平局改成优先翻转
+MA06  红   AS4：覆盖帧集合不再按成员过滤
+MA07  红   AS5：零长度登记区间被放行
+MA08  红   AS6：半值进位改成 Python 内置 round()
+MA08b 红   AS6：半值进位改成截断 floor()
+MA09  红   AS7：肩向量退化时拿 0 冒充
+MA10  红   AS8：去掉 temporal_disambig 的「差≈π」校验
+MA10b 存活 AS8：删掉 manual 豁免分支（not reasons & _MANUAL_REASONS）   → AT1
+MA11  作废 AS9：把常量加在函数实参里 → 语法错误 → 假红（由 MA11b 重测）
+MA12  红   T16：root 再乘一次系数
+MA12b 存活 T16：root_from_hips 接受 scale 形参并再乘一次（默认 1.0）    → AT5
+MA13  红   T16：root 轨 stride 写成 77
+MA14  红   T16：root 轨塞进 skeleton
+MA15  红   T16：放行未知的走位来源（假装有自动多成员）
+MA16  红   T16：像素代理的 x 符号取反
+MA17  红   T16：root 轨丢掉 start_index
+MA18  红   T16：走位模块 import beats
+MA19  红   T16：在 formation 里私藏 stage_rotation 标识符
+MA20  红   T16：root.y 不再是 0
+MA21  红   T16：髋高突变阈值调到 100 m/s（恒不触发）
+MA22  红   T16：髋高突变改成按位移（不乘 fps）
+MA23  红   T16：腿部伸展率区间放宽（恒不触发）
+MA24  红   T16：两条腿同时越界不再升 error
+MA25  红   T16：confidence 越界成「模型质量判定 / 自动重跑」
+MA26  红   T16：髋高突变的 2 倍升 error 阈值失效
+
+—— 第二批（9 条，MA11b 锚点未命中 → 作废）
+MA11b 作废 AS9：pose.py 加模块级字符串常量 'Image'（第一版锚点未命中）
+MA11c 存活 AS9【对照组】：守卫退回「大小写敏感的精确比较」+ 同一个 'Image' → **旧守卫确实抓不到**（新守卫由 MA11b 实测为红）
+MA27  存活 T16：多行 import 读节拍产物（行前缀守卫绕过）                → AT2
+MA28  存活 T16：私藏 rotate_root（改名绕过）                           → AT3
+MA29  红   T16【对照组】：单行 from pipeline import beats（抓得住）
+MA30  红   T16：像素代理的 z 符号取反
+MA31  红   AS8：π 校验的容差放大到 3.0
+MA32  存活 T16：confidence 越界入口改名 should_reprocess（绕过）        → AT4
+MA33  存活 AS8：删掉 manual 豁免分支（= MA10b 的重复跑，确认非偶然）   → AT1
+
+—— 第三批（4 条）
+MA11b 红   AS9：pose.py 加模块级字符串常量 'Image'（大小写变体）→ **新守卫抓得住**
+MA34  红   AS1：公开读侧原语 covered_frames 返回段内帧号
+MA35  红   AS1：resolve_facing 完全忽略 start_index
+MA37  红   AS1：覆盖帧区间按闭区间（读侧多跳一帧）
+
+复原后全量：GREEN（455 passed / 2 skipped）
+```
+
+**合计：40 条有效变异 → 33 红 / 7 存活**（作废 2 条：MA11 · MA11b 第一版，均因**锚点写错**而非变异本身，已用重测版替代）。
+**7 条存活里**：**1 条是对照组**（MA11c：证明**旧**守卫抓不到大小写变体 → AS9 的加固**确实有牙**）、**1 条是重复跑**（MA33 = MA10b）→ **真正不同的存活改法 = 5 个** → **AT1 ~ AT5**。
+
+⚠️ **诚实记账**：上表**只声称「这 40 条自建变异在默认门禁口径下的实测结果」** —— **不**声称「任何探针都存活 0 条」（第四十四轮 **AQ9** · 第四十五轮 **AR6** 点名过同款毛病）；**实施方自报的「23 条 → 23 红 / 0 存活」我独立复核为真**（同口径下我复现了它全部 23 条的红），**但它没有覆盖到本轮的 5 个存活改法** —— 这**不是**说它「不诚实」，而是**覆盖面**的差别。
+
+⚠️ **探针避开了实施方踩过的坑**：`.pyc` 的缓存键 = (mtime 的**整秒**, size) → **同样大小的变异**会让 Python 复用**变异版**的字节码 → 「还原后」仍然红（**假失败**）→ 本探针在**每次改动与复原后都清 `__pycache__`**，且每条变异都在**改完后**与**还原后**各跑一次**全量**门禁。
+
+### 0.65.5 **跨语言一致性**（我**直接跑仓库里那份 TS 实现**，**不**读 TS 的期望表）
+
+* **做法**：把 `packages/material/src/core/facing.ts` **原样**拷进探针目录（**只**把 `from './errors.js'` 改成 `from './errors.ts'`，以便 node 直接加载）→ **node 26 原生类型剥离**直接执行 → 调**它自己的** `appendFacingOverride` / `coveredFrameRanges`。
+* **结果**：**2144 组**（fps ∈ {23, 24, 25, 29, 30, 60, 120} × 起始帧 0 ~ 59 × 区间长 {1, 2, 3, 7, 13}）→ Python 侧 `covered_frames` 与 core 的 `coveredFrameRanges` **逐条全等** ✓；**半帧边界 44 条**（秒值落在 x.5 帧上）→ core 的 `Math.round` 确为**半值进位**，Python 的 `floor(x*fps + 0.5)` **44/44 命中**；而 **Python 内置 `round()` 在其中 20 条上与 core 不一致** → **AS6 的反例成立** ✓。
+* **一句话**：**Python 端与 core 端在「登记 → 帧区间」这条链上零分叉**。
+
+---
+
+## 7Z 本轮**未清项台账**（第四十七轮 · 编号段 `AT` · 2026-12-27）
+
+| 编号 | 级别 | 内容 | 期限 | 状态 |
+|---|---|---|---|---|
+| **AT1** | P3 | **AS8 的 `manual` 豁免分支没有任何反例在守**（删掉它 **455 条用例照样全绿**）→ `AGENTS.md` §9 新登记的「manual 不适用 π 校验」这条红线口径**不受保护**；而「同一帧同时被人工覆盖与消歧登记覆盖」是**现实场景**（core 的 `flipFacing` 写 `manual_flip`） | **T17 首批** | 🆕 **本轮新开** |
+| **AT2** | P3 | **「T16 不读节拍产物」的守卫是行前缀匹配** → 多行 `from pipeline import (`beats`,`)` 写法**整条绕过**（对照：单行写法抓得住） | **T17 首批** | 🆕 **本轮新开** |
+| **AT3** | P3 | **「stage_rotation 属 T17」的守卫漏掉 `rotate*`**（`ROTATION_PATTERN` 只覆盖 `rotation` 与 `rot_y`）→ `rotate_root` **整条绕过**（AR5 同族残留） | **T17 首批** | 🆕 **本轮新开** |
+| **AT4** | P3 | **confidence「不越界成质量判定 / 自动重跑」的守卫靠名字正则** → 改名（`should_reprocess`）**绕过**；且该用例 docstring **高估**了覆盖面 | **T17 首批** | 🆕 **本轮新开** |
+| **AT5** | P3 | **「root 不许再乘一次 `scale`」只在默认路径上有反例** → 给 `root_from_hips` 加 `scale` 形参**整条绕过**（T18 组包时调用方一传就中） | **T18 开工前** | 🆕 **本轮新开** |
+| **AT6** | P3 | **`root_from_hips` 的红线口径有分叉**（`root` 自由参数 vs §3.2 的「走位 = body 轨 hips 的水平投影」）+ **「不可回灌给 `to_world`」未写明** → 回灌一次偏移 **+0.0085 m**（真实素材约毫米级，**但口径要写死**） | **T18 开工前** | 🆕 **本轮新开** |
+| **AS1** | P2 | 登记的「全局帧基准」没钉死 | T16 开工前 | ✅ **已清**（本轮实测闭环：`[54/30, 57/30)` · core 还原 **54 ~ 56** · 旧式**错 50 帧** · 跨语言 **2144 组全等**） |
+| **AS2 ~ AS7** | P3 | 六条「登记了 ≠ 会被验」 | T16 批次内 | ✅ **已清**（逐条实测红；**但 AT1** 是 AS8 的**邻接**缺口） |
+| **AS8** | P3 | 过度登记能顶掉守门 | T16 批次内 | ✅ **已清**（按「`temporal_disambig` 必须差 ≈ π」这条路径做；实测拦住；**但见 AT1**） |
+| **AS9** | P3 | VIDEO 守卫不抓大小写变体 | T16 批次内 | ✅ **已清**（加固有效：新守卫**红**、旧守卫**存活** = 对照；边界**如实登记**） |
+| **AP1** | P2 | 「音乐真中断」在真实音频里几乎无法触发 | T18 开工前 | ⏳ **本轮未复核**（属 T12 批次） |
+| **AP2 ~ AP4** | P3 | 漂移 / 跳号 / 可检测区间 | T18 / T23 前 | ⏳ **本轮未复核** |
+| **时序平滑（方案第 ⑦ 步）** | — | 未落地（属 `transform.py`） | T17 之后单独排期 | ⏳ **沿用上轮登记** |
+| **`facing_overrides` / root 轨接进组包** | — | 未接（属 **T18**） | T18 | 已登记（实施方**如实登记** ✓） |
+| **§7Y.2 第 5 条的字节级守卫** | — | 现在只禁「字面量 77」；T18 真写 `.bin` 时必须换成**对着字节布局**的断言 | T18 | 🆕 **本轮登记**（见 §0.65.3 末尾备注） |
+
+---
+
+## 附录 BB：**本报告结尾 · 施工指令**（第四十七轮）
+
+> ✅ **T16 批次 ✅ 通过 → 可以进 T17（舞台对齐 / `stage_rotation`）。**
+> （**AS1 ~ AS9 九条逐条实测闭环**（含**直接跑仓库里那份 TS 实现**的 **2144 组跨语言比对**）· **T16 的 14 条准入清单逐条实测闭环** · **契约零变化** · **门禁计数与自报逐字一致** · **5 个提交逐个可二分且断言导入的是 worktree 内的源码** · **第四十六轮原文逐字节未改** —— 我逐条自建探针实测全部通过；**我自建 40 条有效变异 → 33 红 / 7 存活**（**5 个不同的存活改法** + 1 条**对照组** + 1 条**重复跑**）—— **5 个存活我逐条复现并自建了缺失的反例**（AT1 ~ AT5）；**另有 1 条由探针量化的口径分叉**（AT6）。）
+
+### 给实施方的最小动作清单（按优先级）
+
+| 序 | 编号 | 级别 | 动作 | 落点 | 期限 |
+|---|---|---|---|---|---|
+| 1 | **AT2** | P3 | 把「不读节拍产物」的守卫从**行前缀匹配**改成 **AST 级**（`ast.Import` / `ast.ImportFrom` 的 `module` 与 `names`）→ 多行 `import` 写法**必须也红**；**`test_facing.py` 里同款守卫一起改** | `services/pipeline/tests/test_formation.py` · `services/pipeline/tests/test_facing.py` | **T17 首批** |
+| 2 | **AT3** | P3 | `ROTATION_PATTERN` **扩面**到 `rotate*` / `rot_` 一类（并复核 `angle` / `turn` 不误伤）→ 补一条以 `rotate_root` 为样本的反例 | `services/pipeline/tests/source_guards.py` · `services/pipeline/tests/test_formation.py` | **T17 首批** |
+| 3 | **AT1** | P3 | 补一条「**同一帧同时被 `manual_flip` 与 `temporal_disambig` 覆盖**」的反例（断言**豁免**语义成立或明确断言不豁免）；并把 `AGENTS.md` §9 那条 checklist 的措辞补上这一情形的**唯一答案** | `services/pipeline/tests/test_facing.py` · `AGENTS.md` §9（走 §11 三步） | **T17 首批** |
+| 4 | **AT4** | P3 | 把 confidence 的「不越界」守卫改成**行为级 / 导出白名单**，或**如实登记**「只到**名字**这一层 → 改名即绕过」；并把该用例 docstring 里**高估**覆盖面的那句改掉 | `services/pipeline/tests/test_confidence.py` | **T17 首批** |
+| 5 | **AT5** | P3 | 补一条 **AST 级**反例：`formation.py` 里**不得**出现名为 `scale` 的形参 / 局部变量，`root_from_hips` 的返回路径**不得**对 hips 的水平分量做**任何乘法** | `services/pipeline/tests/test_formation.py` | **T18 开工前** |
+| 6 | **AT6** | P3 | 把「`root` 自由参数」与「§3.2 的走位 = body 轨 hips 的水平投影」**统一成一句**；`root_from_hips` **改名 / 改 docstring**，明写「**读出走位**，**不是 root 的生产者**；**不可回灌给 `to_world`**」 | `实施方案.md` §3.2 / §5.5.4 · `AGENTS.md` §3.1 · `services/pipeline/src/pipeline/formation.py`（走 §11 三步） | **T18 开工前** |
+| 7 | — | P3 | **T18 的准入清单**里写明：「root 轨的 facing 落位」那条守卫必须换成**对着字节布局**的断言（现在只禁**字面量 77** → 写成 `19*3+19+1` 就能绕过） | `后台工具实施计划.md` 附录 B 的 **T18** 条目 | **T18 开工前** |
+
+> ⚠️ **审计方本轮的动作边界**：只写本文件 + 因审计动作而过期的指针（计划头部一句）；**未改任何实现代码 / schema / 生成物 / 规格正文 / `AGENTS.md` / README / fixture / 锁文件 / `scripts/check.mjs`**；**第四十六轮原文（编号段 `AS`）一字未改**；探针与临时 worktree 全在 `workspace/audit_at/`（已 gitignore）→ 结束前清理；**只 commit、未 push**。
+
 # DanceTool 审计报告（第四十六轮 · 2026-12-27 · **AS1 ~ AS9** · **T15 批次的实施审计**）
 
 > ✅ **本轮结论：T15 批次 ✅ 通过 → 可以进 T16（走位 / root 轨迹 `pipeline/formation.py`）。**
