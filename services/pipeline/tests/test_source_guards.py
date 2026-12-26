@@ -1,0 +1,92 @@
+"""`tests/source_guards.py` **自身的反例**（阶段 ② · 第四十五轮 **AR4 / AR5**）。
+
+守卫本身也要有**真能触发它的反例** —— 否则「登记了 ≠ 会被验」
+（第四十四轮 **AQ9** 点名过同款毛病）。
+
+⚠️ 本文件**不依赖 MediaPipe、不联网**（全部是**临时文件 + AST**）。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from source_guards import (
+    ROTATION_PATTERN,
+    assert_no_identifier_matching,
+    module_identifiers,
+    module_string_constants,
+)
+
+#: 「改名绕过」的候选词（第四十五轮 **AR5**：原先 `rot_y` **存活**）。
+RENAMED_ROTATION_NAMES: tuple[str, ...] = (
+    "rot_y",
+    "rotY",
+    "rot_yaw",
+    "angle",
+    "theta",
+    "spin",
+    "turn",
+    "stage_rotation",
+)
+
+
+def test_the_rotation_guard_catches_a_renamed_rotation_identifier(tmp_path: Path) -> None:
+    """**AR5 反例 ①**：`rot_y` 这类**改名**必须被抓住（原先**存活** → 覆盖面被高估）。"""
+    offender = tmp_path / "offender.py"
+    offender.write_text("rot_y: float = 0.0\n", encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_identifier_matching(offender, ROTATION_PATTERN, "stage_rotation 属 T17")
+
+
+@pytest.mark.parametrize("name", RENAMED_ROTATION_NAMES)
+def test_the_rotation_guard_catches_every_renamed_rotation_word(tmp_path: Path, name: str) -> None:
+    """**AR5 反例 ②**：每一个**改名**候选都必须被抓住（逐个实测，不靠「大概覆盖」）。"""
+    offender = tmp_path / "offender.py"
+    offender.write_text(f"{name}: float = 0.0\n", encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_identifier_matching(offender, ROTATION_PATTERN, "stage_rotation 属 T17")
+
+
+def test_the_rotation_guard_does_not_flag_prose(tmp_path: Path) -> None:
+    """docstring 里提到 `stage_rotation` **不该**误报（守卫只抓**语法节点**）。"""
+    clean = tmp_path / "clean.py"
+    clean.write_text('"""本模块不实现 stage_rotation（属 T17）。"""\n', encoding="utf-8")
+
+    assert_no_identifier_matching(clean, ROTATION_PATTERN, "stage_rotation 属 T17")
+
+
+def test_the_string_constant_guard_catches_the_subscript_form(tmp_path: Path) -> None:
+    """**AR4 反例 ①**：`RunningMode['IMAGE']` 必须被抓住（原先「全文子串」**存活**）。"""
+    offender = tmp_path / "offender.py"
+    offender.write_text("mode = RunningMode['IMAGE']\n", encoding="utf-8")
+
+    assert "IMAGE" in module_string_constants(offender)
+
+
+def test_the_string_constant_guard_catches_the_getattr_form(tmp_path: Path) -> None:
+    """**AR4 反例 ②**：`getattr(RunningMode, 'IMAGE')` 同样必须被抓住。"""
+    offender = tmp_path / "offender.py"
+    offender.write_text("mode = getattr(RunningMode, 'IMAGE')\n", encoding="utf-8")
+
+    assert "IMAGE" in module_string_constants(offender)
+
+
+def test_the_string_constant_guard_does_not_flag_a_longer_string(tmp_path: Path) -> None:
+    """docstring 里的「IMAGE 模式」**不该**被当成常量 `"IMAGE"`（**精确匹配**）。"""
+    clean = tmp_path / "clean.py"
+    clean.write_text('"""VIDEO 模式，不是 IMAGE 模式。"""\n', encoding="utf-8")
+
+    assert "IMAGE" not in module_string_constants(clean)
+
+
+def test_the_identifier_guard_is_case_sensitive_for_image(tmp_path: Path) -> None:
+    """**大小写敏感**：`mediapipe.Image` **不该**被当成 `IMAGE`（否则误伤真代码）。"""
+    clean = tmp_path / "clean.py"
+    clean.write_text("img = mediapipe.Image()\n", encoding="utf-8")
+
+    identifiers = module_identifiers(clean)
+    assert "Image" in identifiers
+    assert "IMAGE" not in identifiers

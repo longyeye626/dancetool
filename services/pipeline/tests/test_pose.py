@@ -46,7 +46,13 @@ from pipeline.pose import (
     write_pose_job,
 )
 from pipeline.store import SourceLeakError, Workspace
-from source_guards import assert_no_identifier_matching, assert_no_rotation_entry
+from source_guards import (
+    ROTATION_PATTERN,
+    assert_no_identifier_matching,
+    assert_no_rotation_entry,
+    module_identifiers,
+    module_string_constants,
+)
 from synthetic_pose import (
     EXPECTED_PROJECT_POSITIONS,
     mp_landmarks_from_project,
@@ -389,9 +395,7 @@ def test_pose_does_not_implement_stage_rotation() -> None:
 
     ⚠️ **大小写不敏感 + 行为级**（第四十四轮 **AQ5**：原先的子串匹配能被 `STAGE_ROTATION` 绕过）。
     """
-    assert_no_identifier_matching(
-        SRC_DIR / "pose.py", r"rotation|yaw|heading|azimuth", "stage_rotation 属 T17"
-    )
+    assert_no_identifier_matching(SRC_DIR / "pose.py", ROTATION_PATTERN, "stage_rotation 属 T17")
     assert_no_rotation_entry(pose, "stage_rotation 属 T17")
 
 
@@ -402,10 +406,21 @@ def test_pose_uses_the_video_running_mode() -> None:
     `@pytest.mark.skipif(os.environ.get("DANCETOOL_RUN_MEDIAPIPE_TESTS") != "1")`
     → **默认门禁（`check.mjs` 跑的就是 `pytest -q`，不设该变量）根本不执行它**
     → 一条**红线条级**的约束在 CI 里**没有任何断言在守**。
+
+    ⚠️ **AST 级判定**（第四十五轮 **AR4** 的整改）：原先是「**全文小写子串**」
+    → `RunningMode['IMAGE']`（枚举上**合法**）**绕过**了它 → 守卫**没有牙**。
+    → 现在三条断言：
+      ① **标识符**里**不得**出现精确的 `IMAGE`（**大小写敏感** → 不误伤 `mediapipe.Image`）；
+      ② **不得**出现字符串常量 `'IMAGE'`（挡住**下标 / `getattr`** 写法）；
+      ③ 必须出现 `VIDEO`。
     """
-    text = (SRC_DIR / "pose.py").read_text(encoding="utf-8").lower()
-    assert "runningmode.video" in text, "姿态必须跑在 VIDEO 模式"
-    assert "runningmode.image" not in text, "IMAGE 模式与 VIDEO 模式结果不同 → 改了就红"
+    path = SRC_DIR / "pose.py"
+    identifiers = module_identifiers(path)
+    assert "IMAGE" not in identifiers, "IMAGE 模式与 VIDEO 模式结果不同 → 改了就红（标识符层面）"
+    assert "VIDEO" in identifiers, "姿态必须跑在 VIDEO 模式（标识符层面）"
+    assert "IMAGE" not in module_string_constants(path), (
+        "字符串常量 'IMAGE' 会绕过标识符判定（RunningMode['IMAGE'] / getattr 写法）"
+    )
 
 
 def test_model_weights_never_enter_the_repository() -> None:
@@ -438,6 +453,23 @@ def test_model_urls_are_version_pinned() -> None:
         assert url.endswith(f"pose_landmarker_{name}.task"), name
 
 
+def test_model_cache_filename_carries_the_version_segment() -> None:
+    """**缓存文件名必须带版本段**（第四十五轮 **AR3**）—— 否则旧缓存会**重新命中**。
+
+    ⚠️ 这条断言在 AR3 之前**不存在** → 把 `model_asset_filename` 改回不带版本段
+    （第四十四轮 AQ4 整改前的写法）**全套单测照样全绿** →
+    `pose.json` 里的 `model_url` 变成**谎话**（用的字节不是那条 URL 的）。
+    """
+    for name in MODEL_ASSET_URLS:
+        filename = model_asset_filename(name)
+        assert filename.endswith(".task"), name
+        assert f"_v{MODEL_VERSION}" in filename, name
+        # 文件名里的版本段必须与 URL 里的版本段**一致**（否则「URL ↔ 字节」对不上）
+        url_version = MODEL_ASSET_URLS[name].split("/float16/")[1].split("/")[0]
+        assert url_version == MODEL_VERSION, name
+        assert filename.endswith(f"_v{url_version}.task"), name
+
+
 def test_pose_job_records_the_model_identity(tmp_path: Path) -> None:
     """**权重身份要可追**（第四十四轮 **AQ4**）：`pose.json` 里记 `model_url` + `model_sha256`。"""
     cache = tmp_path / "cache"
@@ -456,6 +488,49 @@ def test_pose_job_records_the_model_identity(tmp_path: Path) -> None:
     assert payload["model"] == "full"
     assert payload["model_url"] == MODEL_ASSET_URLS["full"]
     assert payload["model_sha256"] == hashlib.sha256(b"fake-weights").hexdigest()
+
+
+def test_pose_job_records_the_model_source_of_an_offline_weight(tmp_path: Path) -> None:
+    """**离线放入的权重** → `model_source = "cache"`（第四十五轮 **AR7**）。
+
+    ⚠️ 「缓存命中 ⇒ 字节来自那条 URL」这句保证在**离线路径**下**为假**：
+    `model_url` 记的是**标称 URL**，不是字节的真实来源 → 以 `model_sha256` 为准。
+    """
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / model_asset_filename("full")).write_bytes(b"fake-weights")
+    video = write_synthetic_video(tmp_path / "clip.mp4", frames=2, fps=30)
+    workspace = Workspace(tmp_path / "ws")
+
+    track = extract_pose(
+        video, source_fps=30, landmarker=_FakeLandmarker(), model_name="full", cache_dir=cache
+    )
+    path = write_pose_job(workspace=workspace, job_id="job_001", track=track)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    assert track.model_source == "cache"
+    assert payload["model_source"] == "cache"
+    # `model_url` 只是**标称来源** → 离线放入的权重**不代表**字节来自那条 URL
+    assert payload["model_url"] == MODEL_ASSET_URLS["full"]
+    assert payload["model_sha256"] == hashlib.sha256(b"fake-weights").hexdigest()
+
+
+def test_pose_job_records_the_model_source_of_a_downloaded_weight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_server: tuple[str, ThreadingHTTPServer],
+) -> None:
+    """**本次由本工具下载的权重** → `model_source = "download"`（字节**来自那条 URL**）。"""
+    base_url, _server = local_server
+    monkeypatch.setattr(pose, "MODEL_ASSET_URLS", {"lite": base_url})
+    monkeypatch.setattr(pose, "build_mediapipe_landmarker", lambda **_kwargs: _FakeLandmarker())
+    video = write_synthetic_video(tmp_path / "clip.mp4", frames=2, fps=30)
+    cache = tmp_path / "cache"
+
+    track = extract_pose(video, source_fps=30, model_name="lite", cache_dir=cache)
+
+    assert track.model_source == "download"
+    assert (cache / model_asset_filename("lite")).is_file()
 
 
 # ------------------------------------------------- 可选：真 MediaPipe 推理

@@ -1,4 +1,4 @@
-"""**源码级 / 行为级守卫**的共用小工具（阶段 ② · T13 / T14 的单测用）。
+"""**源码级 / 行为级守卫**的共用小工具（阶段 ② · T13 / T14 / T15 的单测用）。
 
 为什么要有它（第四十四轮审计 **AQ5**）：「`stage_rotation` 是 T17 的活」这条守卫原先是
 **大小写敏感的子串匹配** → 写 `STAGE_ROTATION` 就**绕过**它 → 「登记了 ≠ 会被验」。
@@ -12,6 +12,18 @@
   「旋转 / 角度」类的入口 → 换个名字（`rot_y` / `stage rotation`）也**做不掉**。
 
 ⚠️ 两个守卫**互补**：语法级抓「常量 / 变量写在模块里」，行为级抓「对外开了入口」。
+
+**覆盖面（第四十五轮 **AR5** 的整改结论 —— 这里写的是**实测**覆盖面，不是期望）**：
+
+* `ROTATION_PATTERN` **已经**覆盖 `rot_y` / `rot-y` / `angle` / `theta` / `spin` / `turn`
+  这类**改名绕过**（原先只有 `rotation|yaw|heading|azimuth|quaternion|euler`
+  → `rot_y` **存活** → docstring 里那句「`rot_y` 也做不掉」**实测为假**）。
+  ⚠️ 覆盖面**只到「标识符 / 公开 API 的名字」这一层**：
+  **动态取属性**（`getattr(mod, "rot_y")`）与**字符串拼出来的名字**仍然绕得过
+  —— 那不是「换个名字」，而是**运行时反射**，本守卫**不声称**能挡住。
+* `module_string_constants` 用来挡**字符串常量**级别的绕过
+  （如 `RunningMode['IMAGE']`）—— 它做的是**精确匹配**，
+  所以 docstring 里的「IMAGE 模式」**不会**误报。
 """
 
 from __future__ import annotations
@@ -28,6 +40,7 @@ __all__ = [
     "assert_no_identifier_matching",
     "assert_no_rotation_entry",
     "module_identifiers",
+    "module_string_constants",
     "public_api_names",
     "public_function_parameters",
 ]
@@ -36,7 +49,15 @@ __all__ = [
 SRC_DIR: Path = Path(__file__).resolve().parents[1] / "src" / "pipeline"
 
 #: 「旋转 / 角度」类的标识符（**大小写不敏感**）—— 审计 **AQ5** 的教训。
-ROTATION_PATTERN: str = r"rotation|yaw|heading|azimuth|quaternion|euler"
+#:
+#: ⚠️ **覆盖面按实测写死**（第四十五轮 **AR5**）：原先只有
+#: `rotation|yaw|heading|azimuth|quaternion|euler` → **`rot_y` 存活**
+#: （docstring 里那句「`rot_y` 也做不掉」**实测为假**）→ 现在把
+#: `rot_y` / `rot-y` / `angle` / `theta` / `spin` / `turn` **一并纳入**。
+#: ⚠️ `angle` / `turn` 是**通用词** → 扩之前**先跑一遍全仓**（本仓库已跑过：命中 0 处）。
+ROTATION_PATTERN: str = (
+    r"rotation|yaw|heading|azimuth|quaternion|euler|rot[_-]?y|angle|theta|spin|turn"
+)
 
 
 def module_identifiers(path: Path) -> set[str]:
@@ -74,6 +95,27 @@ def assert_no_identifier_matching(path: Path, pattern: str, reason: str) -> None
         name for name in module_identifiers(path) if re.search(pattern, name, re.IGNORECASE)
     )
     assert hits == [], f"{reason}：{path.name} 里出现了这些标识符 {hits}"
+
+
+def module_string_constants(path: Path) -> set[str]:
+    """模块里出现的**字符串常量**（**含 docstring**）。
+
+    ⚠️ **用来挡「字符串级别的绕过」**：第四十五轮 **AR4** 实测 —— VIDEO 模式守卫原先是
+    「全文小写子串」→ `RunningMode['IMAGE']`（枚举上**合法**）**绕过**了它。
+    → 守卫改成「**不得**出现字符串常量 `"IMAGE"`」就能挡住下标 / `getattr` 写法。
+
+    ⚠️ **精确匹配**：docstring 里写「IMAGE 模式」是**更长的字符串** → **不会**被误判；
+    只有**恰好等于** `"IMAGE"` 的常量才命中。
+
+    :param path: 源码文件路径
+    :returns: 字符串常量集合
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
 
 
 def public_api_names(module: ModuleType) -> set[str]:

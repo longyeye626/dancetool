@@ -216,6 +216,9 @@ class PoseTrack:
     :param source: 源视频路径（**仅记录**，不进素材包）
     :param model_url: 权重下载 URL（**版本化**；`None` = 本机没有那份权重）
     :param model_sha256: 权重字节的 sha256（**身份登记**；`None` = 没拿到权重）
+    :param model_source: 权重字节的**来源**（`"download"` = **本次由本工具下载**
+        → 字节**来自那条 URL**；`"cache"` = **缓存里已存在**（**可能是离线放入的**）
+        → 字节来源**不可断言**，以 `model_sha256` 为准；`None` = 没拿到权重）
     """
 
     fps: int
@@ -224,6 +227,7 @@ class PoseTrack:
     source: str
     model_url: str | None = None
     model_sha256: str | None = None
+    model_source: str | None = None
 
     @property
     def frame_count(self) -> int:
@@ -244,6 +248,9 @@ class PoseTrack:
             # 权重身份（第四十四轮 AQ4）：**当时用的哪份权重**要查得到 → URL + sha256
             "model_url": self.model_url,
             "model_sha256": self.model_sha256,
+            # 权重字节的**来源**（第四十五轮 AR7）：`model_url` 只是**标称值** ——
+            # **离线放入**的权重不代表字节来自那条 URL → 以 `model_sha256` 为准。
+            "model_source": self.model_source,
             "source": self.source,
             "joint_names": list(JOINT_NAMES),
             "frames": [
@@ -582,9 +589,14 @@ def extract_pose(
     fps = resolve_target_fps(source_fps)
     detector = landmarker
     asset_path: Path | None
+    # 权重在**本次调用之前**是否已经在缓存里（→ 决定字节来源是「下载」还是「缓存」）。
+    cached_before = resolve_model_path(model_name, cache_dir=cache_dir)
     if detector is None:
         # 先把权重落定（缓存命中即不联网；未命中则明确下载）→ 下面据此登记**权重身份**。
         asset_path = ensure_model(model_name, cache_dir=cache_dir, allow_download=allow_download)
+        # **本次下载的** ⇒ 字节来自那条 URL；**本来就缓存着的** ⇒ 可能是离线放入的
+        # → 字节来源**不可断言**（第四十五轮 AR7）。
+        model_source = "cache" if cached_before is not None else "download"
         detector = build_mediapipe_landmarker(
             model_name=model_name,
             cache_dir=cache_dir,
@@ -592,7 +604,8 @@ def extract_pose(
         )
     else:
         # 注入解算器（单测的接缝）→ 权重若在本机缓存里就登记它的身份，否则记 `None`。
-        asset_path = resolve_model_path(model_name, cache_dir=cache_dir)
+        asset_path = cached_before
+        model_source = "cache" if cached_before is not None else None
 
     model_url = MODEL_ASSET_URLS.get(model_name)
     model_sha256 = model_file_sha256(asset_path) if asset_path is not None else None
@@ -633,6 +646,7 @@ def extract_pose(
         source=str(video_path),
         model_url=model_url,
         model_sha256=model_sha256,
+        model_source=model_source,
     )
 
 
