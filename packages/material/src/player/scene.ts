@@ -17,7 +17,6 @@ import type { Material as MaterialPackage } from '@material/material/core/model'
 
 import {
   createFigure,
-  resolveFigureForm,
   type FigureAssembly,
   type FigureMaterials,
 } from './figure.js';
@@ -144,17 +143,10 @@ export function createSceneAssembly(
    * 按呈现参数切换可见性（人偶形态 / 地面投影）。
    */
   function applyForm(next: ResolvedPresentation): void {
-    // ⚠️ **形态可见性走唯一实现**（审计 AD1 · P2）：`figure.ts` 的每帧更新用同一份口径
-    //   → 不会出现「形态切换只生效一半」（关节球 / 小圆头 / 头每帧被覆写回来）。
-    const form = resolveFigureForm(next.figure);
-    for (const figure of figures) {
-      for (const bone of figure.silhouetteBones) if (bone !== undefined) bone.visible = form.silhouette;
-      for (const bone of figure.skeletonBones) if (bone !== undefined) bone.visible = form.skeleton;
-      for (const ball of figure.jointBalls) if (ball !== undefined) ball.visible = form.silhouette;
-      for (const cap of figure.endCaps) if (cap !== undefined) cap.visible = form.silhouette;
-      // ⚠️ 头属于**剪影**几何 → `skeleton` 形态**不画头**（审计 AD1 的验收判据）。
-      if (figure.head !== undefined) figure.head.visible = form.silhouette;
-    }
+    // ⚠️ **可见性判定收敛成一份**（审计 **AE9 · P3**）：形态 / 简化 / 置信度三件事
+    //   **只在 `figure.ts` 里判一次**（`resolveFigureVisibility`）→ 这里**不再各写一套条件**
+    //   （旧实现：`applyForm()` 只看形态、`update()` 还看简化与置信度 → 中间态，且不报错）。
+    for (const figure of figures) figure.applyForm(next);
     for (const [index, disc] of shadows.entries()) {
       const figure = figures[index];
       // ⚠️ **与「成员是否入场」合取**（审计 AD2 · P2）：未入场的成员**不画任何东西**

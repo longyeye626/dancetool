@@ -37,6 +37,12 @@ export const POSE: Record<string, readonly [number, number, number]> = {
  *
  * ⚠️ **必须用规范顺序**：`.bin` 里关节 i 的坐标就是 `joint_names[i]` 的坐标
  *   → 顺序错了 → 坐标**整体错位**（而且不报错）。
+ *
+ * ⚠️ **本数组的顺序 = 规范 19 名，**不得调整**（审计 **AE5 · P3**）：
+ *   曾有一条「本数组与基包顺序在第 12 ~ 18 位不一致 → 应在 T09 出画前更正」的登记 ——
+ *   **那是误报**（实测：六份「19 名顺序」逐字一致，`.bin` 与 `joint_names` **完全对齐**）。
+ *   `POSE` 是**映射**（`Record`），**键的插入顺序与二进制布局无关** ——
+ *   把 `JOINTS` 改成 `POSE` 的键顺序**反而会制造出真正的错位**，且**不报错**。
  */
 export const JOINTS: readonly string[] = [
   'hips',

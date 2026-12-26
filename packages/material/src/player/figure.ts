@@ -54,6 +54,55 @@ export function resolveFigureForm(form: FigureForm): FigureFormVisibility {
   };
 }
 
+/**
+ * **可见性判定**（形态 + 简化 + 置信度）—— **唯一实现**（审计 **AE9 · P3**）。
+ *
+ * ⚠️ **为什么要有它**（审计 AE9）：`scene.ts` 的 `applyForm()` 与 `figure.ts` 的 `update()`
+ *   曾经对**同一批 `visible`** 各写一套条件 —— 形态统一了，**简化 / 置信度没统一**
+ *   → 两次调用之间存在一个**中间态**（关节球 / 小圆头可能被画出来，且**不报错**）。
+ * → 现在**判定收敛成一份**：两处都调它 → 不可能再分叉。
+ *
+ * | 几何 | 可见条件 |
+ * |---|---|
+ * | 剪影粗骨 | 形态画剪影 |
+ * | 骨架细骨 | 形态画骨架 |
+ * | 关节球 | 形态画剪影 **且** 该关节未被「少关节绘制」省略 |
+ * | 手 / 脚小圆头 | 形态画剪影 **且** 非「简化人偶」**且** 该关节未被省略 |
+ * | 头（椭圆） | 形态画剪影 **且** 头未被省略 |
+ */
+export interface FigureVisibility {
+  /** 剪影粗骨是否画。 */
+  readonly silhouette: boolean;
+  /** 骨架细骨是否画。 */
+  readonly skeleton: boolean;
+  /** 关节球是否画。 */
+  readonly jointBalls: boolean;
+  /** 手 / 脚小圆头是否画。 */
+  readonly endCaps: boolean;
+  /** 头（椭圆）是否画。 */
+  readonly head: boolean;
+}
+
+/**
+ * 解析可见性（**唯一实现** —— `figure.ts` 的 `update()` 与 `applyForm()` **都调它**）。
+ *
+ * @param form 形态可见性（`resolveFigureForm()` 的结果）
+ * @param options 逐关节的两个降级开关（`simplified` = 简化人偶；`omitted` = 该关节被少关节绘制省略）
+ * @returns 各套几何是否可见
+ */
+export function resolveFigureVisibility(
+  form: FigureFormVisibility,
+  options: { readonly simplified: boolean; readonly omitted: boolean },
+): FigureVisibility {
+  return {
+    silhouette: form.silhouette,
+    skeleton: form.skeleton,
+    jointBalls: form.silhouette && !options.omitted,
+    endCaps: form.silhouette && !options.simplified && !options.omitted,
+    head: form.silhouette && !options.omitted,
+  };
+}
+
 /** 人偶用的材质（**由场景创建并共享**；颜色来自 `resolvePresentation`）。 */
 export interface FigureMaterials {
   /** 解剖学**左**（红系）。 */
@@ -97,6 +146,14 @@ export interface FigureAssembly {
    * @param presentation 当前呈现参数（决定简化 / 少关节绘制 / 置信度高亮）
    */
   update(frame: number, presentation: ResolvedPresentation): void;
+  /**
+   * 应用新的呈现参数（**只改可见性**；位姿由 `update()` 负责）。
+   *
+   * ⚠️ **可见性与 `update()` 共用一份判定**（审计 AE9 · P3）→ 两处不可能分叉。
+   *
+   * @param presentation 新的呈现参数
+   */
+  applyForm(presentation: ResolvedPresentation): void;
   /**
    * 显示 / 隐藏整个成员。
    *
@@ -229,6 +286,10 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
   //   → 初值不能是 `true`（否则第一次 `update()` 之前，舞台原点上就有一个幽灵成员）。
   let present = track.startIndex === 0 && track.frameCount > 0;
   let visible = true;
+  // ⚠️ **上一帧的「被省略」标记**（审计 AE9 · P3）：`applyForm()` 必须能在**没有当前帧**的
+  //   情况下给出与 `update()` **一致**的可见性 → 记住上一次更新算出的判定。
+  const lastOmitted: boolean[] = names.map(() => false);
+  let lastHeadOmitted = false;
 
   // 根关节（`joint_parents` 为 null 的那个）—— 走位的锚点。
   const rootIndex = parentIndex.findIndex((index) => index < 0);
@@ -243,6 +304,43 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
 
   // 未入场 → 整个组先藏起来（与 `present` 的初值一致）。
   group.visible = present;
+
+  /**
+   * 把可见性写进几何体（**唯一写 `visible` 的地方** —— 审计 AE9 · P3）。
+   *
+   * @param presentation 呈现参数
+   * @param omittedFlags 逐关节的「被少关节绘制省略」标记
+   * @param headOmitted 头是否被省略
+   */
+  function applyVisibility(
+    presentation: ResolvedPresentation,
+    omittedFlags: readonly boolean[],
+    headOmitted: boolean,
+  ): void {
+    const form = resolveFigureForm(presentation.figure);
+    for (const bone of silhouetteBones) if (bone !== undefined) bone.visible = form.silhouette;
+    for (const bone of skeletonBones) if (bone !== undefined) bone.visible = form.skeleton;
+    for (const [index, ball] of jointBalls.entries()) {
+      if (ball === undefined) continue;
+      ball.visible = resolveFigureVisibility(form, {
+        simplified: presentation.simplifiedFigure,
+        omitted: omittedFlags[index] === true,
+      }).jointBalls;
+    }
+    for (const [index, cap] of endCaps.entries()) {
+      if (cap === undefined) continue;
+      cap.visible = resolveFigureVisibility(form, {
+        simplified: presentation.simplifiedFigure,
+        omitted: omittedFlags[index] === true,
+      }).endCaps;
+    }
+    if (head !== undefined) {
+      head.visible = resolveFigureVisibility(form, {
+        simplified: presentation.simplifiedFigure,
+        omitted: headOmitted,
+      }).head;
+    }
+  }
 
   const figure: FigureAssembly = {
     memberId: track.memberId,
@@ -306,12 +404,17 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         const confidence = track.getConfidence(frame, i);
         const low = confidence < presentation.confidenceThreshold;
         const omitted = presentation.omitLowConfidenceJoints && low;
+        // ⚠️ **记住「被省略」**（审计 AE9 · P3）：`applyForm()` 要用同一份判定。
+        lastOmitted[i] = omitted;
         const ball = jointBalls[i];
         if (ball !== undefined) {
           ball.scale.setScalar(radius * JOINT_BALL_SCALE);
           // ⚠️ **与形态合取**（审计 AD1 · P2）：`skeleton` 形态**不画关节球**
           //   （原实现无条件写回 `!omitted` → 每帧把关节球拉回来 → 形态切换只生效一半）。
-          ball.visible = form.silhouette && !omitted;
+          ball.visible = resolveFigureVisibility(form, {
+            simplified: presentation.simplifiedFigure,
+            omitted,
+          }).jointBalls;
           ball.material =
             presentation.confidenceHighlight && low
               ? materials.highlight
@@ -321,7 +424,10 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         if (cap !== undefined) {
           cap.scale.setScalar(radius * END_CAP_SCALE);
           // ⚠️ **与形态合取**（审计 AD1 · P2）：小圆头属于剪影几何。
-          cap.visible = form.silhouette && !presentation.simplifiedFigure && !omitted;
+          cap.visible = resolveFigureVisibility(form, {
+            simplified: presentation.simplifiedFigure,
+            omitted,
+          }).endCaps;
         }
       }
 
@@ -355,11 +461,18 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         head.quaternion.setFromRotationMatrix(basis);
         head.scale.set(HEAD_RADIUS.x, HEAD_RADIUS.y, HEAD_RADIUS.z);
         const headConfidence = track.getConfidence(frame, headIndex);
+        lastHeadOmitted =
+          presentation.omitLowConfidenceJoints && headConfidence < presentation.confidenceThreshold;
         // ⚠️ **与形态合取**（审计 AD1 · P2）：头（椭圆）属于剪影几何；`skeleton` 形态**不画头**。
-        head.visible =
-          form.silhouette &&
-          !(presentation.omitLowConfidenceJoints && headConfidence < presentation.confidenceThreshold);
+        head.visible = resolveFigureVisibility(form, {
+          simplified: presentation.simplifiedFigure,
+          omitted: lastHeadOmitted,
+        }).head;
       }
+    },
+    applyForm(presentation: ResolvedPresentation): void {
+      // ⚠️ **与 `update()` 同一份判定**（审计 AE9 · P3）→ 没有「中间态」。
+      applyVisibility(presentation, lastOmitted, lastHeadOmitted);
     },
     setVisible(next: boolean): void {
       visible = next;

@@ -2,12 +2,13 @@
  * **呈现调色板 / 线宽** —— 共享常量表（**不含 ajv**）。
  *
  * ⚠️ **为什么调色板住在 core 而不是 player**（门禁 ⑬ 的「硬编码色值」扫描）：
- *   · 门禁 ⑬ 的色值规则**只扫 `packages/material/src/player/`**（`scripts/check.mjs` 的
- *     `HARDCODED_COLOR_RULES` + `isPlayer` 判定）→ 调色板若写在 player 里
- *     （**哪怕只写在 `resolvePresentation` 的默认值里**）**当场变红**；
+ *   · 门禁 ⑬ 的色值规则**扫描共享层全量**（core + player + tool；审计 AD4 · P2）→
+ *     调色板里的具体色值**必须登记在显式豁免登记表里**（`scripts/check.mjs` 的 `COLOR_EXEMPTIONS`）；
+ *   · 豁免的**范围由登记表明写**（起止标记块，见下方 `>>> THEME_COLORS` / `<<< THEME_COLORS`）→
+ *     调色板**声明块之外**出现色值**照样变红**（审计 AE1 / AE2：范围不得靠「猜」）；
  *   · 而「颜色必须来自 `resolvePresentation`」（`AGENTS.md` §4 / R8）要求颜色**有地方定义**；
- *   · player **只准 import `@material/material/core/model`**（门禁 ⑭ ② 的白名单）
- *     → 调色板只能住在 **core 的无 ajv 子路径**里。
+ *   · player **只准 import `@material/material/core/model`**（门禁 ⑭ 的白名单）
+ *     → 调色板住在 core 时，player 通过**同一个公开子路径**拿到它，**不拖 ajv**。
  *   → 结论：**调色板是数据，不是渲染行为** —— 渲染器只**读**它，绝不写死它。
  *
  * ⚠️ **色值本身当然是「写死的常量」** —— 那是**主题的定义**（R8 禁的是「把渲染参数写进素材包」，
@@ -38,6 +39,10 @@ export interface ThemeColors {
   readonly highlight: string;
 }
 
+// >>> THEME_COLORS
+// ⚠️ **这两个标记必须各自独占一行**（门禁 ⑬ 的豁免范围**由登记表明写** —— 审计 AE2 · P2：
+//   旧实现靠「声明块之后第一行 `};`」猜终点 → 收尾写法一变（`} as const;`）→ 豁免静默退化成整文件）。
+//   范围 = 两个标记**之间**的行；标记之外出现色值**照样变红**。
 /** 三种主题的调色板（`dark` 是 deviceTier 的默认主题）。 */
 export const THEME_COLORS: Record<ThemeName, ThemeColors> = {
   dark: {
@@ -65,6 +70,7 @@ export const THEME_COLORS: Record<ThemeName, ThemeColors> = {
     highlight: '#8a5a1a',
   },
 };
+// <<< THEME_COLORS
 
 /**
  * 线宽（**绝对 px**，不是视口比例 —— `AGENTS.md` §9）。

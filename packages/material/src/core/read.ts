@@ -261,13 +261,18 @@ export function runHardChecks(v1: ReadPackage, warnings: ParseWarning[]): void {
     }
   }
 
-  // ⑦ annotations.facing_overrides[]：start ≤ end（秒）。
+  // ⑦ annotations.facing_overrides[]：start < end（秒）—— **零长度区间不合法**。
+  //    ⚠️ **与写入侧口径对称**（审计 AF8 · P3）：core 的写入侧原语 `checkFacingFrameRange`
+  //    **拒绝零长度**（`startFrame >= endFrame` 即报错；审计 AA5）→ 旧读侧放行 `start == end`
+  //    → 包里能出现**写入侧永远产生不了**的记录（覆盖 0 帧，不产生错误数据，
+  //    但「包内记录 ⊆ 写入侧能产生的记录」这条不变式失守）。
+  //    → 两侧统一成 `start < end`（**契约零变化**：不改字段集、不递增 `schema_version`）。
   for (const [index, override] of overrides.entries()) {
-    if (override.start > override.end) {
+    if (override.start >= override.end) {
       throw new HardCheckError(
         '⑦ facing_overrides 区间',
         `annotations.facing_overrides[${index}]`,
-        `start（${override.start}s）必须 ≤ end（${override.end}s）`,
+        `start（${override.start}s）必须 < end（${override.end}s）（零长度区间不合法）`,
       );
     }
   }

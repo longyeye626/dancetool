@@ -1,27 +1,28 @@
 #!/usr/bin/env node
 // 跨平台本地检查脚本（Windows 优先）。实施计划 §3.3 步骤 6 / §12.1。
 //
-// 依次执行：
-//   ① 环境准备（uv sync --all-packages --locked）
-//   ② 锁文件未漂移（uv lock --check + pnpm install --frozen-lockfile + git diff HEAD）
-//   ③ 生成类型 / 模型（schema → TS 类型 + Pydantic 模型）
-//   ④ 生成物与仓库一致（git ls-files + git diff HEAD）
-//   ⑤ TS 类型检查（tsc --noEmit；TS 包）
-//   ⑥ TS 类型检查（scripts/ 下的 TypeScript —— 审计 L6：它不属于任何包，此前无人检查）
-//   ⑦ TS 禁 any 扫描（AGENTS.md §8「禁止 any」——tsc 管不了显式 any）
-//   ⑧ TS 单测（vitest run）
-//   ⑨ Python 格式（ruff format --check services scripts）
-//   ⑩ Python 静态检查（ruff check services scripts）
-//   ⑪ Python 单测（pytest -q）
-//
-//   ⑫ CI 门禁 ① fixture 视觉回归（条件启用：T07 ~ T10 落地后转常开）
-//   ⑬ CI 门禁 ② 跨宿主 parity（条件启用：阶段 ⑨ 产品端就位后转常开）
-//   ⑭ CI 门禁 ③ 线上渲染器校验（条件启用：阶段 ⑨ + 线上发布后转常开）
-//   ⑮ CI 门禁 ⑤ 文档示例可校验（常开：T03 已于 2026-12-17 定稿 → 每次都跑）
-//   ⑯ 门禁 ⑬ 共享层红线 grep（AGENTS.md §4 —— 常开）
-//   ⑰ 门禁 ⑭ 共享层导入边界（player / 产品端不得 import 带 ajv 的入口 —— 常开）
-//   ⑱ 门禁 ⑮ 包 exports 映射完整性（静态核对 —— 常开）
-//   ⑲ 门禁清单完整性自检（§12.1 的 15 道一道不少 —— 常开；**实读计划**）
+// 依次执行（**步骤顺序见 `STEPS`；门禁道数与状态见 `GATE_REGISTRY`** ——
+// ⚠️ **不写死步骤编号 / 门禁道数**（审计 G4 / H9 / Z5 / AF3）：写死必然再旧一次：
+//   · 环境准备（uv sync --all-packages --locked）
+//   · 锁文件未漂移（uv lock --check + pnpm install --frozen-lockfile + git diff HEAD）
+//   · 生成类型 / 模型（schema → TS 类型 + Pydantic 模型）
+//   · 生成物与仓库一致（git ls-files + git diff HEAD）
+//   · TS 类型检查（tsc --noEmit；TS 包）
+//   · TS 类型检查（scripts/ 下的 TypeScript —— 审计 L6：它不属于任何包，此前无人检查）
+//   · TS 禁 any 扫描（AGENTS.md §8「禁止 any」——tsc 管不了显式 any）
+//   · TS 单测（vitest run）
+//   · Python 格式（ruff format --check services scripts）
+//   · Python 静态检查（ruff check services scripts）
+//   · Python 单测（pytest -q）
+//   · CI 门禁 ① fixture 视觉回归（条件启用：T07 ~ T10 落地后转常开）
+//   · CI 门禁 ② 跨宿主 parity（条件启用：阶段 ⑨ 产品端就位后转常开）
+//   · CI 门禁 ③ 线上渲染器校验（条件启用：阶段 ⑨ + 线上发布后转常开）
+//   · CI 门禁 ⑤ 文档示例可校验（常开：T03 已于 2026-12-17 定稿 → 每次都跑）
+//   · 门禁 ⑬ 共享层红线 grep（AGENTS.md §4 —— 常开）
+//   · 门禁 ⑭ 共享层导入边界（player / 产品端的运行期依赖白名单 —— 常开）
+//   · 门禁 ⑮ 包 exports 映射完整性（静态核对 —— 常开）
+//   · 门禁 ⑯ 共享层运行期依赖清单（package.json 的 dependencies ⊆ 登记集合 —— 常开）
+//   · 门禁清单完整性自检（**实读计划 §12.1** —— 常开）
 //
 // 红线：任何一步失败 → 非零退出。
 // 「跳过」必须打印**原因**——不得静默通过，也不得把门禁删掉（审计 H3 / H16）。
@@ -140,7 +141,7 @@ const SCRIPTS_TSC_FLAGS = [
 ];
 
 /**
- * CI 门禁登记表（`实施方案.md` §9.2.2 的五道 + `后台工具实施计划.md` §12.1 的 13 道）。
+ * CI 门禁登记表（`实施方案.md` §9.2.2 的 CI 门禁 ① ~ ⑤ + `后台工具实施计划.md` §12.1 的门禁清单）。
  *
  * ⚠️ **门禁先于代码定义**（方案 §9.2.2）：这张表是门禁的「契约」——
  *    它在 schema 与渲染器之前落地，先把「要守什么、什么时候能守、为什么现在不能守」写死。
@@ -202,7 +203,10 @@ const GATE_REGISTRY = [
     title: 'fixture 视觉回归（四个 fixture 的渲染截图与基线比对）',
     state: '待落地',
     steps: ['gate-visual-regression'],
-    note: '需要 4 个 fixture（T07）+ 渲染器（T08 / T09）+ 视觉基线（T10）；比对用 pixelmatch。',
+    note:
+      '需要 4 个 fixture（T07）+ 渲染器（T08 / T09）+ 视觉基线（T10）；比对用 pixelmatch。' +
+      '⚠️ **依赖已就位但比对未实现 = 判红**（审计 AF2 · P2）：基线目录存在却没接比对 →' +
+      '「有基线、无比对」的自相矛盾状态**必须变红**，不得 skip。',
   },
   {
     no: '②',
@@ -270,14 +274,28 @@ const GATE_REGISTRY = [
   {
     no: '⑭',
     id: 'shared-layer-import-boundary',
-    title: '共享层导入边界（player / 产品端不得 import 带 ajv 的入口；朝向原语必须有无 ajv 的家）',
+    title: '共享层导入边界（player / 产品端的运行期依赖白名单；朝向原语必须有无 ajv 的家）',
     state: '常开',
     steps: ['gate-import-boundary'],
     note:
-      '审计 X6 / Y2：X6 拆出了「无 ajv 的子路径」，但**产品端读包仍要 import core** → ajv 照样进移动端；' +
-      '本门禁静态核对三件事：① core/model 的**可达模块集**不含 ajv / schema JSON；' +
-      '② player / 产品端只准 import @material/material/core/model；' +
-      '③ 朝向原语（T06）**不得只**住在带 ajv 的入口上。',
+      '审计 X6 / Y2 / **AF1 · P2**：X6 拆出了「无 ajv 的子路径」，但**产品端读包仍要 import core** → ajv 照样进移动端；' +
+      '本门禁静态核对四件事：① core/model 的**可达模块集**不含 ajv / schema JSON（**跨子路径追** —— 审计 Z3）；' +
+      '② player / 产品端的**运行期依赖 ⊆ 白名单**（{three} + @material/material/core/model；' +
+      '**相对路径也走可达图** → 工具端代码进不来）；' +
+      '③ 朝向原语（T06）**不得只**住在带 ajv 的入口上；' +
+      '④ **反例用例自带**（塞工具端 import / 塞第三方包 → 必须判红）。',
+  },
+  {
+    no: '⑯',
+    id: 'shared-layer-dependencies',
+    title: '共享层运行期依赖清单（package.json 的 dependencies ⊆ 登记集合）',
+    state: '常开',
+    steps: ['gate-dependencies'],
+    note:
+      '审计 **AF1 · P2**：此前**没有任何门禁读 `dependencies`**（⑮ 只读 `exports`）→' +
+      '「共享层只允许依赖 three + @material/core」这条红线在门禁层**没有牙**。' +
+      '本门禁核对：① 共享层包的 `dependencies` ⊆ 登记集合 {three, ajv, ajv-formats}（AGENTS.md §4 的白名单口径）；' +
+      '② 共享层源码里**实际 import 的**外部包 ⊆ 已声明的 `dependencies`（漏声明 → 运行时才炸）。',
   },
   {
     no: '⑮',
@@ -292,11 +310,12 @@ const GATE_REGISTRY = [
 ];
 
 /**
- * 门禁清单的**期望值**（`后台工具实施计划.md` §12.1 的 13 道）。
+ * 门禁清单的**期望值**（与 `后台工具实施计划.md` §12.1 的清单**逐条对应**）。
  *
  * ⚠️ 它是**硬编码**的：门禁登记表少一道 / 多一道 → 完整性自检失败。
  *    目的只有一个 —— **门禁不得被删掉**（审计 H3 / H16）。
  *    真要增删门禁，必须**同时**改这里与计划 §12.1（并写明理由）。
+ * ⚠️ **这里不写「几道」**（审计 AF3）：道数由本数组的长度决定，写死必然再旧一次。
  */
 const EXPECTED_GATE_IDS = [
   'generated-sync',
@@ -314,6 +333,7 @@ const EXPECTED_GATE_IDS = [
   'shared-layer-redlines',
   'shared-layer-import-boundary',
   'package-exports-map',
+  'shared-layer-dependencies',
 ];
 
 /**
@@ -494,11 +514,16 @@ const COLOR_SCAN_DIRS = [...SHARED_LAYER_DIRS, 'packages/material/src/tool'];
  * **硬编码色值 / 线宽的显式豁免登记表**（审计 AD4 · P2 · 落点方案 1「共享层全量 + 登记制豁免」）。
  *
  * ⚠️ **默认不豁免**：没有登记在这个表里的文件，**一律**按红线判红。
- *   每条豁免必须写清三件事：
+ *   每条豁免必须写清**四件事**（缺一条 → **登记表不合法 → 门禁 ⑬ 判红**；审计 **AE1 / AE3**）：
  *   · `file` —— **哪个文件**；
- *   · `reason` —— **为什么**（登记在案，可被审计复验）；
- *   · `scopeMarker` —— **豁免的范围**（限定到某个声明块内）→
- *     文件里**别处**出现色值**仍然变红**（这正是审计 AD4 举的那个反例）。
+ *   · `reason` —— **为什么**（登记在案，可被审计复验；**不得为空**）；
+ *   · `scopeStart` —— **豁免范围的起点标记**（**必须独占一行**的注释）；
+ *   · `scopeEnd` —— **豁免范围的终点标记**（**必须独占一行**的注释）。
+ *
+ * ⚠️ **范围必须「明写」**（审计 **AE2 · P2**）：旧实现靠「声明块之后第一行 `};`」**猜**终点 →
+ *   收尾写法一变（`} as const;` / `} satisfies X;`）→ 找不到收尾 → **整文件豁免**，门禁照样全绿；
+ *   一行注释里提到 marker → 起点**向前扩大**。→ 现在起止**由登记表明写**，
+ *   标记行**必须独占一行**（散文里提到它不算），且**找不到标记 = 判红**（fail-closed，不得退化成文件末尾）。
  */
 const COLOR_EXEMPTIONS = [
   {
@@ -506,35 +531,95 @@ const COLOR_EXEMPTIONS = [
     reason:
       '**主题调色板的定义处** —— R8 禁的是「把渲染参数写进素材包」，不是「主题没有具体颜色」；' +
       '颜色只此一份（渲染器与导出流程共用同一份），豁免范围限定在 THEME_COLORS 声明块内。',
-    scopeMarker: 'export const THEME_COLORS',
+    scopeStart: '// >>> THEME_COLORS',
+    scopeEnd: '// <<< THEME_COLORS',
   },
 ];
 
 /**
- * 判断某一行是否落在**豁免范围**内。
+ * 校验豁免登记表（审计 **AE1 / AE3**）—— **缺字段 / 空理由 → 判红**。
  *
- * ⚠️ **范围由声明块界定**（不是「整个文件」）—— 审计 AD4 的反例正是
- *   「在 core 的调色板文件里、但**不在**调色板声明块内加一个色值」→
- *   那种写法**必须**变红（否则豁免就成了一整条后门）。
+ * ⚠️ 旧实现里 `scopeMarker` 缺省 = **整文件豁免**（一行改动就让门禁变松，且 diff 上看不出异常）；
+ *   `reason` 更是**完全不被校验**（「必须带理由」只是注释里的说法）。
+ * → 现在两条都在**登记表加载时**判红。
  *
- * @param {string[]} lines 源码行（行结构与原文一致）
- * @param {{ scopeMarker?: string }} exemption 豁免条目
- * @param {number} lineNumber 行号（1 起）
- * @returns {boolean} 是否豁免
+ * @returns {string[]} 不合法项（空数组 = 合法）
  */
-function isExemptLine(lines, exemption, lineNumber) {
-  if (exemption.scopeMarker === undefined) return true;
-  const start = lines.findIndex((line) => line.includes(exemption.scopeMarker));
-  if (start < 0) return false;
-  let end = lines.length - 1;
-  for (let i = start + 1; i < lines.length; i += 1) {
-    if (lines[i].trim().startsWith('};')) {
-      end = i;
+function validateColorExemptions() {
+  const problems = [];
+  for (const [index, exemption] of COLOR_EXEMPTIONS.entries()) {
+    const where = `COLOR_EXEMPTIONS[${index}]`;
+    if (typeof exemption.file !== 'string' || exemption.file.trim() === '') {
+      problems.push(`${where} 缺 \`file\``);
+      continue;
+    }
+    if (typeof exemption.reason !== 'string' || exemption.reason.trim() === '') {
+      problems.push(`${where}（${exemption.file}）的 \`reason\` 为空 —— 「必须带理由」不是注释里的说法（审计 AE3）`);
+    }
+    for (const key of ['scopeStart', 'scopeEnd']) {
+      if (typeof exemption[key] !== 'string' || exemption[key].trim() === '') {
+        problems.push(
+          `${where}（${exemption.file}）缺 \`${key}\` —— 豁免范围必须由登记表明写，不得靠猜（审计 AE1 / AE2）`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * 解析一条豁免的**范围**（起止行号，**闭区间**，1 起）。
+ *
+ * ⚠️ **fail-closed**（审计 **AE2 · P2**）：找不到起点 / 终点 → **判红**，
+ *   **不得**退化成「到文件末尾」（那 = 整文件豁免 = 红线被无声绕开）。
+ * ⚠️ 起点 / 终点**必须独占一行**（逐行 trim 后**全等**）→ 散文里提到标记**不算**
+ *   （旧实现按「第一行含这段文字」找起点 → 一行注释就能把范围**向前扩大**）。
+ *
+ * @param {string[]} lines 源码行
+ * @param {{ scopeStart: string, scopeEnd: string }} exemption 豁免条目
+ * @returns {{ ok: true, start: number, end: number } | { ok: false, error: string }}
+ */
+function resolveExemptionScope(lines, exemption) {
+  const startIndex = lines.findIndex((line) => line.trim() === exemption.scopeStart);
+  if (startIndex < 0) {
+    return {
+      ok: false,
+      error: `找不到起点标记 \`${exemption.scopeStart}\`（它必须**独占一行**）`,
+    };
+  }
+  let endIndex = -1;
+  for (let i = startIndex + 1; i < lines.length; i += 1) {
+    if (lines[i].trim() === exemption.scopeEnd) {
+      endIndex = i;
       break;
     }
   }
+  if (endIndex < 0) {
+    return {
+      ok: false,
+      error:
+        `找不到终点标记 \`${exemption.scopeEnd}\` —— **不得**默认「到文件末尾」` +
+        '（那是整文件豁免 = 红线被无声绕开；审计 AE2）',
+    };
+  }
+  // 范围 = 两个标记**之间**的行（标记行本身是注释，不含色值）。
+  return { ok: true, start: startIndex + 1, end: endIndex - 1 };
+}
+
+/**
+ * 判断某一行是否落在**豁免范围**内。
+ *
+ * ⚠️ **范围由登记表明写**（审计 AE2 · P2）—— 不是「整个文件」，也不是「猜出来的声明块」：
+ *   审计 AD4 的反例正是「在 core 的调色板文件里、但**不在**调色板声明块内加一个色值」→
+ *   那种写法**必须**变红（否则豁免就成了一整条后门）。
+ *
+ * @param {{ start: number, end: number }} scope 豁免范围（行号，1 起，闭区间）
+ * @param {number} lineNumber 行号（1 起）
+ * @returns {boolean} 是否豁免
+ */
+function isExemptLine(scope, lineNumber) {
   const index = lineNumber - 1;
-  return index >= start && index <= end;
+  return index >= scope.start && index <= scope.end;
 }
 
 const GENERATE_TYPES = join(ROOT, 'scripts', 'generate-types.ts');
@@ -573,6 +658,26 @@ const PLAYER_ALLOWED_CORE_SPECIFIERS = ['@material/material/core/model'];
 
 /** 不得出现在无 ajv 子路径 / player 里的运行期依赖（ajv 那一族）。 */
 const AJV_PACKAGE_NAMES = ['ajv', 'ajv-formats'];
+
+/**
+ * 共享层（player / 产品端）**准许的第三方运行期依赖**（审计 **AF1 · P2**）。
+ *
+ * ⚠️ **旧实现没有白名单**：门禁 ⑭ ② 只查「ajv」+「core 子路径」两件事 →
+ *   `import gsap from 'gsap'` / `import React from 'react'` / `import { createStore } from 'zustand'`
+ *   **全部放行**，门禁**照样全绿** → `AGENTS.md` §4 的「只允许依赖 three + @material/core」在门禁层**没有牙**。
+ * → 现在是**白名单**判据：运行期依赖 ⊆ `{three}` + `@material/material/core/model`。
+ */
+const SHARED_LAYER_ALLOWED_PACKAGES = ['three'];
+
+/**
+ * 共享层包（其 `dependencies` 受**登记集合**约束 —— 门禁 ⑯）。
+ */
+const SHARED_LAYER_PACKAGE_DIR = 'packages/material';
+
+/**
+ * 共享层运行期依赖的**登记集合**（`AGENTS.md` §4 的白名单口径：`{three, ajv}` + `ajv-formats`）。
+ */
+const SHARED_LAYER_REGISTERED_DEPENDENCIES = ['three', 'ajv', 'ajv-formats'];
 
 /**
  * 朝向原语 —— **必须**能从**无 ajv 的子路径**（`core/model`）导入（审计 Y2 · 派活前写死的口径）。
@@ -1337,9 +1442,10 @@ function stepVitest() {
     const packageDir = found === undefined ? ROOT : found.path;
     rmSync(join(packageDir, 'node_modules', '.vitest-cache'), { recursive: true, force: true });
     const cacheDir = join(cacheRoot, name.replace(/[^\w.-]/g, '_')).split('\\').join('/');
-    // ⚠️ **不要写成 `test -- --flag`**：pnpm 在 cmd.exe 下会把第二个 `--` 也传给脚本
-    //    （实测 vitest 收到 `vitest run -- --fsModuleCachePath=…` → 参数被当成**文件名过滤器** →
-    //    缓存参数**没生效** → 热缓存 → 假绿）。写成 `test --flag` 才是「参数直接给脚本」。
+    // ⚠️ **参数直接给脚本**：写成 `test --flag`（**不要**写成 `test -- --flag`）——
+    //    多一个 `--` 会被 vitest 当成**文件名过滤器** → 缓存参数**没生效** → 热缓存 → 假绿。
+    //    ⚠️ **不再引用任何「pnpm / cmd.exe 怎么转发 `--`」的归因**（审计 **Z8 · P3**：
+    //    那条归因**在本机复现不出来**，已被作废）—— 承重的是「**每次运行都清空缓存目录**」这件事本身。
     const result = run('pnpm --filter ' + name + ' test --fsModuleCachePath=' + cacheDir, { quiet: true });
     if (!result.ok) {
       return {
@@ -1421,7 +1527,7 @@ function stepPytest() {
 }
 
 /**
- * ⑫ CI 门禁 ① fixture 视觉回归（方案 §9.2.2）。
+ * CI 门禁 ① fixture 视觉回归（方案 §9.2.2）。
  *
  * ⚠️ **条件启用**：需要 4 个 fixture（T07）+ 渲染器（T08 / T09）+ 视觉基线（T10）。
  *    在那之前**显式 skip 并打印原因** —— 不得静默通过，**也不得把这条门禁删掉**
@@ -1435,20 +1541,25 @@ function stepVisualRegression() {
     return {
       status: 'skip',
       detail:
-        'fixture 与视觉基线尚未落地（`packages/material/fixtures/__snapshots__/` 不存在）—— ' +
-        '门禁 ① 暂不生效；**不得删掉本门禁**（AGENTS.md §3.4 规则 4 的唯一守门人）。',
+        '**依赖未就位**：fixture 与视觉基线尚未落地（`packages/material/fixtures/__snapshots__/` 不存在）—— ' +
+        '门禁 ① 暂不生效（T10 落地后转常开）；**不得删掉本门禁**（AGENTS.md §3.4 规则 4 的唯一守门人）。',
     };
   }
+  // ⚠️ **第二分支必须 fail**（审计 AF2 · P2）：旧实现两个分支都 skip →
+  //   「基线目录已建、比对没接上」这一**自相矛盾状态**永远绿 → §3.4 规则 4 的唯一守门人形同虚设。
   return {
-    status: 'skip',
+    status: 'fail',
     detail:
-      '视觉回归比对尚未实现（T10：Playwright 打开渲染页截首 / 中 / 末帧 → pixelmatch 比对；' +
-      '阈值：平均色差 < 0.1% 且最大差异像素占比 < 0.5%，计划 §4.7）。',
+      '**自相矛盾状态**：视觉基线目录已存在（`packages/material/fixtures/__snapshots__/`），' +
+      '但**比对尚未实现**（T10：Playwright 打开渲染页截首 / 中 / 末帧 → pixelmatch 比对；' +
+      '阈值：平均色差 < 0.1% 且最大差异像素占比 < 0.5%，计划 §4.7）—— ' +
+      '「有基线、无比对」意味着 `AGENTS.md` §3.4 规则 4 的唯一守门人**没有生效**；' +
+      '门禁必须判红（审计 AF2 · P2），不得 skip。',
   };
 }
 
 /**
- * ⑬ CI 门禁 ② 跨宿主 parity（方案 §9.2.2 / `AGENTS.md` §10）。
+ * CI 门禁 ② 跨宿主 parity（方案 §9.2.2 / `AGENTS.md` §10）。
  *
  * ⚠️ **条件启用**：它需要**产品端已上线**（阶段 ⑨）→ 阶段 ① ~ ⑧ **跑不了**
  *    → 必须**显式 skip 并打印原因**，不得静默通过，也不得删门禁（审计 H3 / H16）。
@@ -1460,18 +1571,21 @@ function stepCrossHostParity() {
     return {
       status: 'skip',
       detail:
-        '产品端尚未实现（`web/package.json` 不存在）—— 跨宿主 parity 需要工具端与产品端' +
+        '**依赖未就位**：产品端尚未实现（`web/package.json` 不存在）—— 跨宿主 parity 需要工具端与产品端' +
         '各截一张**同一 fixture** 的图做像素级比对（`AGENTS.md` §10）。',
     };
   }
+  // ⚠️ **第二分支必须 fail**（审计 AF2 · P2）：产品端已存在却仍 skip → 门禁永远不会红。
   return {
-    status: 'skip',
-    detail: 'parity 比对尚未实现（需要两端的渲染页与截图流程）。',
+    status: 'fail',
+    detail:
+      '**自相矛盾状态**：产品端已存在（`web/package.json`），但 parity 比对尚未实现' +
+      '（需要两端的渲染页与截图流程）—— 门禁必须判红（审计 AF2 · P2），不得 skip。',
   };
 }
 
 /**
- * ⑭ CI 门禁 ③ 线上渲染器校验（方案 §9.2.2 / `AGENTS.md` §3.4 规则 5）。
+ * CI 门禁 ③ 线上渲染器校验（方案 §9.2.2 / `AGENTS.md` §3.4 规则 5）。
  *
  * @returns {StepResult}
  */
@@ -1479,22 +1593,27 @@ function stepOnlineRenderer() {
   const productReady = existsSync(join(ROOT, 'web', 'package.json'));
   const cdn = (process.env.CDN_BASE_URL ?? '').trim();
   if (!productReady || !cdn) {
+    const missing = [];
+    if (!productReady) missing.push('产品端 `web/` 未实现');
+    if (!cdn) missing.push('`CDN_BASE_URL` 未配置');
     return {
       status: 'skip',
       detail:
-        `线上渲染器未就位（产品端 \`web/\` ${productReady ? '已存在' : '未实现'}；` +
-        `CDN_BASE_URL ${cdn ? '已配置' : '未配置'}）—— 本门禁用**线上版本**的渲染器跑新素材，` +
+        `**依赖未就位**（${missing.join('；')}）—— 本门禁用**线上版本**的渲染器跑新素材，` +
         '确认老素材仍能读（`AGENTS.md` §3.4 规则 5）。',
     };
   }
+  // ⚠️ **第二分支必须 fail**（审计 AF2 · P2）：依赖已就位却仍 skip → 门禁永远不会红。
   return {
-    status: 'skip',
-    detail: '线上渲染器校验尚未实现（阶段 ⑨ + 发布流程 T28 / T30 落地后）。',
+    status: 'fail',
+    detail:
+      '**自相矛盾状态**：产品端与 `CDN_BASE_URL` 均已就位，但线上渲染器校验尚未实现' +
+      '（阶段 ⑨ + 发布流程 T28 / T30 落地后）—— 门禁必须判红（审计 AF2 · P2），不得 skip。',
   };
 }
 
 /**
- * ⑮ CI 门禁 ⑤ 文档示例可校验（方案 §9.2.2 / 审计 D15）。
+ * CI 门禁 ⑤ 文档示例可校验（方案 §9.2.2 / 审计 D15）。
  *
  * 守的是「**方案里的示例**与**唯一真相源**不分叉」—— 上一版没有这道门禁，
  * 于是文档里的示例通不过 schema（顶层 `additionalProperties: false` + 示例多了 `stage_rotation`）
@@ -1632,7 +1751,7 @@ function extractDocPackageExample() {
 }
 
 /**
- * ⑯ 门禁 ⑬ 共享层红线 grep（`AGENTS.md` §4）。
+ * 门禁 ⑬ 共享层红线 grep（`AGENTS.md` §4）。
  *
  * ⚠️ **先剥注释与字符串再匹配** —— 否则共享层自己的红线注释会被当成违规（审计 J4：
  *    naive grep 必然在红线注释上误报）。这里复用 `stripCommentsAndStrings()`
@@ -1646,6 +1765,43 @@ function extractDocPackageExample() {
  * @returns {StepResult}
  */
 function stepSharedLayerRedLines() {
+  // ⚠️ **豁免登记表先校验**（审计 AE1 / AE3）：缺字段 / 空理由 → **判红**。
+  //    （旧实现：`scopeMarker` 缺省 = 整文件豁免；`reason` 完全不被校验。）
+  const registryProblems = validateColorExemptions();
+  if (registryProblems.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        `色值豁免登记表不合法：${registryProblems.join('；')} —— ` +
+        '**豁免写坏了 ≠ 豁免放宽了**：登记表缺字段必须判红，不得解释成「整文件豁免」（审计 AE1 / AE2 / AE3）。',
+    };
+  }
+  // ⚠️ **豁免范围必须能解析**（审计 AE2 · P2）：找不到标记 → **判红**（fail-closed），
+  //    不得退化成「到文件末尾」→ 那等于整文件豁免 → 红线被无声绕开而门禁照样全绿。
+  const exemptionScopes = new Map();
+  for (const exemption of COLOR_EXEMPTIONS) {
+    const target = join(ROOT, exemption.file);
+    if (!existsSync(target)) {
+      return {
+        status: 'fail',
+        detail:
+          `豁免登记的文件不存在：${exemption.file} —— 登记表与事实不符` +
+          '（删文件却留着登记 → 门禁照样绿）。',
+      };
+    }
+    const lines = readFileSync(target, 'utf8').split(/\r?\n/);
+    const scope = resolveExemptionScope(lines, exemption);
+    if (!scope.ok) {
+      return {
+        status: 'fail',
+        detail:
+          `豁免范围写坏了：${exemption.file} —— ${scope.error}。` +
+          '**豁免写坏了 ≠ 豁免放宽了**：必须判红（审计 AE2）。',
+      };
+    }
+    exemptionScopes.set(exemption.file, scope);
+  }
+
   const files = SHARED_LAYER_DIRS.flatMap((dir) => collectTsFiles(dir));
   // ⚠️ **色值 / 线宽的扫描范围是共享层全量**（审计 AD4 · P2）—— 含 `@material/tool`。
   const colorFiles = COLOR_SCAN_DIRS.filter((dir) => existsSync(join(ROOT, dir))).flatMap((dir) =>
@@ -1680,9 +1836,9 @@ function stepSharedLayerRedLines() {
     const code = stripCommentsAndStrings(raw, { collectTemplates: templates });
     // 硬编码色值：色值**就写在字符串里**（`'#ff0000'`）→ 只能剥注释、必须保留字符串。
     const codeWithStrings = stripCommentsAndStrings(raw, { keepStrings: true });
-    const rawLines = raw.split(/\r?\n/);
-    // ⚠️ **色值 / 线宽的豁免**（审计 AD4 · P2）：**默认不豁免**，只认登记表里的条目。
-    const exemption = COLOR_EXEMPTIONS.find((item) => item.file === file);
+    // ⚠️ **色值 / 线宽的豁免**（审计 AD4 / AE1 / AE2 · P2）：**默认不豁免**，只认登记表里的条目，
+    //    且**范围由登记表明写**（起止标记块）→ 文件里**别处**出现色值**照样变红**。
+    const exemptionScope = exemptionScopes.get(file);
     code.split(/\r?\n/).forEach((line, index) => {
       for (const rule of SHARED_LAYER_FORBIDDEN) {
         if (rule.re.test(line)) addHit(file, index + 1, rule, rule.rule);
@@ -1691,7 +1847,7 @@ function stepSharedLayerRedLines() {
     if (colorFiles.includes(file)) {
       codeWithStrings.split(/\r?\n/).forEach((line, index) => {
         const lineNumber = index + 1;
-        const exempt = exemption !== undefined && isExemptLine(rawLines, exemption, lineNumber);
+        const exempt = exemptionScope !== undefined && isExemptLine(exemptionScope, lineNumber);
         if (!exempt) {
           for (const rule of HARDCODED_COLOR_RULES) {
             if (rule.re.test(line)) addHit(file, lineNumber, rule, '颜色必须来自 resolvePresentation，R8');
@@ -1748,7 +1904,8 @@ function stepSharedLayerRedLines() {
     detail:
       `共享层未出现红线禁止项（API 禁止项扫描 ${files.length} 个文件：${SHARED_LAYER_DIRS.join('、')}；` +
       `色值 / 线宽扫描 ${colorFiles.length} 个文件：${COLOR_SCAN_DIRS.join('、')}；` +
-      `显式豁免 ${COLOR_EXEMPTIONS.length} 条：${COLOR_EXEMPTIONS.map((item) => item.file).join('、') || '（无）'}）。`,
+      `显式豁免 ${COLOR_EXEMPTIONS.length} 条（范围由登记表明写）：` +
+      `${COLOR_EXEMPTIONS.map((item) => item.file).join('、') || '（无）'}）。`,
   };
 }
 
@@ -1763,12 +1920,27 @@ function stepSharedLayerRedLines() {
  * @returns {{ relative: string[], packages: string[], jsonFiles: string[] }}
  */
 function collectModuleDependencies(file) {
-  const raw = readFileSync(join(ROOT, file), 'utf8');
+  return collectModuleDependenciesFromSource(readFileSync(join(ROOT, file), 'utf8'));
+}
+
+/**
+ * 从**源码文本**收集运行期依赖（相对模块 / 裸包名 / JSON 文件 / 原始说明符）。
+ *
+ * ⚠️ **为什么拆出「源码」版本**（审计 AF1 · P2）：门禁要能对**合成源码**跑判据
+ *   （反例用例：塞工具端 import / 塞第三方包 → 必须判红）→ 判据不能绑死在磁盘文件上。
+ *
+ * @param {string} raw 源码文本
+ * @returns {{ relative: string[], packages: string[], jsonFiles: string[], specifiers: string[] }}
+ */
+function collectModuleDependenciesFromSource(raw) {
   // ⚠️ **剥注释、保留字符串**（模块说明符就在字符串里）。
   const code = stripCommentsAndStrings(raw, { keepStrings: true });
   const relativeDeps = [];
   const packages = [];
   const jsonFiles = [];
+  // ⚠️ **原始说明符**（含子路径）：裸包名会把 `@material/material/core/validate` 压成
+  //   `@material/material` → 子路径信息丢失 → 无法按 exports 映射**跨子路径追依赖**（审计 Z3）。
+  const specifiers = [];
 
   /**
    * 记一条依赖。
@@ -1777,6 +1949,7 @@ function collectModuleDependencies(file) {
    */
   const record = (specifier) => {
     if (specifier === '') return;
+    specifiers.push(specifier);
     if (specifier.startsWith('.')) {
       relativeDeps.push(specifier);
       return;
@@ -1832,7 +2005,7 @@ function collectModuleDependencies(file) {
     record(match[1] ?? '');
     match = createRequireRe.exec(code);
   }
-  return { relative: relativeDeps, packages, jsonFiles };
+  return { relative: relativeDeps, packages, jsonFiles, specifiers };
 }
 
 /**
@@ -1910,10 +2083,18 @@ function resolveRelativeModule(fromFile, specifier) {
 /**
  * 从入口出发，收集**可达**的模块与它们的外部依赖。
  *
+ * ⚠️ **跨包 / 跨子路径追依赖**（审计 **Z3 · P3**）：旧实现只追**相对路径**，
+ *   裸包说明符只**记名字**不**继续遍历** → `@material/material/core/model` 里写一行
+ *   `import '@material/material/core/validate'`（带 ajv 的校验层）→
+ *   「core/model 的可达集不含 ajv」这条保证**当场失真**，而门禁**照样全绿**。
+ * → 现在：**workspace 内部的裸包说明符**按该包的 `exports` 映射解析成文件并**继续遍历**。
+ *
  * @param {string} entryFile 入口文件（相对仓库根）
+ * @param {{ name: string, dir: string, manifest: Record<string, unknown> }[]} [workspacePackages]
+ *   workspace 包清单（跨包解析用；缺省 = 不追裸包说明符）
  * @returns {{ files: string[], packages: { name: string, from: string }[], jsonFiles: { file: string, from: string }[] }}
  */
-function collectReachableModules(entryFile) {
+function collectReachableModules(entryFile, workspacePackages = []) {
   const files = [];
   const packages = [];
   const jsonFiles = [];
@@ -1932,11 +2113,76 @@ function collectReachableModules(entryFile) {
     for (const pkg of deps.packages) {
       packages.push({ name: pkg, from: current });
     }
+    // ⚠️ **跨包 / 跨子路径追依赖**（审计 Z3）：裸包说明符若指向 workspace 内部的包 →
+    //   按它的 `exports` 映射解析成文件 → **继续遍历**（否则可达集的保证可被一行 import 绕过）。
+    for (const specifier of deps.specifiers) {
+      if (specifier.startsWith('.')) continue;
+      const resolved = resolveWorkspaceSpecifier(specifier, workspacePackages);
+      if (resolved === null) continue;
+      if (!queue.includes(resolved)) queue.push(resolved);
+    }
     for (const json of deps.jsonFiles) {
       jsonFiles.push({ file: json, from: current });
     }
   }
   return { files, packages, jsonFiles };
+}
+
+/**
+ * 列出 **workspace 包**（从 workspace 配置推导 —— **不手写包名**，审计 K1 的教训）。
+ *
+ * @returns {{ name: string, dir: string, manifest: Record<string, unknown> }[]}
+ */
+function loadWorkspacePackages() {
+  const list = run('pnpm ls -r --depth -1 --json', { quiet: true });
+  if (!list.ok) return [];
+  let packages;
+  try {
+    packages = JSON.parse(list.output);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const pkg of packages) {
+    if (typeof pkg?.name !== 'string' || typeof pkg?.path !== 'string') continue;
+    // 根包自己的脚本是**聚合入口** → 必须跳过。
+    if (resolve(pkg.path) === ROOT) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(join(pkg.path, 'package.json'), 'utf8'));
+    } catch {
+      continue;
+    }
+    out.push({
+      name: pkg.name,
+      dir: relative(ROOT, pkg.path).split('\\').join('/'),
+      manifest,
+    });
+  }
+  return out;
+}
+
+/**
+ * 把一个**workspace 内部**的裸包说明符解析成仓库内的文件（走该包的 `exports` 映射）。
+ *
+ * ⚠️ **只认 `exports`** —— 那是包的**公开面**；没登记的子路径**解析不到**（= 消费者也 import 不到）。
+ *
+ * @param {string} specifier 模块说明符（如 `@material/material/core/model`）
+ * @param {{ name: string, dir: string, manifest: Record<string, unknown> }[]} workspacePackages
+ * @returns {string | null} 相对仓库根的文件路径（解析不到 = null）
+ */
+function resolveWorkspaceSpecifier(specifier, workspacePackages) {
+  for (const pkg of workspacePackages) {
+    if (specifier !== pkg.name && !specifier.startsWith(pkg.name + '/')) continue;
+    const exportsMap = pkg.manifest.exports ?? {};
+    const subpath = specifier === pkg.name ? '.' : '.' + specifier.slice(pkg.name.length);
+    const target = exportsMap[subpath];
+    if (target === undefined) return null;
+    const file = typeof target === 'string' ? target : target.default ?? target.types;
+    if (typeof file !== 'string') return null;
+    return join(pkg.dir, file).split('\\').join('/');
+  }
+  return null;
 }
 
 /**
@@ -1994,7 +2240,104 @@ function collectExportNames(file, visited = new Set()) {
   return names;
 }
 /**
- * ⑰ 门禁 ⑭ 共享层导入边界（审计 X6 / Y2）。
+ * 取一个模块说明符的**包名**（`@scope/name/sub` → `@scope/name`；`three/x` → `three`）。
+ *
+ * @param {string} specifier 模块说明符
+ * @returns {string} 包名
+ */
+function packageNameOf(specifier) {
+  const parts = specifier.split('/');
+  if (specifier.startsWith('@')) return parts.slice(0, 2).join('/');
+  return parts[0] ?? specifier;
+}
+
+/**
+ * 判断一条**运行期依赖**是否越界（`AGENTS.md` §4）。
+ *
+ * ⚠️ **白名单判据**（审计 AF1 · P2）—— 三类说明符分别判：
+ *   ① **相对路径** → 解析成文件 → 必须落在「player / 产品端目录 ∪ 无 ajv 的 core 家」内
+ *      （**工具端代码（`@material/tool`）因此进不来**）；
+ *   ② **workspace 内部的裸包说明符** → 只准 `@material/material/core/model`；
+ *   ③ **第三方包** → 只准 `three`。
+ *
+ * @param {string} file 引入方（相对仓库根）
+ * @param {string} specifier 原始说明符
+ * @param {string} packageName 说明符的包名（第三方判定用）
+ * @param {{ allowedFiles: Set<string>, workspacePackageNames: Set<string>, allowedPackages: string[], allowedSpecifiers: string[] }} context
+ * @returns {string | null} 违规说明（null = 合规）
+ */
+function judgeRuntimeDependency(file, specifier, packageName, context) {
+  if (specifier.startsWith('.')) {
+    const resolved = resolveRelativeModule(file, specifier);
+    if (resolved === null) return null; // 解析不到（路径拼错）—— 由类型检查负责
+    if (context.allowedFiles.has(resolved)) return null;
+    return (
+      `${file} 相对路径依赖 ${specifier} → ${resolved} —— 越界：` +
+      '不在「player / 产品端目录 ∪ 无 ajv 的 core 家」内（工具端专有代码不得进共享层，AGENTS.md §4）'
+    );
+  }
+  if (context.workspacePackageNames.has(packageName)) {
+    if (context.allowedSpecifiers.includes(specifier)) return null;
+    return (
+      `${file} import 了 ${specifier} —— 共享层只准 import ` +
+      `${context.allowedSpecifiers.join(' / ')}（AGENTS.md §4 / R10）`
+    );
+  }
+  if (context.allowedPackages.includes(packageName)) return null;
+  return (
+    `${file} import 了第三方包 ${packageName} —— 共享层的运行期依赖白名单 = ` +
+    `{${context.allowedPackages.join(', ')}}（AGENTS.md §4：只允许依赖 three + @material/core）`
+  );
+}
+
+/**
+ * 判断一个文件的**全部运行期依赖**是否越界。
+ *
+ * @param {string} file 相对仓库根的文件路径
+ * @param {Parameters<typeof judgeRuntimeDependency>[3]} context 判定上下文
+ * @param {string} [source] 源码文本（缺省 = 从磁盘读；反例用例用合成源码）
+ * @returns {string[]} 违规说明（空数组 = 合规）
+ */
+function judgeImports(file, context, source) {
+  const deps =
+    source === undefined
+      ? collectModuleDependencies(file)
+      : collectModuleDependenciesFromSource(source);
+  const violations = [];
+  for (const specifier of deps.relative) {
+    const violation = judgeRuntimeDependency(file, specifier, '', context);
+    if (violation !== null) violations.push(violation);
+  }
+  for (const specifier of deps.specifiers) {
+    if (specifier.startsWith('.')) continue;
+    const packageName = packageNameOf(specifier);
+    const violation = judgeRuntimeDependency(file, specifier, packageName, context);
+    if (violation !== null) violations.push(violation);
+  }
+  return violations;
+}
+
+/**
+ * **反例用例**（审计 **AF1 · P2**）—— 白名单判据必须**真的挡住**下面几种写法。
+ *
+ * ⚠️ 它们**每次跑门禁都会执行** → 判据被改弱（哪怕只删掉一个分支）→ **门禁当场变红**。
+ * ⚠️ 探针文件路径取 player 目录下的一个**虚拟**文件（不落盘）→ 相对路径按**路径**解析。
+ */
+const IMPORT_BOUNDARY_PROBES = [
+  { label: '工具端子路径（裸包名）', specifier: '@material/material/tool', expectBlocked: true },
+  { label: '工具端相对路径', specifier: '../tool/index.js', expectBlocked: true },
+  { label: '第三方包 gsap', specifier: 'gsap', expectBlocked: true },
+  { label: '第三方包 zustand', specifier: 'zustand', expectBlocked: true },
+  { label: 'UI 框架 react', specifier: 'react', expectBlocked: true },
+  { label: '白名单内的 three', specifier: 'three', expectBlocked: false },
+  { label: '准许的 core 子路径', specifier: '@material/material/core/model', expectBlocked: false },
+];
+
+/** 反例用例的**虚拟文件**路径（在 player 目录下 → 相对路径按 player 的目录解析）。 */
+const IMPORT_BOUNDARY_PROBE_FILE = 'packages/material/src/player/zz-import-probe.ts';
+
+/**
+ * 门禁 ⑭ 共享层导入边界（审计 X6 / Y2 / **AF1 · P2**）。
  *
  * ⚠️ **三道子判据**：
  *   ① **无 ajv 的入口必须真的无 ajv**：`core/model.ts` 的**可达模块集**里不得出现
@@ -2006,8 +2349,13 @@ function collectExportNames(file, visited = new Set()) {
  * @returns {StepResult}
  */
 function stepImportBoundary() {
+  // ⚠️ **跨包 / 跨子路径追依赖**（审计 Z3 · P3）：裸包说明符指向 workspace 内部时，
+  //   按该包的 exports 映射解析成文件并**继续遍历** → 「可达集不含 ajv」不再能被一行 import 绕过。
+  const workspacePackages = loadWorkspacePackages();
   // ① 无 ajv 入口的可达集。
-  const graph = collectReachableModules(CORE_MODEL_ENTRY);
+  const graph = collectReachableModules(CORE_MODEL_ENTRY, workspacePackages);
+  /** 「无 ajv 的 core 家」= core/model 的可达集（player / 产品端只准落在这里或自己的目录）。 */
+  const homeGraph = graph;
   // ⚠️ **硬规则**（审计 Z2 · P2）：可达模块里**禁止出现 `require` / `createRequire`** ——
   //   本仓是纯 ESM，这两种写法**没有合法用途**，而它们能绕过「import 图」这条门禁。
   //   （只补 `require('x')` 的**依赖识别**还不够：`createRequire(...)` 的结果可以存在变量里
@@ -2043,36 +2391,71 @@ function stepImportBoundary() {
   }
 
   // ② player / 产品端的 import 白名单。
-  const scanned = [];
-  const violations = [];
+  // ② player / 产品端的**运行期依赖白名单**（审计 **AF1 · P2**）。
+  //    ⚠️ **相对路径也走可达图**（不能只看裸包名）→ 工具端代码（`@material/tool`）进不来。
+  const workspacePackageNames = new Set(workspacePackages.map((pkg) => pkg.name));
+  const homeFiles = new Set(homeGraph.files);
   const playerFiles = collectTsFiles('packages/material/src/player');
   const webFiles = existsSync(join(ROOT, 'web')) ? collectTsFiles('web') : [];
-  for (const file of [...playerFiles, ...webFiles]) {
-    scanned.push(file);
-    const deps = collectModuleDependencies(file);
-    for (const pkg of deps.packages) {
-      if (AJV_PACKAGE_NAMES.includes(pkg)) {
-        violations.push(file + ' 直接 import 了 ' + pkg);
+  const scanned = [];
+  const violations = [];
+  const sides = [
+    { label: 'player', files: playerFiles },
+    { label: '产品端', files: webFiles },
+  ];
+  for (const side of sides) {
+    if (side.files.length === 0) continue;
+    const context = {
+      allowedFiles: new Set([...side.files, ...homeFiles]),
+      workspacePackageNames,
+      allowedPackages: SHARED_LAYER_ALLOWED_PACKAGES,
+      allowedSpecifiers: PLAYER_ALLOWED_CORE_SPECIFIERS,
+    };
+    const judged = new Set();
+    for (const entry of side.files) {
+      const graph = collectReachableModules(entry, workspacePackages);
+      for (const file of graph.files) {
+        if (judged.has(file)) continue;
+        judged.add(file);
+        scanned.push(file);
+        for (const violation of judgeImports(file, context)) violations.push(violation);
       }
-    }
-    const raw = readFileSync(join(ROOT, file), 'utf8');
-    const code = stripCommentsAndStrings(raw, { keepStrings: true });
-    const specifierRe = /['"](@material\/material\/core[^'"]*)['"]/g;
-    let match = specifierRe.exec(code);
-    while (match !== null) {
-      const specifier = match[1] ?? '';
-      if (!PLAYER_ALLOWED_CORE_SPECIFIERS.includes(specifier)) {
-        violations.push(file + ' import 了 ' + specifier);
-      }
-      match = specifierRe.exec(code);
     }
   }
   if (violations.length > 0) {
     return {
       status: 'fail',
       detail:
-        '共享层 / 产品端 import 了**带 ajv 的入口**：' + violations.join('、') + ' —— ' +
-        '只准 import ' + PLAYER_ALLOWED_CORE_SPECIFIERS.join(' / ') + '（审计 X6 / Y2）。',
+        '共享层 / 产品端的**运行期依赖越过白名单**：' + violations.join('、') + ' —— ' +
+        '白名单 = {' + SHARED_LAYER_ALLOWED_PACKAGES.join(', ') + '} + ' +
+        PLAYER_ALLOWED_CORE_SPECIFIERS.join(' / ') +
+        '（AGENTS.md §4：只允许依赖 three + @material/core；审计 AF1）。',
+    };
+  }
+
+  // ②' **反例用例自带**（审计 AF1 · P2）：白名单判据必须**真的挡住**那几种写法。
+  const probeContext = {
+    allowedFiles: new Set([...playerFiles, ...homeFiles]),
+    workspacePackageNames,
+    allowedPackages: SHARED_LAYER_ALLOWED_PACKAGES,
+    allowedSpecifiers: PLAYER_ALLOWED_CORE_SPECIFIERS,
+  };
+  const probeFailures = [];
+  for (const probe of IMPORT_BOUNDARY_PROBES) {
+    const source = `import '${probe.specifier}';\n`;
+    const blocked = judgeImports(IMPORT_BOUNDARY_PROBE_FILE, probeContext, source).length > 0;
+    if (blocked !== probe.expectBlocked) {
+      probeFailures.push(
+        `${probe.label}（${probe.specifier}）期望${probe.expectBlocked ? '判红' : '放行'}，实际${blocked ? '判红' : '放行'}`,
+      );
+    }
+  }
+  if (probeFailures.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**反例用例失败**（门禁 ⑭ 的白名单判据被改弱了）：' + probeFailures.join('；') + ' —— ' +
+        '这些写法必须挡住（审计 AF1 · P2）：共享层不得 import 工具端代码，也不得 import 任意第三方包。',
     };
   }
 
@@ -2104,47 +2487,82 @@ function stepImportBoundary() {
   return {
     status: 'pass',
     detail:
-      '导入边界合规：' + CORE_MODEL_ENTRY + ' 的可达集（' + graph.files.length + ' 个模块）不含 ajv / schema JSON；' +
-      'player / 产品端扫了 ' + scanned.length + ' 个文件，只 import ' +
-      PLAYER_ALLOWED_CORE_SPECIFIERS.join(' / ') + '；朝向原语都有无 ajv 的家（' + webNote + '）。',
+      '导入边界合规：' + CORE_MODEL_ENTRY + ' 的可达集（' + graph.files.length + ' 个模块）不含 ajv / schema JSON' +
+      '（**跨子路径追依赖**）；player / 产品端扫了 ' + scanned.length + ' 个文件，运行期依赖 ⊆ {' +
+      SHARED_LAYER_ALLOWED_PACKAGES.join(', ') + '} + ' + PLAYER_ALLOWED_CORE_SPECIFIERS.join(' / ') +
+      '（**相对路径也走可达图** → 工具端代码进不来；**反例用例自带**且全过）；朝向原语都有无 ajv 的家（' +
+      webNote + '）。',
   };
 }
 
 /**
- * ⑱ 门禁 ⑮ 包 `exports` 映射完整性（静态核对 —— 与缓存无关）。
+ * 门禁 ⑮ 包 `exports` 映射完整性（静态核对 —— 与缓存无关 · **全部 workspace 包**）。
  *
  * ⚠️ **为什么要有它**（审计 Y8）：X7 的消费者守门在 vitest 的**热 fs 模块缓存**下会被掩盖
  *   （exports 映射改坏 → 本地照样绿）→ 本地失去预警，坏映射随提交进仓。
  *   → 这里**静态**核对 `exports` 的每个目标文件**存在** —— **与任何缓存无关**。
  *
+ * ⚠️ **必须覆盖全部 workspace 包**（审计 **Z4 · P3**）：旧实现把包根**写死**成
+ *   `packages/material` → 新增的包（`web/` 产品端落地后就是）**完全不在守门范围**。
+ *   → 现在按 workspace 配置**推导**包清单。
+ *
+ * ⚠️ **反向核对**（审计 Z4）：「漏一个子路径 = 一个洞」→ 包内每个 `src` 子目录下的
+ *   `index.ts` 都必须**登记**在 `exports` 映射里；且 **exports 不得指向别的包**的目标。
+ *
  * @returns {StepResult}
  */
 function stepExportsMap() {
-  const pkgRoot = 'packages/material';
-  const manifestPath = join(ROOT, pkgRoot, 'package.json');
-  let manifest;
-  try {
-    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  } catch (error) {
+  const workspacePackages = loadWorkspacePackages();
+  if (workspacePackages.length === 0) {
     return {
       status: 'fail',
-      detail: '读取 ' + manifestPath + ' 失败 —— 无法核对 exports 映射：' + String(error),
+      detail: '列不出 workspace 包（`pnpm ls -r --depth -1 --json` 失败）—— 无法核对 exports 映射（审计 Z4）。',
     };
   }
-  const exportsMap = manifest.exports ?? {};
-  const subpaths = Object.keys(exportsMap);
-  if (subpaths.length === 0) {
-    return { status: 'fail', detail: 'packages/material/package.json 没有 exports 映射 —— 消费者无法按包名导入。' };
-  }
   const missing = [];
+  const foreign = [];
+  const unregistered = [];
+  const notes = [];
   let checked = 0;
-  for (const [subpath, target] of Object.entries(exportsMap)) {
-    const targets = typeof target === 'string' ? { default: target } : target;
-    for (const [condition, file] of Object.entries(targets)) {
-      if (typeof file !== 'string' || !file.startsWith('.')) continue;
-      checked += 1;
-      if (!existsSync(join(ROOT, pkgRoot, file))) {
-        missing.push(subpath + '（' + condition + '）→ ' + file);
+  let subpathCount = 0;
+  for (const pkg of workspacePackages) {
+    const exportsMap = pkg.manifest.exports;
+    if (exportsMap === undefined || exportsMap === null) {
+      // **应用包**（没有 exports 映射）—— 不是门禁对象，但要**可见**（别让人以为它被漏检）。
+      notes.push(pkg.name + '（应用包，无 exports 映射）');
+      continue;
+    }
+    const subpaths = Object.keys(exportsMap);
+    if (subpaths.length === 0) {
+      missing.push(pkg.name + ' 的 exports 映射为空');
+      continue;
+    }
+    subpathCount += subpaths.length;
+    const targets = new Set();
+    for (const [subpath, target] of Object.entries(exportsMap)) {
+      const conditions = typeof target === 'string' ? { default: target } : target;
+      for (const [condition, file] of Object.entries(conditions)) {
+        if (typeof file !== 'string' || !file.startsWith('.')) continue;
+        checked += 1;
+        const full = join(ROOT, pkg.dir, file);
+        if (!existsSync(full)) {
+          missing.push(pkg.name + ' ' + subpath + '（' + condition + '）→ ' + file);
+          continue;
+        }
+        // ⚠️ **exports 不得指向别的包**（审计 Z4）：否则「按包名导入」会拉到**另一个包**的文件。
+        const rel = relative(ROOT, full).split('\\').join('/');
+        if (!rel.startsWith(pkg.dir + '/')) {
+          foreign.push(pkg.name + ' ' + subpath + '（' + condition + '）→ ' + file + '（指向包外）');
+          continue;
+        }
+        targets.add(rel);
+      }
+    }
+    // ⚠️ **反向核对**：每个 `src/**/index.ts` 都必须登记在 exports 里（漏一个子路径 = 一个洞）。
+    for (const entry of collectTsFiles(join(pkg.dir, 'src'))) {
+      if (!entry.endsWith('/index.ts')) continue;
+      if (!targets.has(entry)) {
+        unregistered.push(pkg.name + ' 的 ' + entry + ' 未登记在 exports 映射里');
       }
     }
   }
@@ -2156,21 +2574,133 @@ function stepExportsMap() {
         '消费者按包名导入会直接失败（审计 Y8：本地门禁必须在**不依赖缓存**的条件下抓住它）。',
     };
   }
+  if (foreign.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        'exports 映射指向**别的包**的目标：' + foreign.join('、') + ' —— ' +
+        '按包名导入会拉到另一个包的文件（审计 Z4）。',
+    };
+  }
+  if (unregistered.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**反向核对失败**：' + unregistered.join('、') + ' —— 每个入口文件都必须登记在 exports 映射里' +
+        '（漏一个子路径 = 一个洞；审计 Z4）。',
+    };
+  }
   return {
     status: 'pass',
     detail:
-      'exports 映射完整（' + subpaths.length + ' 条子路径，核对 ' + checked +
-      ' 个目标文件，全部存在）：' + subpaths.join('、') + '。',
+      `exports 映射完整（${workspacePackages.length} 个 workspace 包，${subpathCount} 条子路径，核对 ` +
+      `${checked} 个目标文件，全部存在且都在本包内；反向核对：每个 src/**/index.ts 均已登记` +
+      (notes.length > 0 ? '；' + notes.join('、') : '') + '）。',
   };
 }
 
 /**
- * ⑰ 门禁清单完整性自检。
+ * ⑲' 门禁 ⑯ 共享层运行期依赖清单（`package.json` 的 `dependencies` ⊆ 登记集合）。
+ *
+ * ⚠️ **此前没有任何门禁读 `dependencies`**（审计 **AF1 · P2**）：⑮ 只读 `exports`
+ *   → 「共享层只允许依赖 three + @material/core」这条红线在门禁层**没有牙**。
+ *
+ * ⚠️ **两条判据**：
+ *   ① 声明的 `dependencies` ⊆ **登记集合**（AGENTS.md §4 的白名单口径）；
+ *   ② 源码里**实际 import 的**外部包 ⊆ **已声明的** `dependencies`
+ *      （漏声明 → 本地门禁绿、运行时才炸）。
+ *
+ * @returns {StepResult}
+ */
+function stepSharedLayerDependencies() {
+  const manifestPath = join(ROOT, SHARED_LAYER_PACKAGE_DIR, 'package.json');
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    return {
+      status: 'fail',
+      detail: '读取 ' + manifestPath + ' 失败 —— 无法核对运行期依赖清单：' + String(error),
+    };
+  }
+  const dependencies = manifest.dependencies ?? {};
+  const declared = Object.keys(dependencies);
+  const extra = declared.filter((name) => !SHARED_LAYER_REGISTERED_DEPENDENCIES.includes(name));
+  if (extra.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        `共享层包的 \`dependencies\` 越出登记集合：${extra.join('、')} —— ` +
+        `登记集合 = {${SHARED_LAYER_REGISTERED_DEPENDENCIES.join(', ')}}（AGENTS.md §4 的白名单口径）；` +
+        '新增运行期依赖必须**先改红线口径**（AGENTS.md §11 的顺序），不得直接往 manifest 里加。',
+    };
+  }
+
+  const workspacePackages = loadWorkspacePackages();
+  const workspacePackageNames = new Set(workspacePackages.map((pkg) => pkg.name));
+  const entries = [CORE_INDEX_ENTRY, 'packages/material/src/player/index.ts'];
+  const imported = new Set();
+  for (const entry of entries) {
+    if (!existsSync(join(ROOT, entry))) continue;
+    const graph = collectReachableModules(entry, workspacePackages);
+    for (const item of graph.packages) {
+      if (workspacePackageNames.has(item.name)) continue;
+      imported.add(item.name);
+    }
+  }
+  const undeclared = [...imported].filter((name) => !declared.includes(name));
+  if (undeclared.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        `共享层源码 import 了**未声明**的依赖：${undeclared.join('、')} —— ` +
+        '依赖清单与源码不一致 → 运行时才炸（门禁必须反映真实依赖）。',
+    };
+  }
+  return {
+    status: 'pass',
+    detail:
+      `共享层运行期依赖清单合规：声明 ${declared.length} 个（${declared.join('、') || '（无）'}）⊆ 登记集合 ` +
+      `{${SHARED_LAYER_REGISTERED_DEPENDENCIES.join(', ')}}；源码实际 import 的外部包 ${imported.size} 个` +
+      `（${[...imported].join('、') || '（无）'}）全部已声明。`,
+  };
+}
+
+/**
+ * 取一道门禁**落在哪个任务**（从 note 里读 `T<数字>`；取**最后一个**匹配 —— note 里常先提前置任务）。
+ *
+ * @param {{ note?: string }} gate 门禁条目
+ * @returns {string} 任务号（读不到 = `（未注明）`）
+ */
+function landingTaskOf(gate) {
+  const all = [...(gate.note ?? '').matchAll(/T\d+/g)];
+  const last = all[all.length - 1];
+  return last === undefined ? '（未注明）' : last[0];
+}
+
+/**
+ * **待落地 / 没有实现步骤的门禁**的清单（**必须出现在门禁输出里** —— 审计 **AF10 · P3**）。
+ *
+ * ⚠️ 旧实现：`steps: []` 的门禁（镜像守门 ⑪ / ⑫）在门禁输出里**完全不可见**
+ *   → 读门禁输出的人会以为「镜像守门」不存在。
+ *
+ * @returns {string} 一行文本
+ */
+function formatPendingGates() {
+  const pending = GATE_REGISTRY.filter((gate) => gate.steps.length === 0 || gate.state === '待落地');
+  if (pending.length === 0) return '（无）';
+  return pending
+    .map((gate) => `${gate.no} ${gate.id}（${gate.title}）→ 落在 ${landingTaskOf(gate)}`)
+    .join('；');
+}
+
+/**
+ * 门禁清单完整性自检（实读计划 §12.1）。
  *
  * ⚠️ **门禁不得被删掉**（审计 H3 / H16：「跳过必须打印原因，不得静默通过，**也不得把门禁删掉**」——
  *    删掉正是方案 §9.2.2 警告的「所有人都会想『把门禁放宽一点』」）。
  * → 这步把「门禁清单」本身变成**可执行的门禁**：
- *    ① 登记表必须与 §12.1 的 13 道**完全一致**（少一道 / 多一道即失败）；
+ *    ① 登记表必须与 §12.1 的清单**逐条一致**（少一道 / 多一道即失败）；
  *    ② 标为「常开」的门禁必须有**真实的实现步骤**（否则只是纸面门禁）；
  *    ③ 每道门禁都必须写清「什么时候转常开 / 为什么现在 skip」（否则 skip 就是无声的）。
  *
@@ -2184,7 +2714,7 @@ function stepGateRegistry() {
     return {
       status: 'fail',
       detail:
-        '门禁登记表与计划 §12.1 的 13 道门禁不一致 —— ' +
+        '门禁登记表与计划 §12.1 的门禁清单不一致 —— ' +
         `缺：${missing.join('、') || '（无）'}；多：${unknown.join('、') || '（无）'}。` +
         '**门禁不得被删掉**（审计 H3 / H16）。',
     };
@@ -2273,12 +2803,41 @@ function stepGateRegistry() {
         '**「与计划 §12.1 一致」这句话必须是真的**（审计 Y4）。',
     };
   }
+  // ⚠️ **待落地 / 没有实现步骤的门禁必须「在输出里可见」**（审计 **AF10 · P3**）：
+  //    `steps: []` 的门禁（镜像守门 ⑪ / ⑫）原先在门禁输出里**完全不可见** → 读者以为它们不存在。
+  //    → 两条判据：① 每道这样的门禁必须写清**落在哪个任务**（否则它没法被跟踪）；
+  //      ② 下面这行清单**必须包含每一道**（清单生成逻辑被改坏 → 当场判红）。
+  const pendingGates = GATE_REGISTRY.filter((gate) => gate.steps.length === 0 || gate.state === '待落地');
+  const pendingProblems = [];
+  for (const gate of pendingGates) {
+    if (gate.steps.length === 0 && gate.state !== '待落地' && gate.state !== '条件启用') {
+      pendingProblems.push(`${gate.id} 没有实现步骤，却不是「待落地 / 条件启用」—— 状态与事实不符`);
+      continue;
+    }
+    if (!/T\d+/.test(gate.note ?? '')) {
+      pendingProblems.push(`${gate.id} 的 note 里没写清**落在哪个任务** → 它在门禁输出里不可见（审计 AF10）`);
+    }
+  }
+  const pendingNotice = formatPendingGates();
+  for (const gate of pendingGates) {
+    if (!pendingNotice.includes(gate.id)) {
+      pendingProblems.push(`待落地清单里没有 ${gate.id} → 「无步骤的门禁必须可见」这条判据被绕过了（审计 AF10）`);
+    }
+  }
+  if (pendingProblems.length > 0) {
+    return {
+      status: 'fail',
+      detail: '待落地门禁的可见性判据不成立：' + pendingProblems.join('；') + '。',
+    };
+  }
+
   return {
     status: 'pass',
     detail:
       `门禁登记表完整：${GATE_REGISTRY.length} 道` +
       `（常开 ${counts['常开']} / 条件启用 ${counts['条件启用']} / 待落地 ${counts['待落地']}），` +
-      `**已实读** \`后台工具实施计划.md\` §12.1（清单 ${plan.listed} 条 + 机器可读计数行）—— 一致。`,
+      `**已实读** \`后台工具实施计划.md\` §12.1（清单 ${plan.listed} 条 + 机器可读计数行）—— 一致；` +
+      `待落地 / 无实现步骤的门禁（**必须可见**）：${pendingNotice}。`,
   };
 }
 
@@ -2353,8 +2912,9 @@ const STEPS = [
   { id: 'gate-online-renderer', title: 'CI 门禁 ③ 线上渲染器校验', run: stepOnlineRenderer },
   { id: 'gate-doc-example', title: 'CI 门禁 ⑤ 文档示例可校验', run: stepDocExampleSchema },
   { id: 'gate-redlines', title: '门禁 ⑬ 共享层红线 grep', run: stepSharedLayerRedLines },
-  { id: 'gate-import-boundary', title: '门禁 ⑭ 共享层导入边界（ajv-free 入口）', run: stepImportBoundary },
+  { id: 'gate-import-boundary', title: '门禁 ⑭ 共享层导入边界（运行期依赖白名单）', run: stepImportBoundary },
   { id: 'gate-exports-map', title: '门禁 ⑮ 包 exports 映射完整性', run: stepExportsMap },
+  { id: 'gate-dependencies', title: '门禁 ⑯ 共享层运行期依赖清单', run: stepSharedLayerDependencies },
   { id: 'gate-registry', title: '门禁清单完整性自检（实读计划 §12.1）', run: stepGateRegistry },
 ];
 
@@ -2381,5 +2941,9 @@ console.log(`\n=== 汇总：${STEPS.length - failed - skipped} 通过 / ${skippe
 if (skipped > 0) {
   console.log('提示：跳过项均已打印原因；门禁不得静默通过，也不得删除。');
 }
+// ⚠️ **待落地 / 没有实现步骤的门禁必须可见**（审计 AF10 · P3）——
+//    它们不在门禁步骤的输出里（没有步骤就没有输出行）→ 单独打印一行，否则读者会以为它们不存在。
+console.log('\n=== 待落地 / 无实现步骤的门禁（必须在输出里可见）===');
+console.log(formatPendingGates());
 
 process.exit(failed > 0 ? 1 : 0);

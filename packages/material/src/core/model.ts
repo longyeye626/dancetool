@@ -58,8 +58,10 @@ export {
   swapLeftRight,
 } from './facing.js';
 // 呈现调色板 / 线宽（**无 ajv**）—— **颜色只此一份**，渲染器只**读**不写。
-//   ⚠️ 它住在 core 而不是 player：门禁 ⑬ 的「硬编码色值」扫描**只覆盖 player/**，
-//     而 player **只准 import `@material/material/core/model`**（门禁 ⑭ ②）→ 只能住这里。
+//   ⚠️ 它住在 core 而不是 player：门禁 ⑬ 的色值扫描覆盖**共享层全量**（core + player + tool；
+//     调色板是**登记在案**的豁免，范围由标记块界定 —— 审计 AE1 / AE2），
+//     而 player **只准 import `@material/material/core/model`**（门禁 ⑭ 的白名单）→
+//     走同一个公开子路径拿到调色板，**不拖 ajv**。
 export {
   STROKE_WIDTHS_PX,
   THEME_COLORS,

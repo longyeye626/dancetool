@@ -79,7 +79,11 @@ function installedVersion(name: string): string {
 
 describe('依赖版本一致性（审计 AD8）', () => {
   it('**@types/three 与运行期 three 同版本**（类型不得放行运行期不存在的方法）', () => {
-    expect(installedVersion('@types/three')).toBe(installedVersion('three'));
+    // ⚠️ **按 major.minor 比较**（审计 AE8 · P3）：两者的发版节奏**不必逐补丁同步**
+    //   → 用精确相等会在 `@types/three` 发了补丁版而 `three` 没发时**假红**，
+    //   把「类型放行运行期不存在的方法」这条判据**稀释成一次无关的卡顿**。
+    //   口径与下一条断言**一致**（都用 major.minor）。
+    expect(majorMinor(installedVersion('@types/three'))).toBe(majorMinor(installedVersion('three')));
   });
 
   it('package.json 里声明的版本范围也是**同一个 major.minor**', () => {

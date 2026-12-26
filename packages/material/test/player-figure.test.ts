@@ -246,6 +246,49 @@ describe('场景装配 · 人偶形态切换（审计 AD1 · P2）', () => {
   });
 });
 
+describe('可见性判定的**单一真相源**（审计 AE9 · P3）', () => {
+  it('**applyForm() 与 update() 给出完全一致的可见性**（不再有中间态）', () => {
+    const material = makePlayerMaterial();
+    const view = createViewState();
+    // 低档 = 简化人偶 + 少关节绘制（两条降级开关**同时**打开 → 最容易分叉的组合）。
+    const presentation = resolvePresentation(view, 'low');
+    const assembly = assemble(material, view, 'low');
+    assembly.update(0, presentation);
+    const afterUpdate = formVisibility(assembly);
+
+    // 换呈现参数 → 走 applyForm()（旧实现在这里**只**看形态 → 与 update() 分叉）。
+    assembly.applyPresentation(presentation);
+    const afterApplyForm = formVisibility(assembly);
+
+    expect(afterApplyForm).toEqual(afterUpdate);
+  });
+
+  it('低置信度关节在 applyForm() 之后**仍然不画**（旧实现会把它画回来）', () => {
+    const material = makePlayerMaterial();
+    const view = createViewState();
+    const presentation = resolvePresentation(view, 'low');
+    const assembly = assemble(material, view, 'low');
+    assembly.update(0, presentation);
+    // l_wrist（7 号）的置信度是 0.1 → 低档被「少关节绘制」省略。
+    expect(assembly.figures[0]?.jointBalls[7]?.visible).toBe(false);
+
+    assembly.applyPresentation(presentation);
+    expect(assembly.figures[0]?.jointBalls[7]?.visible).toBe(false);
+  });
+
+  it('「简化人偶」在 applyForm() 之后**仍然不画小圆头**（旧实现会把它画回来）', () => {
+    const material = makePlayerMaterial();
+    const view = createViewState();
+    const presentation = resolvePresentation(view, 'low');
+    const assembly = assemble(material, view, 'low');
+    assembly.update(0, presentation);
+    expect(assembly.figures[0]?.endCaps[14]?.visible).toBe(false);
+
+    assembly.applyPresentation(presentation);
+    expect(assembly.figures[0]?.endCaps[14]?.visible).toBe(false);
+  });
+});
+
 describe('场景装配 · 成员入场可见性（审计 AD2 · P2）', () => {
   it('**未入场的成员不画任何东西**（本体与地面投影都不可见）', () => {
     const material = makeLateEntryMaterial(5);

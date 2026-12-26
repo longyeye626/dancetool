@@ -15,6 +15,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { HardCheckError, SchemaValidationError, parseMaterial } from '../src/core/index';
+import { readMaterial } from '../src/core/model';
 import type { EightCount, FacingOverride, Skeleton, V1 } from '../src/core/index';
 import { makeBaseMotion, makeBasePackage } from './helpers/base-package';
 
@@ -132,7 +133,7 @@ describe('硬校验 ⑥ · eight_counts 的 beat_end ≥ beat_start', () => {
   });
 });
 
-describe('硬校验 ⑦ · facing_overrides 的 start ≤ end', () => {
+describe('硬校验 ⑦ · facing_overrides 的 start < end（**零长度不合法**）', () => {
   it('start > end → 报错', () => {
     const pkg = makeBasePackage();
     const override = firstOverride(pkg);
@@ -141,6 +142,20 @@ describe('硬校验 ⑦ · facing_overrides 的 start ≤ end', () => {
 
     expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(HardCheckError);
     expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(/⑦/);
+  });
+
+  it('start == end（**零长度**）→ 报错（审计 AF8：读侧与**写入侧**口径对称）', () => {
+    const pkg = makeBasePackage();
+    const override = firstOverride(pkg);
+    override.start = 1;
+    override.end = 1;
+
+    // 导入路径（ajv + 硬校验）
+    expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(HardCheckError);
+    expect(() => parseMaterial(pkg, makeBaseMotion())).toThrow(/⑦/);
+    // 读包路径（无 ajv）—— **同一条判据**（`runHardChecks` 两侧共用）
+    expect(() => readMaterial(pkg, makeBaseMotion())).toThrow(HardCheckError);
+    expect(() => readMaterial(pkg, makeBaseMotion())).toThrow(/⑦/);
   });
 });
 
