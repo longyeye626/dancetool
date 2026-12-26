@@ -10464,7 +10464,7 @@ M18  RED   另写一份轴映射（引入 MP_TO_PROJECT_AXIS）
 | **AR1（P2）** median 偶数口径 | `实施方案.md` §5.5.1 第 4 步（公式改成 `sorted[ceil(0.5 × n) − 1]`，并注明**作废**原式）；计划 §5.1 ⑥ 与 T14 实施记录的归一化口径表；`transform.median_nearest_rank`（**委托** `percentile_nearest_rank(v, 0.5)`） | 变异 **MA01**（回到 `ordered[n // 2]`）→ **变红**；偶数样本 `n = 10` → median = **1.4**（≡ `percentile_nearest_rank(v, 0.5)`）、`scale = 1.7 / 1.4`（旧口径 1.5 / 1.1333 **作废**） |
 | **AR2（P2）** 世界化必须乘 `scale` | `实施方案.md` §5.5.1 第 5·6 步 + §5.5.3 + 「像素代理写到哪里」；`AGENTS.md` §3.1 + §9 + §12；`transform.to_world` 的 docstring；`test_transform.py` 的 `scale ≠ 1` 反例 | 变异 **MA02**（删掉 `to_world` 的三处 `* value`）→ **变红**；反例断言：① 逐关节 `world == root + local × scale`（19 项）② 接地脚 `y == 0` ③ `(鼻尖高 + 0.15 − 最低脚) × scale == 1.70`（`h_t = 1.53` → `scale = 1.1111`） |
 | **AR3（P3）** 缓存文件名带版本段 | `test_pose.py` 的 `test_model_cache_filename_carries_the_version_segment` | 变异 **MA03**（`model_asset_filename` 去掉版本段）→ **变红** |
-| **AR4（P3）** VIDEO 守卫改 AST 级 | `source_guards.module_string_constants` + `test_pose_uses_the_video_running_mode`（三条：标识符无精确 `IMAGE` / 无字符串常量 `'IMAGE'` / 必须有 `VIDEO`） | 变异 **MA04**（`RunningMode['IMAGE']`）→ **变红** |
+| **AR4（P3）** VIDEO 守卫改 AST 级 | `source_guards.module_string_constants` + `test_pose_uses_the_video_running_mode`（三条：标识符无精确 `IMAGE` / 无字符串常量 `'IMAGE'` / 必须有 `VIDEO`） | 变异 **MA04**（`RunningMode['IMAGE']`）→ **变红**；**第四十六轮 AS9 已加固**（字符串常量那条改成**忽略大小写**的精确比较 → `RunningMode['Image']` 这类**大小写变体**也红；**边界**：运行时反射仍绕得过 → 本守卫**不声称**能挡住） |
 | **AR5（P3）** 越界守卫覆盖面 | `source_guards.ROTATION_PATTERN` 扩到 `rot[_-]?y|angle|theta|spin|turn`；docstring 改成**实测**覆盖面；`tests/test_source_guards.py`（**新**）逐个改名候选实测 | 变异 **MA05**（`transform.py` 加 `rot_y`）→ **变红**；守卫自身的反例：`rot_y` / `rotY` / `rot_yaw` / `angle` / `theta` / `spin` / `turn` / `stage_rotation` **逐个**被抓住 |
 | **AR6（P3）** 自报口径 | 本附录（**附录 Y.1**）+ `附录 W.1` 的 AQ7 行与变异矩阵段 + `附录 T.1` 的同款表述 | 读文件即证：**历史审计原文一字未改**；三处自报都改成**限定口径**的表述 |
 | **AR7（P3）** 缓存来源的离线限定 | `实施方案.md` §5.5 例外条款第 4 条；`pose.PoseTrack.model_source` + `pose.json` 的 `model_source` 字段 | 变异 **MA06**（`pose.json` 不记 `model_source`）→ **变红**；两条分支各有断言：`"download"`（本次下载 ⇒ 字节来自那条 URL）/ `"cache"`（离线放入 ⇒ 以 `model_sha256` 为准，`model_url` 只是**标称值**） |
@@ -10524,5 +10524,90 @@ MT10  RED   T15：私藏 stage_rotation 标识符
 · **走位 / root 轨迹未实现**（属 **T16**）；**时序平滑未实现**（方案第 ⑦ 步，同属 `transform.py`）；
 · **`scale` 未在真实素材上用真值校准**（方案 §5.5.1 第 4 步要求的「落地后用真值校准一次」**仍未做**）；
 · **权重身份登记只覆盖 `jobs/<id>/pose.json`**（**不进素材包** —— R7）。
+
+---
+
+## 附录 AA.1：实施方执行记录（第四十六轮 **AS1 ~ AS9 + T16 批次** · 2026-12-27）
+
+> **本附录由实施方写**；第四十六轮审计报告的原文（`§0.64` / `§7Y` / `附录 Z`）**一字未改**。
+> 本批次 = **第四十六轮 AS1 ~ AS9** 的整改 + **T16**（走位 / root 轨迹 `pipeline/formation.py`
+> + `pipeline/confidence.py`）。
+> 逐条落点见 `后台工具实施计划.md` 头部的「✅ T16 实施记录」与**附录 B 的 T16 条目**（那里把
+> §7Y.2 的 **14 条准入清单逐条抄录**并给了落点）。
+
+### 一、AS1 ~ AS9 逐条落点与反例
+
+| 编号 | 落点（规格 / 红线 / 代码 / 单测） | **真能触发它的反例** |
+|---|---|---|
+| **AS1（P2）** | 规格：`实施方案.md` §5.5「全局帧基准」+ §5.5.1 不变式 ⑧ + §13.12；红线：`AGENTS.md` §3.3 + §9 + §12；代码：`facing.resolve_facing(..., start_index=0)`、`_build_overrides`（按**全局帧号**登记）、`FacingTrack.start_index`、新公开读侧原语 `facing.covered_frames`、`check_facing_invariant`（全局帧 ↔ 段内局部下标的对齐） | `test_the_registration_uses_the_global_frame_basis`（`start_index = 50` → 登记 `[54/30, 57/30)`；core 读侧 `Math.round(秒 × fps)` 还原出**全局帧 54 ~ 56**）· `test_the_old_local_index_basis_is_wrong_on_the_same_sample`（旧式 `[4/30, 7/30)` → 还原出**全局帧 4 ~ 6** → **整整错开 50 帧 = 1.667 s**）· `test_the_invariant_check_aligns_the_covered_frames_with_the_local_index` |
+| **AS2** | `tests/test_facing.py` 的**源码级（AST）**断言：`facing.py` 里所有「除以 `fps`」的表达式**必须**落在**同一个**函数（当前 = `_override`） | `test_the_frame_to_second_conversion_lives_in_exactly_one_function` |
+| **AS3** | 平局用例：锚点 = 几何值 + π/2 → 两分支代价**完全相等** → 必须**不翻转**、**无登记** | `test_the_tie_prefers_not_flipping` |
+| **AS4（正文）** | 两成员用例：成员 A 的登记**不得**盖住成员 B 的同帧区间 | `test_another_members_registration_does_not_cover_this_member` |
+| **AS5（正文）** | 零长度登记区间 → **必须抛 `FacingError`**（与 core 的 `checkFacingFrameRange` 同口径） | `test_a_zero_length_registration_interval_is_rejected` |
+| **AS6（正文）** | 覆盖帧换算与 core 的 `Math.round`（**半值进位**）**逐个边界**一致（**手写**期望表；并断言 Python 内置 `round()` 在这些边界上**必错**） | `test_the_covered_frames_use_the_half_up_rounding_of_the_core_reader` |
+| **AS7（正文）** | 代码上把「**退化**」与「**缺失**」分成**两条** warning（新增 `shoulders_degenerate`）；退化帧仍返回 `None`（**不拿 0 冒充**） | `test_degenerate_shoulders_are_not_solved_as_zero` |
+| **AS8（正文）/ AS6（表格）** | **做 ①**：`check_facing_invariant` 对 `reason == "temporal_disambig"` 的登记**额外**校验「被覆盖帧的 `facing` 与几何值之差 ≈ **π**」（`manual_flip` / `manual_point` **不适用** —— 两条原因分开处理） | `test_an_over_wide_registration_cannot_disable_the_gate`（一条覆盖整段的登记 + 差 0.3 rad → **6 条违规**）· `test_a_manual_point_registration_is_not_judged_by_the_pi_rule` |
+| **AS9（正文）/ AS4（表格）** | **做加固**：`source_guards.module_string_constants_normalized`（`strip().upper()` 的精确比较）→ `RunningMode['Image']` 这类**大小写变体**也红；**仍不误报** docstring 里的「IMAGE 模式」；**边界如实登记**（运行时反射仍绕得过 → 本守卫**不声称**能挡住） | `test_pose_uses_the_video_running_mode` |
+
+### 二、**自建变异实测**（默认门禁口径 `uv run pytest -q` · **不设**任何 env 跳过）
+
+| # | 变异 | 结果 |
+|---|---|---|
+| M01 | **AS1**：`_build_overrides` 里的 `start_index + 局部下标` → `局部下标` | 🔴 **红**（3 条用例） |
+| M02 | **AS2**：在 `_build_overrides` 里加**一处有效的**第二换算 | 🔴 **红** |
+| M03 | **AS3**：平局裁决改成「优先翻转」 | 🔴 **红** |
+| M04 | **AS4**：去掉覆盖帧集合的「按成员过滤」 | 🔴 **红** |
+| M05 | **AS5**：去掉 `FacingOverride` 的区间校验 | 🔴 **红** |
+| M06 | **AS6**：`floor(x + 0.5)` → Python 内置 `round()` | 🔴 **红** |
+| M07 | **AS7**：肩向量退化 → `return 0.0` | 🔴 **红** |
+| M08 | **AS8**：去掉「`temporal_disambig` 必须差 ≈ π」的校验 | 🔴 **红** |
+| M09 | **AS9**：在 `pose.py` 里加字符串常量 `"Image"` | 🔴 **红** |
+| M10 | **T16-1**：`root_from_hips` 再乘一次 `scale` | 🔴 **红** |
+| M11 | **T16-2**：`root_from_hips` 拿常数冒充投影 | 🔴 **红** |
+| M12 | **T16-3**：像素代理的 `x` 取反号 | 🔴 **红** |
+| M13 | **T16-4**：`ROOT_TRACK_STRIDE` 写成 **77** | 🔴 **红** |
+| M14 | **T16-5**：`to_track_spec` 塞进 `skeleton` | 🔴 **红** |
+| M15 | **T16-6**：走位来源不再校验（放过「自动多成员」） | 🔴 **红** |
+| M16 | **T16-7**：`build_root_track` 丢掉 `start_index` | 🔴 **红** |
+| M17 | **T16-8**：引入旋转标识符（抢 **T17** 的活） | 🔴 **红** |
+| M18 | **T16-9**：走位模块 `import beats` | 🔴 **红** |
+| M19 | **T16-10**：走位与朝向的帧数不再校验 | 🔴 **红** |
+| M20 | **T16-11**：髋高阈值改成「位移」（不乘 fps） | 🔴 **红** |
+| M21 | **T16-12**：腿部伸展率区间收得太窄（[0.48, 0.50]） | 🔴 **红** |
+| M22 | **T16-13**：两条腿同时越界不升 `error` | 🔴 **红** |
+| M23 | **T16-14**：自洽性模块越界成「质量判定」 | 🔴 **红** |
+
+**合计：23 条有效变异 → 23 红 / 0 存活**（脚本：`workspace/mutation_full.py`；探针在 `workspace/`
+（已 gitignore）· 每次改动与复原后都清 `__pycache__`）。
+
+### 三、**门禁实测**（与本附录同批的实测输出）
+
+- `uv run ruff format --check services scripts` → **35 files already formatted**（退出码 0）
+- `uv run ruff check services scripts` → **All checks passed!**（退出码 0）
+- `uv run pytest -q` → **455 passed / 2 skipped**（**不写死旧数字**；跳过项均打印原因）
+- `node scripts/check.mjs` → **19 通过 / 2 跳过 / 0 失败**（跳过项均打印原因）
+
+### 四、**契约零变化**
+
+- `git diff --name-status 2f25598 HEAD -- schema packages scripts fixtures services/pipeline/src/pipeline/generated uv.lock` → **空**
+- `schema_version` 仍为 **1**；`AGENTS.md` 的 diff **不含 R1 ~ R21 决策表的任何一行**
+  （只 §3.3 追加 + §9 追加 + §12 追加）
+- **未新增依赖**；`packages/material/**`、`fixtures/**`、`scripts/check.mjs` **全未动**
+
+### 五、**诚实记账（未做 / 未验证 / 靠假设）**
+
+- ⚠️ **真实 K-pop 素材未跑**：本棒全部用**合成关节序列**（`synthetic_pose.py`）→
+  像素代理的**真实效果**（换机位 / 变焦 / 俯拍下的失效）**未在真实素材上验证**。
+- ⚠️ **多成员队形**：本棒只落地了「**来源必须标成人工标注**」这条**约束**；
+  **标注台的拖拽 UI** 属 **T25**（`@material/player` 的 `drawFormation`）→ **本棒未做**。
+- ⚠️ **`confidence.py` 的两项阈值**（3.0 m/s · [0.30, 0.60]）是**按人体尺度推的**，
+  **未在真实素材上用真值标定** → 素材偏短 / 偏舞蹈性时可能需要调整
+  （阈值改动**须走** `AGENTS.md` §11）。
+- ⚠️ **AS8 的「差 ≈ π」校验**只对 `reason == "temporal_disambig"` 生效；
+  `manual_flip` / `manual_point` **仍可顶掉守门**（现行规格允许）→ **如实登记**，
+  不是缺陷而是**边界**。
+- ⚠️ **不变式 ⑧ 的「与源视频左右叠加」那半条**仍属 **T18**（本棒只交出数据）。
+- ⚠️ **`stage_rotation`（T17）未实现** —— 本棒**只保证不旋**（守卫在守）。
+- ⚠️ **未 push / 未发布**（只 commit）。
 
 
