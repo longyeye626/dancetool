@@ -44,6 +44,11 @@ import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 
+// ⚠️ **Edge 路径的唯一出处**（第三十八轮 · 审计 **AK2 · P2**）：
+//   以前这里**自带第二份常量**（与 tool-web/scripts/visual/paths.ts 各一份）→ 改一处、另一处即失效。
+//   → 现在**只从 paths.ts 取**（Node 的类型剥离让 .mjs 可以直接 import .ts）。
+import { EDGE_PATH_ENV, edgeTriedPaths, findEdge } from '../tool-web/scripts/visual/paths.ts';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 生成物路径（用于「生成物是否已提交」的 diff 门禁）。 */
@@ -212,7 +217,11 @@ const GATE_REGISTRY = [
       '⚠️ **浏览器**：本机 Edge（`channel: msedge` 等价物 = `executablePath`）+ **软件渲染**' +
       '（`--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu` 等，' +
       '**生成与比对必须同一套参数**，否则像素不一致 → 基线永远红）。' +
-      '⚠️ **删掉 `__snapshots__/` 必须判红**（不得退回 skip）；缺依赖（未装 playwright-core / 无 Edge）→ 显式 skip 并打印原因。',
+      '⚠️ **删掉 `__snapshots__/` 必须判红**（不得退回 skip）；' +
+      '⚠️ **依赖分支（第三十八轮 · 审计 AK2 · P2）**：' +
+      '**真·环境缺依赖**（未装 playwright-core / 工具入口不在）→ **显式 skip 并打印原因**；' +
+      '**浏览器不可用**（Edge 不在候选路径上 / 启动失败）→ **判红**（基线已入库却无比对 = AF2 的自相矛盾状态）；' +
+      '**Edge 路径的唯一出处** = `tool-web/scripts/visual/paths.ts`（候选路径列表 + 环境变量覆盖）。',
   },
   {
     no: '②',
@@ -1578,14 +1587,16 @@ const VISUAL_THRESHOLDS = {
   },
 };
 
-/** 视觉门禁用的浏览器（本机已装的 Edge；**不下载浏览器**）。 */
-const VISUAL_EDGE_PATH = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+/** 视觉门禁的工具入口（**缺了 = 真·依赖未就位**）。 */
+const VISUAL_TOOL_ENTRY = join(ROOT, 'tool-web', 'scripts', 'visual', 'main.ts');
 
 /**
- * 视觉门禁的**依赖就位检查**（缺依赖 → **显式 skip 并打印原因**）。
+ * 视觉门禁的**真·环境缺依赖**（可 **skip**，但必须打印原因）。
  *
- * ⚠️ **缺依赖 = skip；依赖在而比对没跑 = fail**（审计 AF2 · P2）：
- *   「有基线、无比对」这一**自相矛盾状态**必须判红。
+ * ⚠️ **只认「环境缺依赖」**（审计 **AK2 · P2**）：
+ *   · `playwright-core` 没装 → **skip**（跑一次 `pnpm install` 就好）；
+ *   · 视觉工具入口不在 → **skip**（源码不完整）。
+ *   ⚠️ **浏览器不可用**不在这里 → 见 {@link visualBrowserIssue}（那是**判红**）。
  *
  * @returns {string | undefined} 缺依赖的原因；依赖齐备则 `undefined`
  */
@@ -1596,14 +1607,36 @@ function visualDependencyIssue() {
       '视觉回归用它驱动本机 Edge 出画。'
     );
   }
-  if (!existsSync(VISUAL_EDGE_PATH)) {
+  if (!existsSync(VISUAL_TOOL_ENTRY)) {
     return (
-      '**依赖未就位**：本机未找到 Edge（' +
-      VISUAL_EDGE_PATH +
-      '）—— 视觉回归需要浏览器出画（本项目**不下载浏览器**，也不用 `playwright install`）。'
+      '**依赖未就位**：视觉工具入口不存在（' +
+      VISUAL_TOOL_ENTRY +
+      '）—— 门禁 ① / ⑪ 都要跑它。'
     );
   }
   return undefined;
+}
+
+/**
+ * 视觉门禁的**浏览器不可用**（**判红**，**不是** skip —— 审计 **AF2 / AK2 · P2**）。
+ *
+ * ⚠️ **为什么不是 skip**：基线**已经入库** → 「有基线、无比对」= **自相矛盾状态**
+ *   （AF2 的裁决）→ 这**不再是环境问题**，而是**门禁失效** → 必须判红。
+ *   ⚠️ **为什么不是「依赖未就位」**：Edge 自更新会换路径、64 位机路径不同 →
+ *   把「路径不对」当成「环境没装好」= **永久退化**（审计实测：链子照样绿）。
+ *
+ * @returns {string | undefined} 不可用的原因；可用则 `undefined`
+ */
+function visualBrowserIssue() {
+  if (findEdge() !== undefined) return undefined;
+  return (
+    '**浏览器不可用**（已试：' +
+    edgeTriedPaths().join('、') +
+    '；可用环境变量 ' +
+    EDGE_PATH_ENV +
+    ' 指定本机 Edge 的可执行文件）—— ' +
+    '基线**已入库**却**无法比对** = AF2 的「自相矛盾状态」→ **判红**（不是 skip）。'
+  );
 }
 
 /**
@@ -1647,6 +1680,11 @@ function stepVisualRegression() {
   if (issue !== undefined) {
     return { status: 'skip', detail: issue };
   }
+  // ⚠️ **浏览器不可用 = 判红**（审计 AK2 · P2）：基线已入库却无比对 = 自相矛盾状态。
+  const browserIssue = visualBrowserIssue();
+  if (browserIssue !== undefined) {
+    return { status: 'fail', detail: browserIssue };
+  }
   const result = runVisualTool('compare');
   if (!result.ok) {
     return {
@@ -1677,6 +1715,11 @@ function stepMirrorGuardFake() {
   const issue = visualDependencyIssue();
   if (issue !== undefined) {
     return { status: 'skip', detail: issue };
+  }
+  // ⚠️ **与门禁 ① 同口径**（审计 AK2 · P2）：浏览器不可用 → 断言跑不了 → **判红**。
+  const browserIssue = visualBrowserIssue();
+  if (browserIssue !== undefined) {
+    return { status: 'fail', detail: browserIssue };
   }
   const result = runVisualTool('mirror-guard');
   if (!result.ok) {

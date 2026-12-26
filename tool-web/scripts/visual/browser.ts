@@ -8,7 +8,7 @@
  */
 import { chromium, type Browser, type Page } from 'playwright-core';
 
-import { BROWSER_ARGS, EDGE_PATH } from './paths.ts';
+import { BROWSER_ARGS, EDGE_PATH_ENV, edgeTriedPaths, findEdge } from './paths.ts';
 
 /** 一次出画请求。 */
 export interface RenderRequest {
@@ -38,8 +38,20 @@ export interface RenderRequest {
  * @returns 浏览器句柄
  */
 export async function launchBrowser(): Promise<Browser> {
+  // ⚠️ **浏览器不可用 = 判红**（审计 AK2 · P2 / AF2）：基线已入库却无比对 = 自相矛盾状态。
+  const executablePath = findEdge();
+  if (executablePath === undefined) {
+    throw new Error(
+      '**找不到可用的本机浏览器**（已试：' +
+        edgeTriedPaths().join('、') +
+        '）—— 视觉回归需要浏览器出画（本项目**不下载浏览器**，也不用 playwright install）；' +
+        '可用环境变量 ' +
+        EDGE_PATH_ENV +
+        ' 指定本机 Edge 的可执行文件。',
+    );
+  }
   return chromium.launch({
-    executablePath: EDGE_PATH,
+    executablePath,
     headless: true,
     args: [...BROWSER_ARGS],
   });
@@ -71,7 +83,13 @@ export async function renderFrame(
     mirror: request.mirror ? '1' : '0',
   });
   await page.goto(`${baseUrl}/harness.html?${query.toString()}`, { waitUntil: 'load' });
-  await page.waitForSelector('body[data-render-ready="1"]', { timeout: 120000 });
+  // ⚠️ **同时等「就绪」或「出错」**（第三十八轮 · 审计 **AK4 · P3**）：
+  //   只等 ready → 渲染页出错时**每帧等满 120 s**（26 帧 ≈ 52 分钟才判红），
+  //   而且失败信息是「等待选择器超时」而不是**真实错误**。
+  //   → 出错时渲染页会置 `data-render-error="1"` → 这里**立刻**失败并打印真实错误。
+  await page.waitForSelector('body[data-render-ready="1"], body[data-render-error="1"]', {
+    timeout: 120000,
+  });
   const failure = await page.evaluate(
     () => (window as unknown as { __renderError?: string }).__renderError ?? null,
   );

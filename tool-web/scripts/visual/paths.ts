@@ -9,6 +9,7 @@
  * ⚠️ **不下载浏览器**：本机已装 Edge → 用 `executablePath` 指向它
  *   （`playwright install` 会拉几百 MB，本机装不了也不该做）。
  */
+import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,8 +31,27 @@ export const HARNESS_BUILD_DIR = join(REPO_ROOT, 'workspace', 'harness');
 /** 临时产物目录（镜像守门的临时截图等；**不入库**）。 */
 export const WORK_DIR = join(REPO_ROOT, 'workspace', 'visual');
 
-/** 本机 Edge（**不下载浏览器**）。 */
-export const EDGE_PATH = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+/**
+ * **本机浏览器的候选路径**（按优先级；**唯一出处** —— 门禁脚本**不再自带第二份常量**）。
+ *
+ * ⚠️ **为什么是「列表」而不是「一条写死的路径」**（第三十八轮 · 审计 **AK2 · P2**）：
+ *   64 位机的常见路径是 `C:\Program Files\Microsoft\Edge\…`、Edge 自更新会换路径、
+ *   Beta / Dev 通道又是另一条 → **一条写死的路径** = 「换机器即永久退化」。
+ */
+export const EDGE_CANDIDATE_PATHS: readonly string[] = [
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge Beta\\Application\\msedge.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge Dev\\Application\\msedge.exe',
+];
+
+/**
+ * **环境变量覆盖**（换机器 / 验证「浏览器不可用 → 判红」时用）。
+ *
+ * ⚠️ **显式指定了、但文件不存在 → 直接判「不可用」**（**不**回落去试候选路径）
+ *   → 否则「把路径指向不存在处」这个变异**根本触发不了**。
+ */
+export const EDGE_PATH_ENV = 'DANCETOOL_EDGE_PATH';
 
 /**
  * **Edge 的启动参数**（**生成与比对必须完全一致**）。
@@ -51,10 +71,31 @@ export const BROWSER_ARGS: readonly string[] = [
 ];
 
 /**
- * 判断本机 Edge 是否可用（**缺依赖 → 门禁显式 skip 并打印原因**）。
+ * 找本机可用的浏览器（**真的探测**，不是返回常量）。
  *
- * @returns Edge 的路径；不在则返回 `undefined`
+ * ⚠️ **口径**（第三十八轮 · 审计 **AK2 · P2**）：
+ *   「找不到浏览器」= **基线已入库却无比对** = AF2 的**自相矛盾状态** → **判红**（不是 skip）。
+ *
+ * @returns 可执行文件路径；找不到则 `undefined`
  */
 export function findEdge(): string | undefined {
-  return EDGE_PATH;
+  const override = process.env[EDGE_PATH_ENV];
+  if (override !== undefined && override.trim() !== '') {
+    return existsSync(override) ? override : undefined;
+  }
+  for (const candidate of EDGE_CANDIDATE_PATHS) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * **已试过的路径**（失败时打印「都试过哪些」—— 不让「找不到」变成一句空话）。
+ *
+ * @returns 路径清单
+ */
+export function edgeTriedPaths(): readonly string[] {
+  const override = process.env[EDGE_PATH_ENV];
+  if (override !== undefined && override.trim() !== '') return [override];
+  return EDGE_CANDIDATE_PATHS;
 }
