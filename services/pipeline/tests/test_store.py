@@ -168,6 +168,38 @@ def test_ingest_products_never_land_in_materials(tmp_path: Path) -> None:
         ".ogv",
         ".rm",
         ".rmvb",
+        # 真实相机 / 采集卡的专有格式（审计 AN3 · P3 —— 判据按「是不是视频文件」补齐）
+        ".insv",
+        ".gpr",
+        ".tod",
+        ".m2t",
+        ".nut",
+        ".m1v",
+        ".braw",
+        ".r3d",
+        ".ari",
+        ".cr2",
+        ".cr3",
+        ".nef",
+        ".nrw",
+        ".arw",
+        ".sr2",
+        ".srf",
+        ".raf",
+        ".orf",
+        ".rw2",
+        ".dng",
+        ".3fr",
+        ".fff",
+        ".pef",
+        ".mjpeg",
+        ".mjpg",
+        ".m4p",
+        ".ogm",
+        ".roq",
+        ".nsv",
+        ".trp",
+        ".ivf",
     ],
 )
 def test_every_video_suffix_is_detected(suffix: str, tmp_path: Path) -> None:
@@ -453,7 +485,7 @@ def test_dispose_original_keeps_source_when_log_write_fails(
 
     monkeypatch.setattr(store_module, "_append_jsonl", failing_append)
 
-    with pytest.raises(OSError):
+    with pytest.raises(StoreError) as excinfo:
         dispose_original(
             source,
             workspace=workspace,
@@ -462,10 +494,49 @@ def test_dispose_original_keeps_source_when_log_write_fails(
             now=FIXED_NOW,
         )
 
+    # ⚠️ **异常类型必须与 docstring 一致**（审计 AN2 · P3）：docstring 写的是
+    #   「:raises StoreError: 处置失败时」→ 此前抛的是**裸 OSError** → 调用方按文档捕不到。
+    #   原始异常挂在 __cause__ 上（**信息不丢**）。
+    assert isinstance(excinfo.value.__cause__, OSError)
+
     # ⚠️ **原片仍在**（这是本条的全部意义）
     assert source.is_file()
     assert source.read_bytes() == b"fake"
     assert not (job_path / "job_logs.jsonl").exists()
+
+
+def test_dispose_original_quarantine_log_failure_raises_store_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**隔离口径**的日志写不进去 → 同样抛 **StoreError**（审计 **AN2 · P3**）。
+
+    ⚠️ 两个口径的**异常类型必须一致** —— 否则调用方按文档捕 `StoreError`
+    却在隔离路径上漏掉（异常类型随口径而变 = 又一个几层各说各话）。
+    """
+    import pipeline.store as store_module
+
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    job_path = workspace.ensure_job("job_001")
+    source = job_path / "source.mp4"
+    source.write_bytes(b"fake")
+
+    def failing_append(path: Path, entry: dict[str, object]) -> None:
+        raise OSError("磁盘满了")
+
+    monkeypatch.setattr(store_module, "_append_jsonl", failing_append)
+
+    with pytest.raises(StoreError) as excinfo:
+        dispose_original(
+            source,
+            workspace=workspace,
+            job_id="job_001",
+            policy=OriginalRetentionPolicy.QUARANTINE,
+            now=FIXED_NOW,
+        )
+
+    assert isinstance(excinfo.value.__cause__, OSError)
 
 
 def test_dispose_original_logs_incomplete_deletion(tmp_path: Path) -> None:

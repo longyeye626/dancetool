@@ -115,6 +115,38 @@ VIDEO_SUFFIXES: Final[frozenset[str]] = frozenset(
         ".ogv",
         ".rm",
         ".rmvb",
+        # 真实相机 / 采集卡的专有格式（审计 AN3 · P3：判据按「是不是视频文件」补齐）
+        ".insv",  # Insta360
+        ".gpr",  # GoPro RAW
+        ".tod",  # Panasonic
+        ".m2t",  # MPEG-2 传输流（相机的原生落盘格式）
+        ".nut",  # Blackmagic
+        ".m1v",  # MPEG-1 视频
+        ".braw",  # Blackmagic RAW
+        ".r3d",  # RED
+        ".ari",  # ARRIRAW
+        ".cr2",  # Canon RAW
+        ".cr3",  # Canon RAW
+        ".nef",  # Nikon
+        ".nrw",  # Nikon
+        ".arw",  # Sony
+        ".sr2",  # Sony
+        ".srf",  # Sony
+        ".raf",  # Fujifilm
+        ".orf",  # Olympus
+        ".rw2",  # Panasonic RAW
+        ".dng",  # 通用 RAW
+        ".3fr",  # Hasselblad
+        ".fff",  # Hasselblad
+        ".pef",  # Pentax
+        ".mjpeg",  # Motion JPEG（相机逐帧）
+        ".mjpg",  # Motion JPEG（相机逐帧）
+        ".m4p",  # iTunes 加密视频
+        ".ogm",  # Ogg Media
+        ".roq",  # 录屏
+        ".nsv",  # Nullsoft
+        ".trp",  # Panasonic 传输流
+        ".ivf",  # IVF 容器
     }
 )
 
@@ -553,6 +585,24 @@ def _append_jsonl(path: Path, entry: dict[str, Any]) -> None:
         handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+def _append_jsonl_strict(path: Path, entry: dict[str, Any]) -> None:
+    """写一条 JSONL 记录，**写不进去就抛 `StoreError`**（审计 **AN2 · P3**）。
+
+    ⚠️ **为什么要这一层**（审计 AN2）：`dispose_original()` 的 docstring 写的是
+    「`:raises StoreError: 处置失败时`」，而**意图记录落盘失败**此前直接抛裸
+    `OSError` → **异常类型与 docstring 不符**（调用方按文档捕 `StoreError` 却捕不到）。
+    → 统一转成 `StoreError`，并把原始异常挂在 `__cause__` 上（**信息不丢**）。
+
+    :param path: 目标文件（父目录不存在则创建）
+    :param entry: 记录（必须可 JSON 序列化）
+    :raises StoreError: 落盘失败时
+    """
+    try:
+        _append_jsonl(path, entry)
+    except OSError as exc:
+        raise StoreError(f"作业日志写入失败：{path}（{exc}）") from exc
+
+
 def dispose_original(
     source_path: Path,
     *,
@@ -584,7 +634,7 @@ def dispose_original(
         try:
             shutil.move(str(source_path), str(target))
         except OSError as exc:
-            _append_jsonl(
+            _append_jsonl_strict(
                 job_log,
                 {
                     "action": "quarantine_original",
@@ -604,15 +654,17 @@ def dispose_original(
             actor=actor,
             timestamp=timestamp,
         )
-        _append_jsonl(job_log, {"action": "quarantine_original", **record.to_dict()})
-        _append_jsonl(target_dir / "access.log", {"action": "quarantine", **record.to_dict()})
+        _append_jsonl_strict(job_log, {"action": "quarantine_original", **record.to_dict()})
+        _append_jsonl_strict(
+            target_dir / "access.log", {"action": "quarantine", **record.to_dict()}
+        )
         return record
 
     # ⚠️ **顺序不可颠倒：先落盘（意图记录），再删**（审计 **AM3 · P2**）。
     #   此前是「先删 → 再写日志」→ **日志写盘失败时原片已删且没有任何留痕**
     #   （与本模块自己登记的「删除日志必须**先落盘再删**」正好相反）。
     #   现在：**意图记录写不进去 → 原片一律不删**（抛错，原片仍在，可重试）。
-    _append_jsonl(
+    _append_jsonl_strict(
         job_log,
         {
             "action": "delete_original",
@@ -628,7 +680,7 @@ def dispose_original(
     except OSError as exc:
         # 意图记录**已经落盘** → 「删过、但没删成」是**可追溯**的；
         # 这里再补一条结果记录，明确写「删除未完成」。
-        _append_jsonl(
+        _append_jsonl_strict(
             job_log,
             {
                 "action": "delete_original",
@@ -649,5 +701,5 @@ def dispose_original(
         actor=actor,
         timestamp=timestamp,
     )
-    _append_jsonl(job_log, {"action": "delete_original", **record.to_dict()})
+    _append_jsonl_strict(job_log, {"action": "delete_original", **record.to_dict()})
     return record
