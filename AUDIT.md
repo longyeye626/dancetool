@@ -9458,8 +9458,8 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
 | 依赖 | 版本 | 许可 | 核对 |
 |---|---|---|---|
 | `mediapipe` | **1.5.0** | **Apache-2.0** | PyPI 元数据：`License :: OSI Approved :: Apache Software License`；**权重 `.task` 不入库**（只落本机缓存）；**非** SMPL 系、**非**研究许可数据集权重 → **R1 / R2 无冲突** |
-| `av`（PyAV） | **18.1.1** | **BSD 类**（FFmpeg / PyAV 系） | 纯视频解码，**不含任何模型权重** → R1 / R2 无冲突 |
-| `numpy` | **2.4.6** | **BSD-3-Clause** | 本棒**直接 import** → **显式登记**（不靠传递依赖）；纯数组库，无权重 |
+| `av`（PyAV） | **18.1.1** | **BSD-3-Clause**（元数据 `License-Expression`） | 纯视频解码，**不含任何模型权重** → R1 / R2 无冲突 |
+| `numpy` | **2.4.6** | **BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0**（元数据 `License-Expression`；**全部是宽松许可**） | 本棒**直接 import** → **显式登记**（不靠传递依赖）；纯数组库，无权重 |
 
 **契约零变化**：`schema/material.schema.json` **未动**、生成物**未重生成**、**`schema_version` 仍为 1**、
 R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOINTS` 顺序）、`scripts/check.mjs` **未动**；
