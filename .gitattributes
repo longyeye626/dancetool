@@ -20,3 +20,13 @@ packages/material/fixtures/**/*.json text eol=lf
 #   → 与 fixture 同理：**检出态 = 生成器产出** → 假 M 消失，两条幂等判据都成立。
 packages/material/src/core/material.types.ts text eol=lf
 services/pipeline/src/pipeline/generated/material_models.py text eol=lf
+
+# ⚠️ **手写的 Python 也要钉死行尾**（审计 **AM8 · P3**）：
+#   原先 `*.py` **没有任何属性** → 「入库 blob 是 LF」只是**提交者本机 `core.autocrlf=true`
+#   的 clean filter 在 `git add` 时把 CRLF 转成 LF 的**副产品**，**不是仓库的保证** ——
+#   → 换一台 `core.autocrlf` 不同的机器提交，行尾就可能变成 CRLF 入库
+#   → 与审计 **AD3** 的病灶同族（那一侧已用 `text eol=lf` + 契约测试钉死，**手写 Python 这一侧没有**）。
+#   → `*.py text eol=lf`：**入库一律 LF**（clean filter）+ **检出态一律 LF**（checkout）。
+#   → 契约测试在 `services/pipeline/tests/test_line_endings.py`（照 AD3 的写法：
+#     **入库 blob 本身无 CR** + **真的 git 属性机制判定** + **CRLF 内容按 .py 路径入库时被归一**）。
+*.py text eol=lf
