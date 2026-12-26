@@ -5,5 +5,5 @@
     "types": ["node"],
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "fixtures/**/*.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "fixtures/**/*.ts", "preview/**/*.ts"]
 }

@@ -4,10 +4,10 @@
  * 红线（`AGENTS.md` §4 / R9）：`renderAt(t)` 必须是**纯函数**；
  * 共享层不自己取时钟（宿主调 `transport.tick(dt)` / `advanceTo(t)`）。
  *
- * 当前状态：阶段 ① —— **T08 已落地**（Transport / ViewState / 场景装配 / 人偶剪影 /
- * `resolvePresentation` / `resolveFraming` / Overlay 挂载机制）。
- * ⚠️ **T09 的活**（本棒**只留接缝**，不得当成半成品）：`renderAt` 的**出画**、
- * **相机 6 模式**的摆位、**深度线索多层**的施加、**镜像语义**的施加。
+ * 当前状态：阶段 ① —— **T09 已落地**（T08 的装配层 + `renderAt` 的**出画** /
+ * **相机 6 模式**的摆位 / **深度线索四层**的逐层施加 / **镜像语义**的施加 /
+ * **无 WebGL 的投影路径**）。
+ * ⚠️ **T10 的活**（**不在本棒**）：视觉基线（`__snapshots__`）/ 门禁 ① 视觉回归 / 镜像守门 ①。
  *
  * ⚠️ **T08 起的 import 边界**（审计 X6 / Y2 · **门禁 ⑭ 静态核对，不是注释**）：
  *   本层**只准** import `@material/material/core/model`（**无 ajv**：类型 + stride + errors + track
@@ -59,8 +59,51 @@ export {
 } from './presentation.js';
 
 // ── 场景与人偶 ──
-export { createFigure, type FigureAssembly, type FigureMaterials } from './figure.js';
+export {
+  createFigure,
+  resolveFigureForm,
+  resolveFigureVisibility,
+  type FigureAssembly,
+  type FigureDrawItem,
+  type FigureFormVisibility,
+  type FigureItemKind,
+  type FigureMaterials,
+  type FigureVisibility,
+} from './figure.js';
 export { createSceneAssembly, type SceneAssembly } from './scene.js';
+
+// ── 相机档位（T09 · 六种机位的摆位）──
+export {
+  CAMERA_FOV_DEG,
+  CAMERA_MODES,
+  framedDistanceM,
+  resolveCameraPose,
+  resolvePrimaryTrack,
+  type CameraMode,
+  type CameraPose,
+} from './camera.js';
+
+// ── 姿态采样（T09 · 可见性判定的唯一实现）──
+export {
+  resolveOmittedFlags,
+  samplePose,
+  sideOf,
+  type JointSide,
+  type PoseSample,
+} from './pose.js';
+
+// ── 渲染计划（T09 · **纯计算**的出画描述；无 WebGL 也能拿到）──
+export {
+  buildRenderPlan,
+  type PlanViewport,
+  type PlannedDraw,
+  type PlannedItem,
+  type PlannedItemKind,
+  type PlannedJoint,
+  type PlannedMember,
+  type RenderPlan,
+  type RenderPlanInput,
+} from './render-plan.js';
 
 // ── Overlay（**只定义接口与挂载机制**；工具端专属实现属 T24）──
 export {

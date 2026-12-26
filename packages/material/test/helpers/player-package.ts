@@ -134,6 +134,50 @@ export function makePlayerMaterial(mutate?: (pkg: Record<string, unknown>) => vo
 }
 
 /**
+ * 造一份**主体成员不在舞台中心**的运行时素材包（full 轨整体平移）。
+ *
+ * ⚠️ **为什么需要它**（T09）：`follow` 档跟随**主体成员**的走位 → 主体在原点时
+ *   `follow` 与 `front` 的机位**完全一样** → 「六种机位两两不同」这条判据**测不出来**。
+ *   → 把 full 轨整体平移 → `follow` 的机位随之平移 → 与 `front` **确实不同**。
+ *
+ * ⚠️ **只平移 full 轨**（root 轨的走位不在本测试的判定范围内）。
+ *
+ * @param offsetX 水平平移（米）
+ * @param offsetZ 纵深平移（米）
+ * @returns 运行时素材包
+ */
+export function makeOffsetPlayerMaterial(offsetX: number, offsetZ: number): MaterialPackage {
+  const pkg = makeBasePackage() as unknown as Record<string, unknown>;
+  const motion = makePlayerMotion();
+  const center = motion['motion/center.bin'];
+  if (center === undefined) throw new Error('基包的 center 轨数据缺失');
+  motion['motion/center.bin'] = translateFullTrack(center, offsetX, offsetZ);
+  return readMaterial(pkg, motion);
+}
+
+/**
+ * 把一条 full 轨**整体平移**（每个关节的 x / z 加同一个偏移）。
+ *
+ * @param buffer 原始二进制
+ * @param dx 水平偏移（米）
+ * @param dz 纵深偏移（米）
+ * @returns 平移后的二进制
+ */
+function translateFullTrack(buffer: ArrayBuffer, dx: number, dz: number): ArrayBuffer {
+  const source = new Float32Array(buffer);
+  const target = new Float32Array(source.length);
+  target.set(source);
+  for (let frame = 0; frame * FULL_STRIDE < source.length; frame += 1) {
+    for (let joint = 0; joint < JOINTS.length; joint += 1) {
+      const base = frame * FULL_STRIDE + joint * XYZ_STRIDE;
+      target[base] = (source[base] ?? 0) + dx;
+      target[base + 2] = (source[base + 2] ?? 0) + dz;
+    }
+  }
+  return target.buffer;
+}
+
+/**
  * 造一份**「后入场」**的运行时素材包（full 轨的 `start_index > 0`）。
  *
  * ⚠️ **为什么要专门造一份**（审计 AD2 · P2）：`start_index > 0` 的成员在 `[0, start_index)`

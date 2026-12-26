@@ -11,12 +11,17 @@
  * ⚠️ **姿态更新全部由 `t` 推导**（`AGENTS.md` §9）：每帧位姿 = **直接赋值** → **没有**累加。
  *
  * ⚠️ **颜色只来自 `resolvePresentation`**（`AGENTS.md` §4）：本文件**不写死任何色值 / 线宽**。
+ *
+ * ⚠️ **可见性判定只有一份**（审计 **AE9 · P3**）：`applyForm()` 与 `update()` **都调**
+ *   `resolveOmittedFlags()`（`pose.ts`）→ 两处**不可能分叉**（不再有「上一帧的标记」）。
  */
 import * as THREE from 'three';
 
 import type { FullTrackView, Vec3 } from '@material/material/core/model';
 
 import type { ResolvedPresentation } from './presentation.js';
+import { resolveOmittedFlags, samplePose, sideOf, type JointSide, type PoseSample } from './pose.js';
+import type { InterpolationMode } from './transport.js';
 import type { FigureForm } from './view-state.js';
 
 /**
@@ -103,16 +108,58 @@ export function resolveFigureVisibility(
   };
 }
 
-/** 人偶用的材质（**由场景创建并共享**；颜色来自 `resolvePresentation`）。 */
+/**
+ * 人偶用的**基色**（**由场景创建并共享**；颜色来自 `resolvePresentation`）。
+ *
+ * ⚠️ **每个几何体有自己的材质实例**（T09）：深度线索要**逐件**施加明度 / 背向压暗
+ *   → 共享材质做不到（改一个颜色会波及全体）→ 每个 mesh 一份材质，基色从这里取。
+ */
 export interface FigureMaterials {
   /** 解剖学**左**（红系）。 */
-  readonly left: THREE.Material;
+  readonly left: THREE.Color;
   /** 解剖学**右**（蓝系）。 */
-  readonly right: THREE.Material;
+  readonly right: THREE.Color;
   /** 中性部件（躯干 / 头）。 */
-  readonly center: THREE.Material;
+  readonly center: THREE.Color;
   /** 低置信度高亮。 */
-  readonly highlight: THREE.Material;
+  readonly highlight: THREE.Color;
+}
+
+/**
+ * **一个可绘制项的种类**（与 `render-plan.ts` 的 `PlannedItemKind` 一一对应）。
+ */
+export type FigureItemKind = 'silhouette_bone' | 'skeleton_bone' | 'joint_ball' | 'end_cap' | 'head';
+
+/**
+ * **一个可绘制项**（人偶侧；渲染计划据此算出深度、排序与颜色）。
+ */
+export interface FigureDrawItem {
+  /** 稳定 id（= 几何体的 `name`；渲染计划与场景**靠它对齐** → 不会错位）。 */
+  readonly id: string;
+  /** 种类。 */
+  readonly kind: FigureItemKind;
+  /** 所属关节名。 */
+  readonly jointName: string;
+  /** 父关节名（没有则是 `null`）。 */
+  readonly parentJointName: string | null;
+  /** 左右侧（**按关节名前缀**判定；颜色**始终**标记解剖学左右）。 */
+  readonly side: JointSide;
+  /** 起点的世界坐标（米）；点状项 = 该关节坐标。 */
+  readonly from: Vec3;
+  /** 终点的世界坐标（米）；点状项 = 该关节坐标。 */
+  readonly to: Vec3;
+  /** **背向压暗**用的方向（单位向量；= 该骨段的延伸方向）。 */
+  readonly axis: Vec3;
+  /** 基色（hex；来自调色板）。 */
+  readonly baseColor: string;
+  /** 当前的世界半径（米）；骨段为 0（线宽由渲染计划按 px 反算）。 */
+  readonly radiusM: number;
+  /** 横向的世界半径（米）；只有头（椭圆）用到。 */
+  readonly radiusXm: number;
+  /** 纵向的世界半径（米）；只有头（椭圆）用到。 */
+  readonly radiusYm: number;
+  /** 该项所属关节是否**低置信度**（置信度高亮用）。 */
+  readonly lowConfidence: boolean;
 }
 
 /**
@@ -125,6 +172,8 @@ export interface FigureAssembly {
   readonly group: THREE.Group;
   /** 关节节点（按 `skeleton.joint_names` 的顺序）。 */
   readonly jointNodes: readonly THREE.Object3D[];
+  /** 关节名（按 `skeleton.joint_names` 的顺序）。 */
+  readonly jointNames: readonly string[];
   /** 骨架的**根关节节点**（`joint_parents` 为 `null` 的那个；走位 = 它的水平位置）。 */
   readonly rootNode: THREE.Object3D | undefined;
   /** 剪影形态的骨骼（粗胶囊；按关节下标对齐，根关节为 `undefined`）。 */
@@ -139,13 +188,24 @@ export interface FigureAssembly {
   readonly head: THREE.Object3D | undefined;
   /** 该成员在当前帧**是否入场**（轨长覆盖不到这一帧 = 还没入场）。 */
   readonly present: boolean;
+  /** 当前帧的**朝向角**（弧度；已归一化）。 */
+  readonly facing: number;
+  /** 当前帧的**走位**（地面投影，米）。 */
+  readonly root: Vec3;
+  /** 当前帧的**关节世界坐标**（米；按 `jointNames` 的顺序）。 */
+  readonly jointPositions: readonly Vec3[];
   /**
    * 更新到某一帧的位姿（**由 `t` 推导**，无累加）。
    *
    * @param frame 全局帧号
    * @param presentation 当前呈现参数（决定简化 / 少关节绘制 / 置信度高亮）
+   * @param options 插值（`fraction` = 帧内小数部分；`interpolation` = **`transport.interpolation`**）
    */
-  update(frame: number, presentation: ResolvedPresentation): void;
+  update(
+    frame: number,
+    presentation: ResolvedPresentation,
+    options?: { readonly fraction?: number; readonly interpolation?: InterpolationMode },
+  ): void;
   /**
    * 应用新的呈现参数（**只改可见性**；位姿由 `update()` 负责）。
    *
@@ -154,6 +214,19 @@ export interface FigureAssembly {
    * @param presentation 新的呈现参数
    */
   applyForm(presentation: ResolvedPresentation): void;
+  /**
+   * 列出当前**可绘制**的项（**已按可见性过滤**）。
+   *
+   * @returns 可绘制项
+   */
+  collectDrawItems(): readonly FigureDrawItem[];
+  /**
+   * 按 id 取几何体（**渲染计划靠它把样式写回去** → id 不会错位）。
+   *
+   * @param id 几何体的 id（= `collectDrawItems()` 里的 `id`）
+   * @returns 几何体（没有则是 `undefined`）
+   */
+  getMesh(id: string): THREE.Mesh | undefined;
   /**
    * 显示 / 隐藏整个成员。
    *
@@ -183,7 +256,7 @@ const UP = new THREE.Vector3(0, 1, 0);
  * 造一个人偶（一个 full 轨成员）。
  *
  * @param track 该成员的 full 轨
- * @param materials 共享材质（颜色来自 `resolvePresentation`）
+ * @param materials 共享基色（颜色来自 `resolvePresentation`）
  * @returns 人偶装配
  */
 export function createFigure(track: FullTrackView, materials: FigureMaterials): FigureAssembly {
@@ -213,6 +286,46 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
     else jointNodes[parent]?.add(node);
   }
 
+  /** 一个可绘制项的内部记录（几何体 + 它的基色与元信息）。 */
+  interface MeshEntry {
+    readonly id: string;
+    readonly kind: FigureItemKind;
+    readonly jointIndex: number;
+    readonly parentJointIndex: number;
+    readonly side: JointSide;
+    readonly mesh: THREE.Mesh;
+    readonly material: THREE.MeshLambertMaterial;
+    baseColor: THREE.Color;
+    lowConfidence: boolean;
+  }
+
+  const entries: MeshEntry[] = [];
+
+  /**
+   * 造一份几何体自己的材质（**每个 mesh 一份** —— 深度线索要逐件施加）。
+   *
+   * ⚠️ `side = DoubleSide`：镜像是靠**翻转投影矩阵的 x** 实现的 → 屏幕上的**缠绕方向会反过来**
+   *   → 单面材质会把整个人偶**剔掉**（而且**不报错**）。
+   *
+   * @param color 基色
+   * @returns 材质
+   */
+  function makeMaterial(color: THREE.Color): THREE.MeshLambertMaterial {
+    return new THREE.MeshLambertMaterial({ color: color.clone(), side: THREE.DoubleSide });
+  }
+
+  /**
+   * 取某一侧的基色。
+   *
+   * @param side 侧
+   * @returns 基色
+   */
+  function baseColorOf(side: JointSide): THREE.Color {
+    if (side === 'left') return materials.left;
+    if (side === 'right') return materials.right;
+    return materials.center;
+  }
+
   // 骨骼：每个「有父关节」的关节一根（父 → 子），**挂在父节点下**。
   const boneGeometry = new THREE.CylinderGeometry(1, 1, 1, 12);
   const thinBoneGeometry = new THREE.CylinderGeometry(1, 1, 1, 6);
@@ -227,14 +340,36 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
       continue;
     }
     const side = sideOf(name);
-    const bone = new THREE.Mesh(boneGeometry, materialOf(side, materials));
+    const bone = new THREE.Mesh(boneGeometry, makeMaterial(baseColorOf(side)));
     bone.name = `silhouette-bone:${name}`;
-    const thin = new THREE.Mesh(thinBoneGeometry, materialOf(side, materials));
+    const thin = new THREE.Mesh(thinBoneGeometry, makeMaterial(baseColorOf(side)));
     thin.name = `skeleton-bone:${name}`;
     jointNodes[parent]?.add(bone);
     jointNodes[parent]?.add(thin);
     silhouetteBones.push(bone);
     skeletonBones.push(thin);
+    entries.push({
+      id: bone.name,
+      kind: 'silhouette_bone',
+      jointIndex: i,
+      parentJointIndex: parent,
+      side,
+      mesh: bone,
+      material: bone.material as THREE.MeshLambertMaterial,
+      baseColor: baseColorOf(side).clone(),
+      lowConfidence: false,
+    });
+    entries.push({
+      id: thin.name,
+      kind: 'skeleton_bone',
+      jointIndex: i,
+      parentJointIndex: parent,
+      side,
+      mesh: thin,
+      material: thin.material as THREE.MeshLambertMaterial,
+      baseColor: baseColorOf(side).clone(),
+      lowConfidence: false,
+    });
   }
 
   // 关节球 + 手/脚小圆头。
@@ -246,15 +381,37 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
     const name = names[i];
     const role = name === undefined ? undefined : roles[name];
     const side = sideOf(name ?? '');
-    const ball = new THREE.Mesh(ballGeometry, materialOf(side, materials));
+    const ball = new THREE.Mesh(ballGeometry, makeMaterial(baseColorOf(side)));
     ball.name = `joint-ball:${name ?? ''}`;
     jointNodes[i]?.add(ball);
     jointBalls.push(ball);
+    entries.push({
+      id: ball.name,
+      kind: 'joint_ball',
+      jointIndex: i,
+      parentJointIndex: parentIndex[i] ?? -1,
+      side,
+      mesh: ball,
+      material: ball.material as THREE.MeshLambertMaterial,
+      baseColor: baseColorOf(side).clone(),
+      lowConfidence: false,
+    });
     if (role === 'hand' || role === 'foot') {
-      const cap = new THREE.Mesh(capGeometry, materialOf(side, materials));
+      const cap = new THREE.Mesh(capGeometry, makeMaterial(baseColorOf(side)));
       cap.name = `end-cap:${name ?? ''}`;
       jointNodes[i]?.add(cap);
       endCaps.push(cap);
+      entries.push({
+        id: cap.name,
+        kind: 'end_cap',
+        jointIndex: i,
+        parentJointIndex: parentIndex[i] ?? -1,
+        side,
+        mesh: cap,
+        material: cap.material as THREE.MeshLambertMaterial,
+        baseColor: baseColorOf(side).clone(),
+        lowConfidence: false,
+      });
     } else {
       endCaps.push(undefined);
     }
@@ -265,12 +422,23 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
   const headGeometry = new THREE.SphereGeometry(1, 16, 12);
   let head: THREE.Object3D | undefined;
   if (headIndex >= 0) {
-    const mesh = new THREE.Mesh(headGeometry, materials.center);
+    const mesh = new THREE.Mesh(headGeometry, makeMaterial(materials.center));
     // ⚠️ 椭球的形状**在创建时就定好**（不等到第一帧 update）——「头是椭圆」是**装配属性**。
     mesh.scale.set(HEAD_RADIUS.x, HEAD_RADIUS.y, HEAD_RADIUS.z);
     mesh.name = `head:${names[headIndex] ?? ''}`;
     jointNodes[headIndex]?.add(mesh);
     head = mesh;
+    entries.push({
+      id: mesh.name,
+      kind: 'head',
+      jointIndex: headIndex,
+      parentJointIndex: parentIndex[headIndex] ?? -1,
+      side: sideOf(names[headIndex] ?? ''),
+      mesh,
+      material: mesh.material as THREE.MeshLambertMaterial,
+      baseColor: materials.center.clone(),
+      lowConfidence: false,
+    });
   }
 
   // 颈 / 肩的索引（用于头的朝向）—— 按**角色**找，不按名字硬编码。
@@ -286,21 +454,18 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
   //   → 初值不能是 `true`（否则第一次 `update()` 之前，舞台原点上就有一个幽灵成员）。
   let present = track.startIndex === 0 && track.frameCount > 0;
   let visible = true;
-  // ⚠️ **上一帧的「被省略」标记**（审计 AE9 · P3）：`applyForm()` 必须能在**没有当前帧**的
-  //   情况下给出与 `update()` **一致**的可见性 → 记住上一次更新算出的判定。
-  const lastOmitted: boolean[] = names.map(() => false);
-  let lastHeadOmitted = false;
+  // ⚠️ **上一帧的姿态快照**（审计 AE9 · P3）：`applyForm()` 必须能在**没有当前帧**的
+  //   情况下给出与 `update()` **一致**的可见性 → 记住上一次采样（**同一帧**的坐标与置信度）。
+  let lastSample: PoseSample | undefined;
+  let lastFacing = 0;
+  let lastRoot: Vec3 = { x: 0, y: 0, z: 0 };
+  let lastPositions: readonly Vec3[] = [];
+  /** 逐关节的「背向压暗」方向（单位向量）：骨段的延伸方向；根关节用身体前方。 */
+  let lastAxes: readonly Vec3[] = [];
 
   // 根关节（`joint_parents` 为 null 的那个）—— 走位的锚点。
   const rootIndex = parentIndex.findIndex((index) => index < 0);
   const rootNode = rootIndex >= 0 ? jointNodes[rootIndex] : undefined;
-
-  /** 该成员在某一帧的关节世界坐标。 */
-  function worldPositions(frame: number): Vec3[] {
-    const result: Vec3[] = [];
-    for (let i = 0; i < names.length; i += 1) result.push(track.getPosition(frame, i));
-    return result;
-  }
 
   // 未入场 → 整个组先藏起来（与 `present` 的初值一致）。
   group.visible = present;
@@ -342,10 +507,25 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
     }
   }
 
+  /**
+   * 算逐关节的「被省略」标记（**唯一实现** —— `update()` 与 `applyForm()` 都调它）。
+   *
+   * @param sample 姿态快照
+   * @param presentation 呈现参数
+   * @returns 逐关节标记 + 头标记
+   */
+  function omittedOf(
+    sample: PoseSample,
+    presentation: ResolvedPresentation,
+  ): { readonly joints: readonly boolean[]; readonly head: boolean } {
+    return resolveOmittedFlags(track, sample, presentation);
+  }
+
   const figure: FigureAssembly = {
     memberId: track.memberId,
     group,
     jointNodes,
+    jointNames: names,
     rootNode,
     silhouetteBones,
     skeletonBones,
@@ -355,26 +535,75 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
     get present(): boolean {
       return present;
     },
-    update(frame: number, presentation: ResolvedPresentation): void {
-      // 轨长覆盖不到这一帧 → 该成员**还没入场**
-      // （v1 不支持中途退场：轨道必须延伸到 `choreo.frame_count`）。
-      const inTrack = frame >= track.startIndex && frame < track.startIndex + track.frameCount;
-      present = inTrack;
-      group.visible = inTrack && visible;
-      if (!inTrack) return;
+    get facing(): number {
+      return lastFacing;
+    },
+    get root(): Vec3 {
+      return lastRoot;
+    },
+    get jointPositions(): readonly Vec3[] {
+      return lastPositions;
+    },
+    update(
+      frame: number,
+      presentation: ResolvedPresentation,
+      options?: { readonly fraction?: number; readonly interpolation?: InterpolationMode },
+    ): void {
+      const fraction = options?.fraction ?? 0;
+      const interpolation = options?.interpolation ?? 'none';
+      const sample = samplePose(track, frame, fraction, interpolation);
+      lastSample = sample;
+      lastFacing = sample.facing;
+      lastPositions = sample.positions;
+      present = sample.present;
+      group.visible = sample.present && visible;
+      if (!sample.present) {
+        lastRoot = { x: 0, y: 0, z: 0 };
+        lastAxes = [];
+        return;
+      }
+      const positions = sample.positions;
+      const rootPosition = positions[0];
+      lastRoot =
+        rootPosition === undefined ? { x: 0, y: 0, z: 0 } : { x: rootPosition.x, y: 0, z: rootPosition.z };
 
       // ⚠️ **形态可见性的单一真相源**（审计 AD1 · P2）。
       const form = resolveFigureForm(presentation.figure);
       const radius = presentation.figureRadiusM;
-      const world = worldPositions(frame);
       const direction = new THREE.Vector3();
+
+      // 逐关节的「背向压暗」方向：骨段的延伸方向；根关节用**身体前方**（facing）。
+      const axes: Vec3[] = [];
+      for (let i = 0; i < names.length; i += 1) {
+        const parent = parentIndex[i] ?? -1;
+        const position = positions[i];
+        const parentPosition = parent >= 0 ? positions[parent] : undefined;
+        if (position === undefined) {
+          axes.push({ x: 0, y: 0, z: 0 });
+          continue;
+        }
+        if (parentPosition === undefined) {
+          axes.push({ x: Math.sin(sample.facing), y: 0, z: Math.cos(sample.facing) });
+          continue;
+        }
+        const dx = position.x - parentPosition.x;
+        const dy = position.y - parentPosition.y;
+        const dz = position.z - parentPosition.z;
+        const length = Math.hypot(dx, dy, dz);
+        axes.push(
+          length > 1e-9
+            ? { x: dx / length, y: dy / length, z: dz / length }
+            : { x: Math.sin(sample.facing), y: 0, z: Math.cos(sample.facing) },
+        );
+      }
+      lastAxes = axes;
 
       for (let i = 0; i < names.length; i += 1) {
         const node = jointNodes[i];
-        const position = world[i];
+        const position = positions[i];
         if (node === undefined || position === undefined) continue;
         const parent = parentIndex[i] ?? -1;
-        const parentPosition = parent >= 0 ? world[parent] : undefined;
+        const parentPosition = parent >= 0 ? positions[parent] : undefined;
         // 节点的**局部**位移 = 子世界坐标 − 父世界坐标（层级来自包内 → 局部量随之改变）。
         const local: Vec3 =
           parentPosition === undefined
@@ -401,11 +630,9 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         }
 
         // 置信度 → 低置信度关节的处理（少关节绘制 / 高亮）。
-        const confidence = track.getConfidence(frame, i);
+        const confidence = sample.confidences[i] ?? 1;
         const low = confidence < presentation.confidenceThreshold;
         const omitted = presentation.omitLowConfidenceJoints && low;
-        // ⚠️ **记住「被省略」**（审计 AE9 · P3）：`applyForm()` 要用同一份判定。
-        lastOmitted[i] = omitted;
         const ball = jointBalls[i];
         if (ball !== undefined) {
           ball.scale.setScalar(radius * JOINT_BALL_SCALE);
@@ -415,10 +642,6 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
             simplified: presentation.simplifiedFigure,
             omitted,
           }).jointBalls;
-          ball.material =
-            presentation.confidenceHighlight && low
-              ? materials.highlight
-              : materialOf(sideOf(names[i] ?? ''), materials);
         }
         const cap = endCaps[i];
         if (cap !== undefined) {
@@ -433,10 +656,10 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
 
       // 头的朝向：长轴 = 解剖学左右（l_shoulder − r_shoulder），上轴 = 颈 → 头。
       if (head !== undefined && headIndex >= 0) {
-        const headPosition = world[headIndex];
-        const neckPosition = neckIndex >= 0 ? world[neckIndex] : undefined;
-        const leftShoulder = leftShoulderIndex >= 0 ? world[leftShoulderIndex] : undefined;
-        const rightShoulder = rightShoulderIndex >= 0 ? world[rightShoulderIndex] : undefined;
+        const headPosition = positions[headIndex];
+        const neckPosition = neckIndex >= 0 ? positions[neckIndex] : undefined;
+        const leftShoulder = leftShoulderIndex >= 0 ? positions[leftShoulderIndex] : undefined;
+        const rightShoulder = rightShoulderIndex >= 0 ? positions[rightShoulderIndex] : undefined;
         const up = new THREE.Vector3(0, 1, 0);
         if (headPosition !== undefined && neckPosition !== undefined) {
           const delta = new THREE.Vector3(
@@ -460,19 +683,69 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
         const basis = new THREE.Matrix4().makeBasis(left, up, forward);
         head.quaternion.setFromRotationMatrix(basis);
         head.scale.set(HEAD_RADIUS.x, HEAD_RADIUS.y, HEAD_RADIUS.z);
-        const headConfidence = track.getConfidence(frame, headIndex);
-        lastHeadOmitted =
-          presentation.omitLowConfidenceJoints && headConfidence < presentation.confidenceThreshold;
-        // ⚠️ **与形态合取**（审计 AD1 · P2）：头（椭圆）属于剪影几何；`skeleton` 形态**不画头**。
-        head.visible = resolveFigureVisibility(form, {
-          simplified: presentation.simplifiedFigure,
-          omitted: lastHeadOmitted,
-        }).head;
       }
+
+      // ⚠️ **可见性：与 `applyForm()` 同一份判定**（审计 AE9 · P3）→ 没有「中间态」。
+      const omitted = omittedOf(sample, presentation);
+      applyVisibility(presentation, omitted.joints, omitted.head);
+      applyBaseColors(presentation, sample);
     },
     applyForm(presentation: ResolvedPresentation): void {
       // ⚠️ **与 `update()` 同一份判定**（审计 AE9 · P3）→ 没有「中间态」。
-      applyVisibility(presentation, lastOmitted, lastHeadOmitted);
+      //   `applyForm()` 用的是**上一帧的采样**（同一帧的坐标与置信度），
+      //   而 `update()` 用的是**当前帧的采样** → 两者对**同一帧**必然一致。
+      if (lastSample === undefined) {
+        applyVisibility(presentation, [], false);
+        return;
+      }
+      const omitted = omittedOf(lastSample, presentation);
+      applyVisibility(presentation, omitted.joints, omitted.head);
+      applyBaseColors(presentation, lastSample);
+    },
+    collectDrawItems(): readonly FigureDrawItem[] {
+      if (!group.visible || lastSample === undefined || !lastSample.present) return [];
+      const items: FigureDrawItem[] = [];
+      for (const entry of entries) {
+        if (!entry.mesh.visible) continue;
+        const position = lastPositions[entry.jointIndex];
+        if (position === undefined) continue;
+        const parentPosition =
+          entry.parentJointIndex >= 0 ? lastPositions[entry.parentJointIndex] : undefined;
+        const parentName =
+          entry.parentJointIndex >= 0 ? (names[entry.parentJointIndex] ?? null) : null;
+        const axis = lastAxes[entry.jointIndex] ?? { x: 0, y: 0, z: 0 };
+        // ⚠️ **骨架骨（线段）的半径由渲染计划按 px 反算** → 这里给 0；
+        //   **剪影粗骨**是「身体」→ 半径是**米制**的（肢体半径），不是线宽。
+        const isSkeletonBone = entry.kind === 'skeleton_bone';
+        const isBoneKind = entry.kind === 'silhouette_bone' || entry.kind === 'skeleton_bone';
+        const scale = entry.mesh.scale;
+        const radiusM = isSkeletonBone ? 0 : Math.abs(scale.x);
+        const isHead = entry.kind === 'head';
+        items.push({
+          id: entry.id,
+          kind: entry.kind,
+          jointName: names[entry.jointIndex] ?? '',
+          parentJointName: parentName,
+          side: entry.side,
+          // ⚠️ **骨段的起点 = 父关节**（剪影粗骨与骨架细骨都是「父 → 子」）。
+          from: isBoneKind && parentPosition !== undefined ? parentPosition : position,
+          to: position,
+          axis,
+          // ⚠️ three 的 `getHexString()` **不带 `#`** → three 的 `Color.set()` 认不出来 → 必须补上。
+          baseColor: `#${entry.baseColor.getHexString()}`,
+          radiusM,
+          radiusXm: isHead ? Math.abs(scale.x) : radiusM,
+          radiusYm: isHead ? Math.abs(scale.y) : radiusM,
+          lowConfidence: entry.lowConfidence,
+        });
+      }
+      return items;
+    },
+    getMesh(id: string): THREE.Mesh | undefined {
+      for (const entry of entries) {
+        if (entry.id === id) return entry.mesh;
+      }
+      return undefined;
     },
     setVisible(next: boolean): void {
       visible = next;
@@ -484,37 +757,29 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
       ballGeometry.dispose();
       capGeometry.dispose();
       headGeometry.dispose();
+      for (const entry of entries) entry.material.dispose();
     },
   };
 
+  /**
+   * 把**基色**写进每个几何体（低置信度高亮也在这一步）。
+   *
+   * ⚠️ **深度线索的明度 / 背向压暗由渲染计划叠加**（`render-plan.ts`）→ 这里只写**基色**。
+   *
+   * @param presentation 呈现参数
+   * @param sample 姿态快照
+   */
+  function applyBaseColors(presentation: ResolvedPresentation, sample: PoseSample): void {
+    for (const entry of entries) {
+      const confidence = sample.confidences[entry.jointIndex] ?? 1;
+      const low = confidence < presentation.confidenceThreshold;
+      const color =
+        presentation.confidenceHighlight && low ? materials.highlight : baseColorOf(entry.side);
+      entry.baseColor.copy(color);
+      entry.material.color.copy(color);
+      entry.lowConfidence = low;
+    }
+  }
+
   return figure;
-}
-
-/**
- * 关节的**左右侧**。
- *
- * ⚠️ **左右由关节名的 `l_` / `r_` 前缀判定**（`AGENTS.md` §6 的命名约定）——
- *   包内的 `joint_roles` 只区分**角色**（头 / 躯干 / 臂 / 手 / 腿 / 脚），**不分左右**。
- *   → 颜色**始终**标记解剖学左右：镜像只是画面左右对调，**颜色不换边**。
- *
- * @param name 关节名
- * @returns `'left'` / `'right'` / `'center'`
- */
-function sideOf(name: string): 'left' | 'right' | 'center' {
-  if (name.startsWith('l_')) return 'left';
-  if (name.startsWith('r_')) return 'right';
-  return 'center';
-}
-
-/**
- * 取某一侧对应的材质。
- *
- * @param side 侧
- * @param materials 材质表
- * @returns 材质
- */
-function materialOf(side: 'left' | 'right' | 'center', materials: FigureMaterials): THREE.Material {
-  if (side === 'left') return materials.left;
-  if (side === 'right') return materials.right;
-  return materials.center;
 }

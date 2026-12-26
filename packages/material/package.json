@@ -29,7 +29,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "fixtures": "node fixtures/make-fixtures.ts"
+    "fixtures": "node fixtures/make-fixtures.ts",
+    "preview": "node preview/run-preview.mjs"
   },
   "dependencies": {
     "ajv": "^8.20.0",

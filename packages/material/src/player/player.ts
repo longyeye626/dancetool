@@ -1,11 +1,11 @@
 /**
  * **Player** —— 共享渲染器的对外 API（`实施方案.md` §4.5）。
  *
- * ⚠️ **T08 的边界**（审计 §7F 的「不得做」）：
- *   · 本棒**只做装配层**（Transport / ViewState / 场景 / 人偶 / 呈现解析 / Overlay 挂载）；
- *   · **`renderAt` 只留接缝**：T08 里它**只推进姿态装配层**（**由 `t` 推导**，无累加），
- *     **不出画** —— 真正出画、**相机 6 模式**、**深度线索多层**、**镜像语义**、
- *     以及「纯函数保证」的**出画侧**验证，**全部是 T09 的活**（见 `后台工具实施计划.md` 附录 B 的 T09 条目）。
+ * ⚠️ **T09 的边界**（审计 §7I / §7J / §7K）：
+ *   本棒做的是**出画**（`renderAt` 真的把画面算出来并交给渲染器）、**相机 6 模式**的摆位、
+ *   **深度线索四层**的逐层施加、**镜像语义**的施加，以及「同 (t, material, viewState, view) 同结果」的
+ *   **出画侧**保证（R9 / `AGENTS.md` §3.4 规则 4：渲染结果必须是 `schema_version` 的纯函数）。
+ *   **T10**（视觉基线 / 门禁 ① / 镜像守门 ①）**不在本棒**。
  *
  * ⚠️ **无 WebGL 环境的口径（T08 写死）**：
  *   · `createPlayer` **只做装配** → **完全不碰 DOM** → 在无 DOM / 无 WebGL 的环境
@@ -14,11 +14,15 @@
  *     无 DOM → 抛 `PlayerError('no-dom')`；有 DOM 但拿不到 WebGL 上下文 → 抛
  *     `PlayerError('webgl-unavailable')` —— **不静默降级**成「一个空画布」；
  *   · 指针 / 键盘事件**由宿主转发**给 Overlay（canvas 存在时自动挂上监听）。
+ *
+ * ⚠️ **`renderAt` 不读时钟、不用随机数、不累加**（`AGENTS.md` §9）：
+ *   一切**由 `t` 推导** → 同一个 `t` 连续调两次 → **逐位相同**的结果。
  */
 import * as THREE from 'three';
 
 import type { DeviceTier, Material as MaterialPackage } from '@material/material/core/model';
 
+import { resolveCameraPose, type CameraMode, type CameraPose } from './camera.js';
 import { PlayerError } from './errors.js';
 import {
   createOverlayHost,
@@ -35,6 +39,7 @@ import {
   type FramingConfig,
   type FramingMode,
 } from './presentation.js';
+import type { RenderPlan } from './render-plan.js';
 import { createSceneAssembly, type SceneAssembly } from './scene.js';
 import { createTransport, frameAt, type Transport } from './transport.js';
 import { createViewState, type ViewState } from './view-state.js';
@@ -46,7 +51,7 @@ export interface ViewConfig {
   /** 构图模式（`'auto'` = 竖屏留白、横屏撑满）。 */
   framing: 'auto' | 'full' | 'portrait_pad';
   /** 相机档位（**六种**：`front` / `back` / `side` / `top` / `free` / `follow`）。 */
-  camera: 'front' | 'back' | 'side' | 'top' | 'free' | 'follow';
+  camera: CameraMode;
 }
 
 /**
@@ -102,9 +107,11 @@ export interface Player {
   /** 全局观看状态。 */
   readonly viewState: ViewState;
   /**
-   * 推进到某个时间（**由 `t` 推导**）。
+   * 推进到某个时间（**由 `t` 推导**）并**出画**。
    *
-   * ⚠️ **T08 的口径**：只推进**姿态装配层**；**出画**属 T09。
+   * ⚠️ **纯函数**（R9）：同一个 `(t, material, viewState, view)` → **逐位相同**的结果。
+   *   ⚠️ **不读时钟、不用随机数、不累加**（`AGENTS.md` §9）。
+   *   ⚠️ **插值只读 `transport.interpolation`**（审计 AD6 · P3）。
    *
    * @param t 时间（秒）
    */
@@ -134,18 +141,41 @@ export interface Player {
   /** 当前视图配置。 */
   getView(): ViewConfig;
   /**
-   * 当前构图参数（**T08 追加的只读扩展**）。
+   * 当前构图参数（**只读扩展**）。
    *
    * ⚠️ **为什么加它**：导出（工具离线渲染）与实时渲染**共用同一个 `resolveFraming`**
    *   （R10：同一份代码）→ 宿主需要能**读到**解析后的构图参数。
    */
   getFraming(): { framing: FramingConfig; mode: FramingMode };
   /**
-   * 改相机档位（**只登记**；六种机位的摆位属 T09）。
+   * 改相机档位（**六种机位**）。
    *
    * @param mode 相机档位
    */
-  setCamera(mode: ViewConfig['camera']): void;
+  setCamera(mode: CameraMode): void;
+  /**
+   * 当前机位（**世界坐标**；`renderAt` 之后有效）。
+   */
+  getCameraPose(): CameraPose | undefined;
+  /**
+   * 当前帧的**渲染计划**（**纯计算**的产物；**无 WebGL 也能拿到**）。
+   *
+   * ⚠️ **这是「人工左右核对」的唯一依据**（审计 AF9）：
+   *   计划里有每个关节的**屏幕坐标**（像素）与**绘制参数**（画家序 / 线宽 / 明度 / 压暗 / 颜色）。
+   */
+  getRenderPlan(): RenderPlan;
+  /**
+   * 把某个关节投影到屏幕（**像素**；**不需要 WebGL**）。
+   *
+   * @param memberId 成员 id
+   * @param jointName 关节名
+   * @returns 屏幕坐标 + 是否在相机前方
+   * @throws {PlayerError} 该成员 / 该关节不在当前帧里（`'invalid-argument'`）
+   */
+  projectJoint(
+    memberId: string,
+    jointName: string,
+  ): { x: number; y: number; visible: boolean };
   /**
    * 设置可见成员。
    *
@@ -227,11 +257,17 @@ export function createPlayer(opts: PlayerOptions): Player {
   let renderer: THREE.WebGLRenderer | undefined;
   let disposed = false;
 
+  // ⚠️ **上一次渲染的帧号与帧内小数部分**（供「呈现参数变了 → 用新参数重算当前帧」用）。
+  let lastFrame: number | undefined;
+  let lastFraction = 0;
+  let lastPlan: RenderPlan | undefined;
+  let lastPose: CameraPose | undefined;
+
   /**
    * **当前构图参数**（**惰性求值** —— 每次调用现算）。
    *
    * ⚠️ **为什么惰性而不是「事件重算」**（审计 AD5 · P2）：
-   *   原实现只在 `setView()` 里重算 → 「构图取决于**有没有碰过 setView**」，
+   *   原实现只在 `setView()` 里重算 → 「构图取决于**有没有碰过 setView`」，
    *   竖屏手机上比例仍是 16:9（人偶被裁、留白反了）**且不报错**。
    *   → 视口是**纯输入**（`view.aspect` / 档位 / 视口），构图是它的**纯函数** →
    *     **读的时候现算** → 任何一处改了视口都自动生效，**不可能漏算**。
@@ -247,6 +283,38 @@ export function createPlayer(opts: PlayerOptions): Player {
   /** 广播事件。 */
   function emit<K extends keyof PlayerEvents>(event: K, payload: PlayerEvents[K]): void {
     for (const cb of [...listeners[event]] as Array<(e: PlayerEvents[K]) => void>) cb(payload);
+  }
+
+  /**
+   * **算一帧并把它施加到场景上**（**纯计算** —— 一切由 `frame` 与入参推导）。
+   *
+   * ⚠️ **顺序（审计 AE9 · P3 · §7K.1 第 ③ 条）**：
+   *   ① `assembly.update()`（**可见性在这里定**）→ ② 摆相机 → ③ 算渲染计划 → ④ 执行计划。
+   *   → `setPresentation` 与 `renderAt` 之间**保证 `figure.update()` 已经跑过**。
+   *
+   * @param frame 全局帧号
+   * @param fraction 帧内小数部分（0 ~ 1）
+   * @returns 渲染计划
+   */
+  function computeFrame(frame: number, fraction: number): RenderPlan {
+    // ⚠️ **插值只读 `transport.interpolation`**（审计 AD6 · P3）—— 没有第二个真相源。
+    assembly.update(frame, presentation, {
+      fraction,
+      interpolation: transport.interpolation,
+    });
+    const framing = currentFraming();
+    const pose = resolveCameraPose(view.camera, material, frame, framing.framing.figureHeightRatio);
+    assembly.setCameraPose(pose, presentation.mirror);
+    const plan = assembly.buildPlan(frame, presentation, presentation.mirror, pose, {
+      width: renderWidth,
+      height: renderHeight,
+    });
+    assembly.applyPlan(plan);
+    lastFrame = frame;
+    lastFraction = fraction;
+    lastPlan = plan;
+    lastPose = pose;
+    return plan;
   }
 
   /** 构造 Overlay 上下文（**每帧一份**，保证 `time` / `frame` 是当帧的）。 */
@@ -283,11 +351,16 @@ export function createPlayer(opts: PlayerOptions): Player {
     renderHeight = container.clientHeight;
     viewportKnown = true;
   }
+  // 相机宽高比始终跟着**渲染尺寸**走（构图是视口的纯函数）。
+  assembly.setViewport(renderWidth, renderHeight);
 
   // ViewState 变化 → 重新解析呈现参数并应用（**用户设置 > 档位默认**）。
   const unsubscribeViewState = viewState.on(() => {
     presentation = resolvePresentation(viewState, tier);
     assembly.applyPresentation(presentation);
+    // ⚠️ **AE9 的调用顺序**（审计 §7K.1 第 ③ 条）：`applyPresentation()` 之后
+    //   **必须用新参数重算当前帧** → 否则「被省略」的关节球会被画出来（**且不报错**）。
+    if (lastFrame !== undefined) computeFrame(lastFrame, lastFraction);
   });
 
   for (const overlay of opts.overlays ?? []) {
@@ -301,9 +374,14 @@ export function createPlayer(opts: PlayerOptions): Player {
     renderAt(t: number): void {
       assertAlive();
       const frame = frameAt(t, transport.fps, material.choreo.frame_count);
-      assembly.update(frame, presentation);
+      // ⚠️ **帧内小数部分**（线性插值用；`'none'` 时被忽略）。
+      const raw = t * transport.fps - frame;
+      const fraction = raw > 0 && raw < 1 ? raw : 0;
+      computeFrame(frame, fraction);
       const ctx = overlayContext(t, frame);
       for (const overlay of overlayHost.list()) overlay.onUpdate?.(ctx);
+      // ⚠️ **出画**：渲染器存在时（宿主调过 `getCanvas()`）才画 —— 无 DOM 的环境**不抛错**。
+      if (renderer !== undefined) renderer.render(assembly.scene, assembly.camera);
       emit('time', { t, frame });
     },
     setRenderSize(width: number, height: number): void {
@@ -321,6 +399,8 @@ export function createPlayer(opts: PlayerOptions): Player {
         canvas.width = width;
         canvas.height = height;
       }
+      // 视口变了 → **相机距离与渲染计划**跟着变（构图是视口的纯函数）。
+      if (lastFrame !== undefined) computeFrame(lastFrame, lastFraction);
     },
     getCanvas(): HTMLCanvasElement {
       assertAlive();
@@ -364,6 +444,8 @@ export function createPlayer(opts: PlayerOptions): Player {
       // ⚠️ **不再就地重算构图**（审计 AD5 · P2）：构图是 `(view.aspect, 档位, 视口)` 的纯函数
       //   → 由 `getFraming()` **惰性求值** → 这里改完视图配置，读的时候自然是新的。
       emit('viewchange', { ...view });
+      // 机位变了 → **重算当前帧**（六种机位的摆位立刻生效）。
+      if (lastFrame !== undefined) computeFrame(lastFrame, lastFraction);
     },
     getView(): ViewConfig {
       return { ...view };
@@ -372,16 +454,45 @@ export function createPlayer(opts: PlayerOptions): Player {
       const current = currentFraming();
       return { framing: { ...current.framing }, mode: current.mode };
     },
-    setCamera(mode: ViewConfig['camera']): void {
+    setCamera(mode: CameraMode): void {
       assertAlive();
-      // ⚠️ **只登记档位** —— 六种机位的**摆位**属 T09（审计 §7F 的「不得做」）。
       view.camera = mode;
       emit('viewchange', { ...view });
+      // 机位换了 → **重算当前帧**（摆位立刻生效）。
+      if (lastFrame !== undefined) computeFrame(lastFrame, lastFraction);
+    },
+    getCameraPose(): CameraPose | undefined {
+      return lastPose;
+    },
+    getRenderPlan(): RenderPlan {
+      assertAlive();
+      if (lastPlan === undefined) {
+        computeFrame(frameAt(0, transport.fps, material.choreo.frame_count), 0);
+      }
+      // ⚠️ 上面的分支保证 `lastPlan` 非空（`computeFrame` 一定会写它）。
+      return lastPlan as RenderPlan;
+    },
+    projectJoint(
+      memberId: string,
+      jointName: string,
+    ): { x: number; y: number; visible: boolean } {
+      assertAlive();
+      const plan = player.getRenderPlan();
+      for (const joint of plan.joints) {
+        if (joint.memberId === memberId && joint.jointName === jointName) {
+          return { x: joint.x, y: joint.y, visible: joint.visible };
+        }
+      }
+      throw new PlayerError(
+        'invalid-argument',
+        `成员 ${memberId} 的关节 ${jointName} 不在当前帧里（成员没入场，或关节名不在包内）`,
+      );
     },
     setVisibleMembers(ids: string[] | 'all'): void {
       assertAlive();
       visibleMembers = ids === 'all' ? 'all' : [...ids];
       applyVisibleMembers();
+      if (lastFrame !== undefined) computeFrame(lastFrame, lastFraction);
     },
     getVisibleMembers(): string[] {
       if (visibleMembers === 'all') return assembly.figures.map((figure) => figure.memberId);

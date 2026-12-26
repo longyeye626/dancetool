@@ -16,6 +16,8 @@
  */
 import type { ThemeName } from '@material/material/core/model';
 
+import type { DepthCue } from './presentation.js';
+
 /** 人偶形态（`silhouette` = 极简剪影；`skeleton` = 纯骨架；`both` = 两者叠加）。 */
 export type FigureForm = 'silhouette' | 'skeleton' | 'both';
 
@@ -39,6 +41,14 @@ export interface ViewState {
   readonly background?: BackgroundMode | undefined;
   /** 地面投影（**未设置 = undefined**）。 */
   readonly groundShadow?: boolean | undefined;
+  /**
+   * 深度线索的层（**四层，逐层可独立开关**）。
+   *
+   * ⚠️ **未设置 = `undefined` = 全部四层都开**（`AGENTS.md` §9：深度线索**用了多层**，
+   *   不是只靠其中一层）→ 交给 deviceTier 默认。
+   * ⚠️ 这是**用户显式设置**（关掉某一层 → 画面**必须变** —— 审计 §7I.3 的判据 ④）。
+   */
+  readonly depthCues?: readonly DepthCue[] | undefined;
   /** 是否高亮低置信度关节。 */
   readonly confidenceHighlight: boolean;
   /** 置信度阈值（低于它算「低置信度」）。 */
@@ -67,12 +77,33 @@ export interface ViewState {
  *   「改回未设置」是**合法的用户操作**（用户把主题改回「跟随设备」），
  *   而 `Partial<ViewState>`（在 `exactOptionalPropertyTypes` 下）**不允许**传 `undefined`。
  */
-export type ViewStatePatch = Partial<Omit<ViewState, 'theme' | 'figure' | 'background' | 'groundShadow'>> & {
+export type ViewStatePatch = Partial<
+  Omit<ViewState, 'theme' | 'figure' | 'background' | 'groundShadow' | 'depthCues'>
+> & {
   readonly theme?: ThemeName | undefined;
   readonly figure?: FigureForm | undefined;
   readonly background?: BackgroundMode | undefined;
   readonly groundShadow?: boolean | undefined;
+  readonly depthCues?: readonly DepthCue[] | undefined;
 };
+
+/**
+ * 两组深度线索层**是否相同**（**逐项比较，顺序也算**）。
+ *
+ * ⚠️ 「键在场」= 用户**显式设置过**（哪怕设成同一个值）→ 那不算「变了」→ 不广播。
+ *
+ * @param a 第一组
+ * @param b 第二组
+ * @returns 是否相同
+ */
+function sameCues(a: readonly DepthCue[] | undefined, b: readonly DepthCue[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 /** 置信度高亮的**默认阈值**（低于它算低置信度）。 */
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.5;
@@ -90,6 +121,7 @@ export function createViewState(initial?: Partial<ViewState>): ViewState {
     figure: undefined,
     background: undefined,
     groundShadow: undefined,
+    depthCues: undefined,
     confidenceHighlight: false,
     confidenceThreshold: DEFAULT_CONFIDENCE_THRESHOLD,
     showFacing: true,
@@ -99,6 +131,7 @@ export function createViewState(initial?: Partial<ViewState>): ViewState {
     figure: FigureForm | undefined;
     background: BackgroundMode | undefined;
     groundShadow: boolean | undefined;
+    depthCues: readonly DepthCue[] | undefined;
     confidenceHighlight: boolean;
     confidenceThreshold: number;
     showFacing: boolean;
@@ -152,6 +185,10 @@ export function createViewState(initial?: Partial<ViewState>): ViewState {
       state.groundShadow = patch.groundShadow;
       changed = true;
     }
+    if ('depthCues' in patch && !sameCues(patch.depthCues, state.depthCues)) {
+      state.depthCues = patch.depthCues;
+      changed = true;
+    }
     if (changed) {
       for (const cb of [...listeners]) cb();
     }
@@ -172,6 +209,9 @@ export function createViewState(initial?: Partial<ViewState>): ViewState {
     },
     get groundShadow(): boolean | undefined {
       return state.groundShadow;
+    },
+    get depthCues(): readonly DepthCue[] | undefined {
+      return state.depthCues;
     },
     get confidenceHighlight(): boolean {
       return state.confidenceHighlight;

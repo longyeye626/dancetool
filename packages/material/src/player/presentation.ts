@@ -52,7 +52,12 @@ export interface ResolvedPresentation {
   readonly strokeWidthPx: number;
   /** 颜色（**来自调色板**，渲染器不写死）。 */
   readonly colors: ThemeColors;
-  /** 深度线索的层（**多层**；具体施加属 T09）。 */
+  /**
+   * 深度线索的层（**多层**；**逐层可独立开关** —— T09）。
+   *
+   * ⚠️ **用户显式设置优先**（`viewState.depthCues`）；未设置 → **四层全开**
+   *   （`AGENTS.md` §9：深度线索**用了多层**，不是只靠其中一层）。
+   */
   readonly depthCues: readonly DepthCue[];
   /** 人偶是否**简化**（低档：省略手/脚小圆头等细节）。 */
   readonly simplifiedFigure: boolean;
@@ -151,7 +156,9 @@ export function resolvePresentation(viewState: ViewState, tier: DeviceTier): Res
     showFacing: viewState.showFacing,
     strokeWidthPx: STROKE_WIDTHS_PX[tier],
     colors: THEME_COLORS[theme],
-    depthCues: DEPTH_CUES,
+    // ⚠️ **深度线索四层可逐层关掉**（用户显式设置 > 档位默认）→ 关掉哪层，画面**必须变**
+    //   （审计 §7I.3 的判据 ④：「逐层单独关掉 → 画面必须变，否则那一层是假的」）。
+    depthCues: viewState.depthCues ?? DEPTH_CUES,
     simplifiedFigure: defaults.simplifiedFigure,
     omitLowConfidenceJoints: defaults.omitLowConfidenceJoints,
     figureRadiusM: defaults.figureRadiusM,
