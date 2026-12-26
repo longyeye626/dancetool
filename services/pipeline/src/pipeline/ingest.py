@@ -79,6 +79,7 @@ __all__ = [
     "resolve_target_fps",
     "run_ffmpeg",
     "stage_rotation_preset",
+    "validate_stage_rotation",
 ]
 
 #: ffmpeg 的环境变量名（**唯一**的可配置入口；不写死机器路径）。
@@ -163,6 +164,35 @@ def normalize_angle(radians: float) -> float:
     return wrapped
 
 
+#: `stage_rotation` 的**取值域**（弧度）：一整圈。
+#: ⚠️ 超出 ±2π 的入参**一定是上游传错了量纲**（例如把「毫秒」当弧度）→ **报错**，不静默规约。
+STAGE_ROTATION_LIMIT: Final[float] = 2 * math.pi
+
+
+def validate_stage_rotation(radians: float) -> float:
+    """校验并规约 `stage_rotation`（弧度）—— **编排路径的唯一入口校验**。
+
+    ⚠️ **为什么编排路径也要校验**（审计 **AM6 · P3**）：
+    `resolve_stage_rotation()` 的非有限数校验**只覆盖「走档位 / 自定义角度那个函数」的调用方**；
+    `ingest()` 收的是**裸浮点数** → `NaN` 能直达 `ingest.json` →
+    Python 的 `json.loads` 接受（宽松）而 **JS 的 `JSON.parse` 直接崩**（几层各说各话），
+    再往后还会把 `NaN` 带进坐标 / 朝向计算。
+
+    :param radians: 机位角（弧度，俯视逆时针为正）
+    :returns: 规约到 `(-π, π]` 的角度
+    :raises ValueError: 非有限数（NaN / ±inf）/ 超出取值域（|radians| > 2π）时
+    """
+    value = float(radians)
+    if not math.isfinite(value):
+        raise ValueError(f"机位角必须是有限数：{radians!r}")
+    if abs(value) > STAGE_ROTATION_LIMIT:
+        raise ValueError(
+            f"机位角超出取值域（±2π = ±{STAGE_ROTATION_LIMIT:.6f} 弧度）：{radians!r}"
+            "（多半是把毫秒 / 度当成了弧度）"
+        )
+    return normalize_angle(value)
+
+
 def resolve_stage_rotation(preset: str | None = None, custom_radians: float | None = None) -> float:
     """机位选择 → `stage_rotation`（弧度）。
 
@@ -171,7 +201,7 @@ def resolve_stage_rotation(preset: str | None = None, custom_radians: float | No
     :param preset: 档位标识（见 `STAGE_ROTATION_PRESETS`）
     :param custom_radians: 自定义角度（斜侧机位）
     :returns: `stage_rotation`（弧度，俯视逆时针为正）
-    :raises ValueError: 参数组合非法 / 自定义角度非有限数时
+    :raises ValueError: 参数组合非法 / 自定义角度非有限数或越界时
     :raises KeyError: 档位标识不存在时
     """
     if (preset is None) == (custom_radians is None):
@@ -179,7 +209,7 @@ def resolve_stage_rotation(preset: str | None = None, custom_radians: float | No
     if preset is not None:
         return stage_rotation_preset(preset).radians
     assert custom_radians is not None
-    return normalize_angle(custom_radians)
+    return validate_stage_rotation(custom_radians)
 
 
 def resolve_target_fps(source_fps: float) -> int:
@@ -598,11 +628,17 @@ def ingest(
     :param timeout: ffmpeg 超时秒数（可选）
     :param runner: ffmpeg 执行器（**可注入**；`None` → `run_ffmpeg`）
     :returns: 导入结果
+    :raises ValueError: `stage_rotation` 非有限数 / 越界时
     :raises FfmpegNotFoundError: ffmpeg 找不到时
     :raises TranscodeError: 转码失败时
     :raises SourceFetchError: 取不到源片时
+    :raises SourceLeakError: 源片 / 代理视频落在 `materials/` 里时（红线 §6）
+    :raises LicensePlacementError: `jobs/` 里出现 `license/` 目录时
     """
     validate_job_id(job_id)
+    # ⚠️ **先校验机位角**（审计 AM6）：否则 `NaN` 会直达 `ingest.json`
+    #   → Python 的 `json.loads` 接受、**JS 的 `JSON.parse` 直接崩**（几层各说各话）。
+    stage_rotation_value = validate_stage_rotation(stage_rotation)
     workspace.ensure_layout()
     workspace.ensure_job(job_id)
 
@@ -633,7 +669,7 @@ def ingest(
         source_path=source.value if source.kind == "local" else None,
         source_fps=float(source_fps),
         target_fps=target_fps,
-        stage_rotation=float(stage_rotation),
+        stage_rotation=stage_rotation_value,
         stage_rotation_preset=stage_rotation_preset,
         acquired_at=acquired_at,
         proxy_path=str(proxy_path),

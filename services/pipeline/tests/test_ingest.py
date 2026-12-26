@@ -196,10 +196,10 @@ def test_stage_rotation_custom_angle() -> None:
 
 
 def test_stage_rotation_custom_angle_is_normalized() -> None:
-    """自定义角度按 2π 规约（旋转等价）。"""
+    """自定义角度按 2π 规约（旋转等价；**规约函数本身不判取值域**）。"""
     assert normalize_angle(math.pi * 3) == pytest.approx(math.pi)
     assert normalize_angle(-math.pi) == pytest.approx(math.pi)
-    assert resolve_stage_rotation(custom_radians=math.pi * 2 + 0.5) == pytest.approx(0.5)
+    assert normalize_angle(math.pi * 2 + 0.5) == pytest.approx(0.5)
 
 
 def test_stage_rotation_custom_angle_rejects_non_finite() -> None:
@@ -214,6 +214,91 @@ def test_stage_rotation_requires_exactly_one_source() -> None:
         resolve_stage_rotation()
     with pytest.raises(ValueError):
         resolve_stage_rotation(preset="front", custom_radians=0.2)
+
+
+def test_stage_rotation_custom_angle_outside_domain_is_rejected() -> None:
+    """**越界**（|角| > 2π）→ **报错**（多半是把毫秒 / 度当成了弧度）。
+
+    ⚠️ 规约（`normalize_angle`）与**取值域检查**（`validate_stage_rotation`）是**两件事**：
+    规约负责「旋转等价」，取值域负责「上游没传错量纲」→ 两者不能混成一个。
+    """
+    with pytest.raises(ValueError):
+        resolve_stage_rotation(custom_radians=math.pi * 2 + 0.5)
+    with pytest.raises(ValueError):
+        resolve_stage_rotation(custom_radians=-math.pi * 3)
+
+
+def test_stage_rotation_rejects_non_finite() -> None:
+    """**非有限数**（NaN / ±inf）→ **报错**（审计 AM6：`NaN` 不能直达 `ingest.json`）。
+
+    ⚠️ 这里走**公开入口** `resolve_stage_rotation`（它内部委托 `validate_stage_rotation`）
+    → 单测不依赖模块内部结构。
+    """
+    with pytest.raises(ValueError):
+        resolve_stage_rotation(custom_radians=float("nan"))
+    with pytest.raises(ValueError):
+        resolve_stage_rotation(custom_radians=float("inf"))
+    with pytest.raises(ValueError):
+        resolve_stage_rotation(custom_radians=float("-inf"))
+
+
+def test_stage_rotation_normalizes_inside_domain() -> None:
+    """取值域内 → **规约**到 `(-π, π]`（同样走公开入口）。"""
+    assert resolve_stage_rotation(custom_radians=math.pi) == pytest.approx(math.pi)
+    assert resolve_stage_rotation(custom_radians=-math.pi) == pytest.approx(math.pi)
+    assert resolve_stage_rotation(custom_radians=0.3) == pytest.approx(0.3)
+
+
+def test_ingest_rejects_non_finite_stage_rotation(tmp_path: Path) -> None:
+    """`stage_rotation = NaN` → **报错**，且**不写** `ingest.json`（审计 **AM6 · P3**）。
+
+    ⚠️ `NaN` 写进 JSON → Python 的 `json.loads` 接受（宽松）而 **JS 的 `JSON.parse` 直接崩**
+    → 几层各说各话。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_job("job_001")
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(ValueError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(origin),
+            source_fps=30.0,
+            stage_rotation=float("nan"),
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
+
+    assert not workspace.job_file("job_001", "ingest.json").exists()
+
+
+def test_ingest_rejects_out_of_domain_stage_rotation(tmp_path: Path) -> None:
+    """`stage_rotation` **越界**（|角| > 2π）→ **报错**（多半是把毫秒 / 度当成了弧度）。"""
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_job("job_001")
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(ValueError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(origin),
+            source_fps=30.0,
+            stage_rotation=1000.0,
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
 
 
 # --------------------------------------------------------- ffmpeg 命令构造
