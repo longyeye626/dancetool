@@ -11,12 +11,13 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import type { Material as MaterialPackage } from '../src/core/model';
+import { readMaterial, type Material as MaterialPackage } from '../src/core/model';
 import type { CameraMode } from '../src/player/camera';
 import type { DepthCue } from '../src/player/presentation';
 import { createPlayer } from '../src/player/player';
 import type { PlannedItem, PlannedJoint, RenderPlan } from '../src/player/render-plan';
 import { createViewState } from '../src/player/view-state';
+import { BASE_FRAME_COUNT, makeBasePackage, makeRootTrackBuffer } from './helpers/base-package';
 import { makeOffsetPlayerMaterial, makePlayerMaterial } from './helpers/player-package';
 
 /** 相机六档位（**逐个都要有断言**）。 */
@@ -40,6 +41,8 @@ function makePlan(opts: {
   height?: number;
   time?: number;
   interpolation?: 'none' | 'linear';
+  /** 画面比例（**决定 `figureHeightRatio`** —— 构图参数）。 */
+  aspect?: '16:9' | '9:16' | '1:1';
 }): RenderPlan {
   const material = opts.material ?? makePlayerMaterial();
   const viewState = createViewState({
@@ -51,7 +54,7 @@ function makePlan(opts: {
   const player = createPlayer({
     material,
     viewState,
-    view: { camera: opts.camera ?? 'front', aspect: '16:9' },
+    view: { camera: opts.camera ?? 'front', aspect: opts.aspect ?? '16:9' },
   });
   if (opts.interpolation !== undefined) player.transport.setInterpolation(opts.interpolation);
   player.setRenderSize(opts.width ?? 1280, opts.height ?? 720);
@@ -359,5 +362,109 @@ describe('T09 · 【人工左右核对】的证据（AF9 的前置）', () => {
     const line = plan.draws.find((draw) => draw.kind === 'line');
     expect(line).toBeDefined();
     if (line !== undefined && line.kind === 'line') expect(line.strokeWidthPx).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * 造一份**只有 root 轨**（**没有 full 轨**）的运行时素材包。
+ *
+ * ⚠️ **为什么需要它**（第三十六轮 · 审计 **AH8**）：`follow` 的「主体」= **第一条 full 轨**的成员；
+ *   **没有 full 轨**时 → 跟随**舞台中心**、**画面为空**（没有 3D 人偶可画）—— 但**不崩、不报错**。
+ *
+ * @returns 运行时素材包
+ */
+function makeRootOnlyMaterial(): MaterialPackage {
+  const pkg = makeBasePackage() as unknown as Record<string, unknown>;
+  const choreo = pkg['choreo'] as {
+    tracks: Record<string, unknown>[];
+    members: Record<string, unknown>[];
+  };
+  choreo.tracks = choreo.tracks.filter((track) => track['kind'] === 'root');
+  choreo.members = choreo.members.filter((member) => member['member_id'] === 'left');
+  // 覆盖记录指向已不存在的成员 'center' → 一并去掉（否则读包路径会报错）。
+  pkg['annotations'] = {};
+  return readMaterial(pkg, { 'motion/left.root.bin': makeRootTrackBuffer(BASE_FRAME_COUNT) });
+}
+
+describe('第三十六轮 · 三条口径定稿（AH2 / AH7 / AH9）+ AH5 / AH6 / AH8', () => {
+  it('`top` 档：注视点 = **舞台中心的地面点**，相机高度**固定 6 m**（审计 AH7 定稿）', () => {
+    const top = makePlan({ camera: 'top', time: 0 });
+    expect(top.camera.target.x).toBe(0);
+    expect(top.camera.target.y).toBe(0);
+    expect(top.camera.target.z).toBe(0);
+    expect(top.camera.position.x).toBe(0);
+    expect(top.camera.position.y).toBe(6);
+    expect(top.camera.position.z).toBe(0);
+  });
+
+  it('`top` 档：**不吃 `figureHeightRatio`**（构图比例变了 → 机位逐位不变；`front` 档则**必变**）', () => {
+    const wide = makePlan({ camera: 'top', aspect: '16:9', time: 0 });
+    const tall = makePlan({ camera: 'top', aspect: '9:16', time: 0 });
+    expect(JSON.stringify(tall.camera)).toBe(JSON.stringify(wide.camera));
+    // ⚠️ **反证**：同样的比例变化在 `front` 档**确实**改变了机位
+    //   （否则上一条可能是「比例压根没变」的恒真断言）。
+    const wideFront = makePlan({ camera: 'front', aspect: '16:9', time: 0 });
+    const tallFront = makePlan({ camera: 'front', aspect: '9:16', time: 0 });
+    expect(JSON.stringify(tallFront.camera)).not.toBe(JSON.stringify(wideFront.camera));
+  });
+
+  it('`free` 档：**固定的前右上 3/4 默认机位**（确定性；审计 AH9 定稿）', () => {
+    const free = makePlan({ camera: 'free', time: 0 });
+    const dx = free.camera.position.x - free.camera.target.x;
+    const dy = free.camera.position.y - free.camera.target.y;
+    const dz = free.camera.position.z - free.camera.target.z;
+    // 相机在 **+X / +Z / 上方**（前右上 3/4）—— 横向与纵深分量相等。
+    expect(dx).toBeGreaterThan(0);
+    expect(dy).toBeGreaterThan(0);
+    expect(dz).toBeGreaterThan(0);
+    expect(dx).toBeCloseTo(dz, 6);
+    // 确定性：两个**独立**的 Player → 机位逐位相同（纯函数）。
+    const again = makePlan({ camera: 'free', time: 0 });
+    expect(JSON.stringify(again.camera)).toBe(JSON.stringify(free.camera));
+  });
+
+  it('`follow` 档：**没有 full 轨** → 跟随舞台中心、**画面为空**、**不崩**（审计 AH8）', () => {
+    const material = makeRootOnlyMaterial();
+    const plan = makePlan({ material, camera: 'follow', time: 0 });
+    expect(plan.camera.target.x).toBe(0);
+    expect(plan.camera.target.z).toBe(0);
+    // 没有 3D 人偶 → **画不出任何东西**（但**不抛错**）。
+    expect(plan.members.length).toBe(0);
+    expect(plan.items.length).toBe(0);
+  });
+
+  it('画家序层：**只影响 `order`**（颜色 / 线宽 / 明度 / 压暗**逐位不变**）→ 像素层面无独立贡献（审计 AH2）', () => {
+    const on = makePlan({ cues: ALL_CUES });
+    const off = makePlan({ cues: ['stroke_width', 'brightness', 'back_dim'] });
+    const pixels = (plan: RenderPlan): [string, string, number, number, number, number][] =>
+      plan.items
+        .map(
+          (item) =>
+            [
+              item.id,
+              item.color,
+              item.strokeWidthPx,
+              item.radiusM,
+              item.brightness,
+              item.dim,
+            ] as [string, string, number, number, number, number],
+        )
+        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    expect(pixels(off)).toEqual(pixels(on));
+    // 但 `order` **必变** → 这一层**仍然可证伪**（可证伪点在**渲染计划层**）。
+    const offOrder = new Map(off.items.map((item) => [item.id, item.order]));
+    expect(on.items.some((item) => offOrder.get(item.id) !== item.order)).toBe(true);
+  });
+
+  it('线宽层**只作用在「线段骨架」**：剪影粗骨的像素宽度**不随这一层变**（审计 AH5）', () => {
+    const on = makePlan({ cues: ALL_CUES });
+    const off = makePlan({ cues: ['painter', 'brightness', 'back_dim'] });
+    const silhouette = (plan: RenderPlan): number[] =>
+      plan.items.filter((item) => item.kind === 'silhouette_bone').map((item) => item.strokeWidthPx);
+    expect(silhouette(off)).toEqual(silhouette(on));
+    // 线段骨架则**必变**（这一层确实作用在它身上）。
+    const skeleton = (plan: RenderPlan): number[] =>
+      plan.items.filter((item) => item.kind === 'skeleton_bone').map((item) => item.strokeWidthPx);
+    expect(skeleton(off)).not.toEqual(skeleton(on));
   });
 });

@@ -11,6 +11,14 @@
  *   这是**事实**，不是 bug（`实施方案.md` §4.4 的「附带事实」）。
  *
  * ⚠️ **摆位是纯函数**：同一个 (档位, 素材, 帧, 构图) → 同一个机位；**不读时钟、不用随机数**。
+ *
+ * ⚠️ **三条档位口径**（`实施方案.md` §4.5.3 · 第三十六轮定稿）：
+ *   · **`top`** —— **注视点 = 舞台中心的地面点**（不是躯干高度）；**相机高度固定 6 m**、
+ *     **不随 `figureHeightRatio` 变**（俯视看的是**队形**，不是人偶高度）；
+ *   · **`free`** —— **固定的前右上 3/4 默认机位**（用户自由操作 = **后续任务**，
+ *     **本作没有自由机位的 API**，不要另起一套语义）；
+ *   · **`follow`** —— 跟随**主体成员**（= 第一条 full 轨的成员；**root 轨成员不参与**）；
+ *     **没有 full 轨** → 舞台中心机位、**画面为空但不崩**。
  */
 import type { FullTrackView, Material as MaterialPackage, Vec3 } from '@material/material/core/model';
 
@@ -43,10 +51,30 @@ const FIGURE_HEIGHT_M = 1.7;
 /** 水平机位的注视高度（米）—— 人偶躯干高度。 */
 const CAMERA_TARGET_HEIGHT_M = 0.9;
 
-/** 俯视机位的相机高度（米）—— 俯视看**队形**，不按人偶高度算距离。 */
+/**
+ * 俯视机位的相机高度（米）—— **固定**；俯视看**队形**，不按人偶高度算距离。
+ *
+ * ⚠️ **`top` 不吃 `figureHeightRatio`**（`实施方案.md` §4.5.3 · 审计 **AH7** 定稿）：
+ *   `figureHeightRatio` 量的是「**人偶高度**占画面高度的比例」→ 而俯视档看的是**队形**
+ *   （地面上的走位分布）→ **人偶高度在这个视角里不是构图依据**。
+ */
 const TOP_CAMERA_HEIGHT_M = 6;
 
-/** 各档位的**方向**（单位向量；从注视点指向相机）。 */
+/**
+ * 俯视机位的**注视点**（世界坐标，米）—— **舞台中心的地面点**。
+ *
+ * ⚠️ **为什么是地面而不是躯干高度**（`实施方案.md` §4.5.2 / §4.5.3 · 审计 **AH7** 定稿）：
+ *   **水平**档位看**躯干**（`CAMERA_TARGET_HEIGHT_M`）；**俯视**档看**地面上的队形**
+ *   → 注视点落在**地面**（`y = 0`）。
+ */
+const TOP_TARGET: Vec3 = { x: 0, y: 0, z: 0 };
+
+/**
+ * 各档位的**方向**（单位向量；从注视点指向相机）。
+ *
+ * ⚠️ **`free` = 固定的前右上 3/4 默认机位**（`实施方案.md` §4.5.3 · 审计 **AH9** 定稿）：
+ *   「用户自由操作」**作废** —— 自由机位属**后续任务**，本作**不提供**自由机位 API。
+ */
 const MODE_DIRECTIONS: Record<CameraMode, Vec3> = {
   front: { x: 0, y: 0.05, z: 1 },
   back: { x: 0, y: 0.05, z: -1 },
@@ -61,7 +89,8 @@ const MODE_DIRECTIONS: Record<CameraMode, Vec3> = {
  *
  * ⚠️ **口径**：`choreo.tracks` 里**第一条 full 轨**的成员。
  *   （full 轨才有 3D 人偶；root 轨成员只存走位与朝向 → 跟随它们没有意义。）
- *   → 没有 full 轨时（空包 / 纯 root 轨包）→ `undefined` → `follow` 退化为舞台中心机位。
+ *   → 没有 full 轨时（空包 / 纯 root 轨包）→ `undefined` → `follow` 退化为舞台中心机位；
+ *     此时**画面为空**（没有 3D 人偶可画）但**不崩、不报错**（`实施方案.md` §4.5.3 · 审计 AH8）。
  *
  * @param material 运行时素材包
  * @returns 主体成员的 full 轨（没有则是 `undefined`）
@@ -95,6 +124,11 @@ export function framedDistanceM(ratio: number): number {
  * ⚠️ **`follow` 的跟随对象是主体成员**（`resolvePrimaryTrack`）：
  *   相机**位置**与**注视点**都跟着主体的走位（root）平移 → 主体始终在画面中央。
  *
+ * ⚠️ **`top` 的注视点是「舞台中心的地面点」**（审计 AH7 定稿），且**相机高度固定 6 m**
+ *   → **不随 `figureHeightRatio` 变**。
+ *
+ * ⚠️ **`free` 是固定的 3/4 默认机位**（审计 AH9 定稿）→ 它的**距离**仍由 `figureHeightRatio` 反算。
+ *
  * @param mode 相机档位
  * @param material 运行时素材包（用来定主体成员）
  * @param frame 当前**全局**帧号（`follow` 要读主体的走位）
@@ -110,7 +144,9 @@ export function resolveCameraPose(
   const stageTarget: Vec3 = { x: 0, y: CAMERA_TARGET_HEIGHT_M, z: 0 };
   const distance = framedDistanceM(figureHeightRatio ?? 0.85);
 
-  let target = stageTarget;
+  // ⚠️ **`top` 的注视点是「舞台中心的地面点」**（审计 AH7 定稿）——
+  //   水平档位看躯干、俯视档看地面；两者**不共用**同一个注视点。
+  let target: Vec3 = mode === 'top' ? TOP_TARGET : stageTarget;
   let direction = MODE_DIRECTIONS[mode];
 
   if (mode === 'follow') {
@@ -131,6 +167,7 @@ export function resolveCameraPose(
     length > 1e-9
       ? { x: direction.x / length, y: direction.y / length, z: direction.z / length }
       : { x: 0, y: 0, z: 1 };
+  // ⚠️ **`top` 的相机高度固定**（6 m）→ **不随 `figureHeightRatio` 变**（审计 AH7 定稿）。
   const span = mode === 'top' ? TOP_CAMERA_HEIGHT_M : distance;
 
   return {
