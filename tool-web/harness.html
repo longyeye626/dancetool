@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DanceTool 渲染页（harness）</title>
+    <style>
+      /* ⚠️ 画布**不缩放**（CSS 尺寸 = 属性尺寸 = 请求的像素尺寸）。
+         背景色只是给人看的（渲染器本身**不画背景**，R13「背景 none」）。 */
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #14161a;
+        overflow: hidden;
+      }
+      #stage {
+        display: block;
+        width: max-content;
+        height: max-content;
+      }
+      canvas {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 画布挂载点（尺寸由 JS 按 URL 参数设定）。 -->
+    <div id="stage"></div>
+    <script type="module" src="/src/harness/main.ts"></script>
+  </body>
+</html>
