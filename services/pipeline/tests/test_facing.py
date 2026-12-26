@@ -27,10 +27,12 @@ from pipeline.facing import (
     DISAMBIGUATION_REASON,
     FACING_8_LABELS,
     FacingError,
+    FacingOverride,
     FacingTrack,
     angular_distance,
     assert_facing_invariant,
     check_facing_invariant,
+    covered_frames,
     facing_index,
     facing_to_points,
     geometric_facing,
@@ -435,3 +437,126 @@ def test_the_facing_and_the_coordinates_come_from_the_same_frame() -> None:
     assert len(track.facings) == len(frames)
     for index, angle in enumerate(angles):
         assert track.facings[index] == pytest.approx(angle, abs=1e-9)
+
+
+# ------------------------------------------------- ⑦ 全局帧基准（第四十六轮 AS1）
+
+
+def test_the_registration_uses_the_global_frame_basis() -> None:
+    """**登记用【全局帧号】**：`start_index = 50` 时登记的秒 = 全局帧号 / fps。
+
+    ⚠️ 包内 `facing_overrides[].start / .end` 的语义是**绝对秒**，core 读侧
+    `Math.round(秒 × fps)` 还原出的是**全局帧号** → 登记**必须**由全局帧号换算。
+
+    **若把 `resolve_facing` 改成「拿段内局部下标当帧号」**，这条立刻变红：
+    秒值会从 `54/30` 变成 `4/30`（错位 **50 帧 = 1.667 s**）。
+    """
+    frames = _sequence_with_a_middle_flip()
+    track = resolve_facing(frames, member_id="center", fps=30, start_index=50)
+
+    assert len(track.overrides) == 1
+    item = track.overrides[0]
+    # 段内消歧帧 4 ~ 6 → **全局**帧 54 ~ 56 → 半开区间 [54, 57)
+    assert item.start == pytest.approx(54 / 30)
+    assert item.end == pytest.approx(57 / 30)
+
+    # core 读侧口径（`Math.round` = 半值进位）：秒 × fps → 全局帧号
+    assert math.floor(item.start * 30 + 0.5) == 54
+    assert math.floor(item.end * 30 + 0.5) == 57
+
+    # 被覆盖的**全局帧** = {54, 55, 56}
+    covered = covered_frames(
+        track.overrides, member_id="center", fps=30, frame_count=10, start_index=50
+    )
+    assert covered == frozenset({54, 55, 56})
+
+
+def test_the_old_local_index_basis_is_wrong_on_the_same_sample() -> None:
+    """**反面教材**：拿**段内局部下标**当帧号 → 登记落在**错误的时间窗**。
+
+    同一份样本（`start_index = 50`、段内消歧帧 4 ~ 6）：
+
+    * **旧式**给出 `[4/30, 7/30)` → core 读侧还原出**全局帧 4 ~ 6**；
+    * **正确口径**给出 `[54/30, 57/30)` → 还原出**全局帧 54 ~ 56**。
+
+    → 旧式覆盖的帧与真正被消歧的帧**整整错开 50 帧 = 1.667 s**，
+    且**全程不报错**（第四十六轮 AS1 的原始病灶）。
+    """
+    frames = _sequence_with_a_middle_flip()
+    track = resolve_facing(frames, member_id="center", fps=30, start_index=50)
+
+    old = FacingOverride(member_id="center", start=4 / 30, end=7 / 30, reason=DISAMBIGUATION_REASON)
+    old_frames = covered_frames([old], member_id="center", fps=30, frame_count=10, start_index=0)
+    new_frames = covered_frames(
+        track.overrides, member_id="center", fps=30, frame_count=10, start_index=50
+    )
+
+    assert old_frames == frozenset({4, 5, 6})
+    assert new_frames == frozenset({54, 55, 56})
+    assert old_frames.isdisjoint(new_frames)
+    # 错位量 = start_index = 50 帧 = 1.667 s
+    assert 54 - 4 == 50
+    assert pytest.approx(1.6667, abs=1e-4) == 50 / 30
+
+
+def test_the_invariant_check_aligns_the_covered_frames_with_the_local_index() -> None:
+    """**全局帧 ↔ 段内局部下标的对齐**：自检仍按**段内**下标报告违规。
+
+    ⚠️ 若自检把登记的**全局**帧号直接拿去和**段内**下标比 → 消歧帧不再被跳过
+    → 不变式 ⑧ **必然假红**（3 条违规）→ 这条立刻变红。
+    """
+    frames = _sequence_with_a_middle_flip()
+    track = resolve_facing(frames, member_id="center", fps=30, start_index=50)
+
+    assert check_facing_invariant(frames, track) == ()
+    assert_facing_invariant(frames, track)
+
+
+# ------------------------------------------------- ⑧ 过度登记顶不掉守门（第四十六轮 AS8）
+
+
+def test_an_over_wide_registration_cannot_disable_the_gate() -> None:
+    """**过度登记顶不掉守门**：一条覆盖整段的登记 → 差 0.3 rad 也**必须**报违规。
+
+    ⚠️ 原先的实现是「被登记覆盖 → 直接跳过」→ 一条覆盖整段的登记让**所有帧**被跳过
+    → `facing` 与几何值差 **0.3 rad** 也**照绿** → 守门被顶掉**且不报错**（审计 AS8）。
+
+    **若把「`temporal_disambig` 的登记必须对应『差 ≈ π』」这条校验去掉**，这条立刻变红
+    （违规列表变空）。
+    """
+    frames = [_frame() for _ in range(6)]
+    track = FacingTrack(
+        member_id="center",
+        fps=30,
+        facings=tuple(0.3 for _ in frames),
+        overrides=(
+            FacingOverride(
+                member_id="center",
+                start=0.0,
+                end=6 / 30,
+                reason=DISAMBIGUATION_REASON,
+            ),
+        ),
+    )
+
+    violations = check_facing_invariant(frames, track)
+    assert len(violations) == 6
+    assert all("过度登记" in item for item in violations)
+
+
+def test_a_manual_point_registration_is_not_judged_by_the_pi_rule() -> None:
+    """`manual_point`（8 点离散覆盖）**不适用**「差 ≈ π」的校验 —— 两条原因分开处理。
+
+    ⚠️ 8 点覆盖的差值**本就不该**是 π → 若把这条校验套到人工覆盖上，正常的人工标注会被误判。
+    """
+    frames = [_frame() for _ in range(4)]
+    track = FacingTrack(
+        member_id="center",
+        fps=30,
+        facings=tuple(0.3 for _ in frames),
+        overrides=(
+            FacingOverride(member_id="center", start=0.0, end=4 / 30, reason="manual_point"),
+        ),
+    )
+
+    assert check_facing_invariant(frames, track) == ()

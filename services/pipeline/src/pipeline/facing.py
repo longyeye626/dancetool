@@ -10,7 +10,7 @@
 * **本模块不负责**：舞台整帧旋转（**T17** —— `stage_rotation`）· 走位 / root 轨迹（**T16**）·
   归一化 / 接地 / 世界化（**T14**）· 节拍（**不读 `beats.py` 的任何产物**）。
 
-**四条硬口径**：
+**五条硬口径**：
 
 1. **必须复用** `pipeline.joints.facing_from_shoulders()` —— **不许另写一份叉积**
    （写成 `cross(rightVec, up)` → `facing` **整体差 180°**，**不报错**；`AGENTS.md` §9 点名）。
@@ -20,6 +20,10 @@
    （模型把左右**标签**认反 → 肩向量取反 → `facing` 差 π）→ **不许**只靠单帧几何。
 4. **消歧帧必须登记**（`reason = temporal_disambig`、**带 `member_id`**）——
    这些帧的 `facing` **故意** ≠ `cross(l−r, up)` → **不登记则不变式 ⑧ 必然假红**。
+5. **登记用【全局帧号】**（第四十六轮 AS1）—— 包内登记的语义是**绝对秒**，
+   而这个「秒」**必须**由**全局帧号**换算（`秒 = 全局帧号 / fps`，
+   `全局帧号 = tracks[].start_index + 段内局部下标`）→ `start_index > 0` 的成员
+   **必须**先加偏移，否则登记落在**错误的时间窗** → 不变式 ⑧ 跳过**错误的帧**。
 
 **依赖**：**无**（只 import `pipeline.joints`）→ 全部逻辑**可离线单测**。
 """
@@ -44,6 +48,7 @@ __all__ = [
     "angular_distance",
     "assert_facing_invariant",
     "check_facing_invariant",
+    "covered_frames",
     "facing_index",
     "facing_to_points",
     "geometric_facing",
@@ -78,6 +83,18 @@ DISAMBIGUATION_REASON: Final[str] = "temporal_disambig"
 
 #: 夹角比较的**默认容差**（弧度）—— 浮点误差量级（1e-12 ~ 1e-15）。
 _DEFAULT_TOLERANCE: Final[float] = 1e-9
+
+#: **过度登记**校验的容差（弧度）—— 「消歧帧的 facing 与几何值之差 ≈ π」的判定带。
+#:
+#: ⚠️ 比 `_DEFAULT_TOLERANCE` 宽一档：消歧后的 facing 是 `normalize(几何值 + π)`，
+#: 与几何值之间的夹角**恒为 π**（模浮点误差）→ 这里只需要判「是不是 π」，
+#: 不需要判「是不是逐位相等」。
+_DISAMBIGUATION_PI_TOLERANCE: Final[float] = 1e-6
+
+#: **人工覆盖**的原因（与 `temporal_disambig` 分开处理）。
+#:
+#: ⚠️ 这两条**不适用**「差 ≈ π」的校验：8 点离散覆盖（`manual_point`）的差值本就不该是 π。
+_MANUAL_REASONS: Final[frozenset[str]] = frozenset({"manual_flip", "manual_point"})
 
 
 class FacingError(RuntimeError):
@@ -149,6 +166,8 @@ class FacingTrack:
     :param fps: 帧率（`choreo.fps`）—— **帧 → 秒**的换算依据
     :param facings: 逐帧朝向（**弧度**；`None` = 该帧**无法解算**）
     :param overrides: 消歧帧登记（`annotations.facing_overrides` 的口径）
+    :param start_index: 该轨在**全局帧序列**中的起始帧（`tracks[].start_index`）——
+        登记的秒值由**全局帧号**换算（见 `resolve_facing`）
     :param warnings: 降级 / 告警记录
     """
 
@@ -156,6 +175,7 @@ class FacingTrack:
     fps: int
     facings: tuple[float | None, ...]
     overrides: tuple[FacingOverride, ...] = ()
+    start_index: int = 0
     warnings: tuple[FacingWarning, ...] = ()
 
     @property
@@ -259,6 +279,7 @@ def resolve_facing(
     *,
     member_id: str,
     fps: int,
+    start_index: int = 0,
     anchor_facing: float | None = None,
 ) -> FacingTrack:
     """逐帧解算朝向 + **180° 时序消歧** + **消歧帧登记**。
@@ -281,15 +302,33 @@ def resolve_facing(
     `facing_舞台 = facing_材料 + stage_rotation`（`stage_rotation` 属 **T17**；
     **本模块不许**把它折进 `facing` —— 审计 §7X.2 第 6 条）。
 
+    📌 **登记的帧号基准（第四十六轮 AS1 写死）**：包内 `facing_overrides[].start / .end`
+    的语义是**绝对秒**，而这个「秒」**必须**由**全局帧号**换算：
+
+    ```text
+    秒       = 全局帧号 / fps
+    全局帧号 = start_index + 段内局部下标
+    ```
+
+    ⚠️ **`start_index > 0` 的成员（中途入场）必须先加偏移** —— 拿**段内局部下标**
+    当帧号 → 登记落在**错误的时间窗** → core 读侧 `Math.round(秒 × fps)` 还原出的
+    **全局**帧区间**不是**被消歧的那几帧 → 不变式 ⑧「按记录跳过」跳过**错误的帧**
+    → **假红 / 假绿，且不报错**。
+    ⚠️ **走位（root 轨）与朝向登记用同一套全局帧基准**（`tracks[].start_index`）。
+
     :param frames: 逐帧的关节读数（**已转换坐标**，顺序 = 帧序）
     :param member_id: 成员 id（**按成员**登记）
     :param fps: 帧率（`choreo.fps`）—— **帧 → 秒**的换算依据
+    :param start_index: 该轨在**全局帧序列**中的起始帧（`tracks[].start_index`；缺省 0）——
+        登记的秒值由**全局帧号**换算（见上文）
     :param anchor_facing: 锚点朝向（**弧度**）；`None` = 用第一个可解算帧的几何值
     :returns: 逐帧朝向 + 消歧帧登记 + warnings
-    :raises FacingError: 帧率非正 / 整段没有一帧能解算朝向时
+    :raises FacingError: 帧率非正 / `start_index` 为负 / 整段没有一帧能解算朝向时
     """
     if fps <= 0:
         raise FacingError(f"帧率必须是正整数：{fps!r}")
+    if start_index < 0:
+        raise FacingError(f"start_index 必须是**非负**的全局帧偏移：{start_index!r}")
 
     geometric: list[float | None] = []
     unavailable: list[int] = []
@@ -315,7 +354,9 @@ def resolve_facing(
             resolved = normalize_facing(value + math.pi)
         facings.append(resolved)
 
-    overrides = _build_overrides(states, valid, member_id=member_id, fps=fps)
+    overrides = _build_overrides(
+        states, valid, member_id=member_id, fps=fps, start_index=start_index
+    )
 
     warnings: list[FacingWarning] = []
     if unavailable:
@@ -335,6 +376,7 @@ def resolve_facing(
         fps=fps,
         facings=tuple(facings),
         overrides=overrides,
+        start_index=start_index,
         warnings=tuple(warnings),
     )
 
@@ -408,16 +450,20 @@ def _build_overrides(
     *,
     member_id: str,
     fps: int,
+    start_index: int = 0,
 ) -> tuple[FacingOverride, ...]:
     """把**消歧帧**（状态 = 1）登记成区间（**秒**，**半开**）。
 
     ⚠️ **帧 → 秒的换算只在这一处发生**（与 core 的 `appendFacingOverride` 同口径）
     → 同一区间在两处算出**差一帧**的秒数 → 按秒还原帧区间时会**多跳 / 少跳一帧**。
+    ⚠️ **登记用的是【全局帧号】**（第四十六轮 AS1）：`start_index > 0` 的成员
+    **必须**先加偏移 —— 拿段内局部下标当帧号 → 登记落在**错误的时间窗**。
 
-    :param states: 帧号 → 状态
-    :param valid: 可解算的帧号（升序）
+    :param states: 段内局部帧号 → 状态
+    :param valid: 可解算的段内局部帧号（升序）
     :param member_id: 成员 id
     :param fps: 帧率
+    :param start_index: 该轨在**全局帧序列**中的起始帧（缺省 0）
     :returns: 登记列表
     """
     overrides: list[FacingOverride] = []
@@ -431,20 +477,36 @@ def _build_overrides(
             continue
         if run_start is not None and last_disambiguated is not None:
             overrides.append(
-                _override(run_start, last_disambiguated + 1, member_id=member_id, fps=fps)
+                _override(
+                    start_index + run_start,
+                    start_index + last_disambiguated + 1,
+                    member_id=member_id,
+                    fps=fps,
+                )
             )
             run_start = None
             last_disambiguated = None
     if run_start is not None and last_disambiguated is not None:
-        overrides.append(_override(run_start, last_disambiguated + 1, member_id=member_id, fps=fps))
+        overrides.append(
+            _override(
+                start_index + run_start,
+                start_index + last_disambiguated + 1,
+                member_id=member_id,
+                fps=fps,
+            )
+        )
     return tuple(overrides)
 
 
 def _override(start_frame: int, end_frame: int, *, member_id: str, fps: int) -> FacingOverride:
-    """造一条**消歧帧**登记（**帧 → 秒**的换算只在这里发生）。
+    """造一条**消歧帧**登记（**帧 → 秒**的换算**只在这里发生**）。
 
-    :param start_frame: 区间起始帧号（**闭**）
-    :param end_frame: 区间结束帧号（**开**）
+    ⚠️ **本函数是 `facing.py` 里唯一一处「除以 `fps`」的地方**（第四十六轮 AS2）——
+    帧 → 秒散落到多处 → 同一区间在两处算出**差一帧**的秒数 → 按秒还原帧区间时
+    **多跳 / 少跳一帧** → 不变式 ⑧ 的覆盖率悄悄变低，**且不报错**。
+
+    :param start_frame: 区间起始的**全局帧号**（**闭**）
+    :param end_frame: 区间结束的**全局帧号**（**开**）
     :param member_id: 成员 id
     :param fps: 帧率
     :returns: 登记
@@ -457,34 +519,73 @@ def _override(start_frame: int, end_frame: int, *, member_id: str, fps: int) -> 
     )
 
 
-def _covered_frames(
+def _covered_reasons(
     overrides: Sequence[FacingOverride],
     *,
     member_id: str,
     fps: int,
     frame_count: int,
-) -> set[int]:
-    """被登记覆盖的**帧号**集合（**按成员**；秒 → 帧）。
+    start_index: int = 0,
+) -> dict[int, set[str]]:
+    """被登记覆盖的**全局帧号** → **覆盖原因集合**（**按成员**；秒 → 帧）。
 
     ⚠️ **半开区间**：覆盖的帧区间 = `[start, end)`。
     ⚠️ **四舍五入用「半值进位」**（`floor(x + 0.5)`，与 JS 的 `Math.round` 同口径）——
     Python 内置 `round()` 是**银行家舍入**（`round(0.5) == 0`）→ 与 core **对不上**。
+    ⚠️ **按成员过滤**：别的成员的登记**不得**盖住本成员的帧（多成员素材里 → **假绿**）。
+    ⚠️ 还原出的帧号是**全局帧号**（`start_index` 基准）—— 与包内登记的语义一致。
 
     :param overrides: 登记列表
     :param member_id: 成员 id（**按成员**登记）
     :param fps: 帧率
-    :param frame_count: 帧数（用来裁掉越界帧）
-    :returns: 帧号集合
+    :param frame_count: **段内**帧数（用来裁掉越界帧）
+    :param start_index: 该轨在**全局帧序列**中的起始帧（缺省 0）
+    :returns: 全局帧号 → 覆盖原因集合
     """
-    covered: set[int] = set()
+    covered: dict[int, set[str]] = {}
+    first = start_index
+    last = start_index + frame_count
     for item in overrides:
         if item.member_id != member_id:
             continue
         start = math.floor(item.start * fps + 0.5)
         end = math.floor(item.end * fps + 0.5)
-        for frame_index in range(max(start, 0), min(end, frame_count)):
-            covered.add(frame_index)
+        for frame_index in range(max(start, first), min(end, last)):
+            covered.setdefault(frame_index, set()).add(item.reason)
     return covered
+
+
+def covered_frames(
+    overrides: Sequence[FacingOverride],
+    *,
+    member_id: str,
+    fps: int,
+    frame_count: int,
+    start_index: int = 0,
+) -> frozenset[int]:
+    """被登记覆盖的**全局帧号**集合（读侧口径 = core 的 `coveredFrameRanges`）。
+
+    ⚠️ **读侧的唯一实现**（与 core 对称）：core 的写侧是 `appendFacingOverride`（帧 → 秒），
+    读侧是 `coveredFrameRanges`（秒 → 帧）—— **区间语义（半开）只在这里定义一次**。
+    → 下游要「这一帧被覆盖了吗」时**必须**调它，否则会**再实现一遍**
+    （按闭区间实现 → 多跳一帧 → 不变式 ⑧ 的覆盖率悄悄变低，**且不报错**）。
+
+    :param overrides: 登记列表
+    :param member_id: 成员 id（**按成员**过滤）
+    :param fps: 帧率
+    :param frame_count: **段内**帧数（用来裁掉越界帧）
+    :param start_index: 该轨在**全局帧序列**中的起始帧（缺省 0）
+    :returns: 被覆盖的**全局帧号**集合
+    """
+    return frozenset(
+        _covered_reasons(
+            overrides,
+            member_id=member_id,
+            fps=fps,
+            frame_count=frame_count,
+            start_index=start_index,
+        )
+    )
 
 
 def check_facing_invariant(
@@ -505,7 +606,11 @@ def check_facing_invariant(
     * **被登记覆盖**（`reason` ∈ 三值枚举）→ **跳过**（这些帧的 `facing`
       **故意** ≠ 几何值 —— 消歧帧就是这一类）；
     * `facing` **与几何值不同**却**没被登记** → **违规**
-      （这正是「消歧帧不登记 → 不变式 ⑧ 必然假红」那条坑）。
+      （这正是「消歧帧不登记 → 不变式 ⑧ 必然假红」那条坑）；
+    * ⚠️ **过度登记不得顶掉守门**（第四十六轮 AS8）：被 `reason = temporal_disambig`
+      覆盖的帧，`facing` 与几何值之差**必须 ≈ π**（消歧的定义就是差 π）
+      → 一条覆盖整段的**过度登记**会让所有帧被跳过 → 守门被顶掉**且不报错**。
+      `manual_flip` / `manual_point` **不适用**这条校验（8 点离散覆盖的差值本就不该是 π）。
 
     :param frames: 逐帧的关节读数
     :param track: 朝向解算结果
@@ -515,11 +620,12 @@ def check_facing_invariant(
     if len(frames) != len(track.facings):
         return (f"帧数不一致：{len(frames)} 帧 vs {len(track.facings)} 个朝向",)
 
-    covered = _covered_frames(
+    covered = _covered_reasons(
         track.overrides,
         member_id=track.member_id,
         fps=track.fps,
         frame_count=len(frames),
+        start_index=track.start_index,
     )
     violations: list[str] = []
     for index, frame in enumerate(frames):
@@ -530,9 +636,22 @@ def check_facing_invariant(
         if geometric is None:
             violations.append(f"第 {index} 帧的朝向已解算，但几何值**无法解算**（肩缺失 / 退化）")
             continue
-        if index in covered:
-            continue
+        global_index = track.start_index + index
+        reasons = covered.get(global_index)
         difference = angular_distance(facing, normalize_facing(geometric))
+        if reasons:
+            # 过度登记校验：**只有** temporal_disambig 适用「差 ≈ π」这条（AS8）。
+            if (
+                DISAMBIGUATION_REASON in reasons
+                and not reasons & _MANUAL_REASONS
+                and abs(difference - math.pi) > _DISAMBIGUATION_PI_TOLERANCE
+            ):
+                violations.append(
+                    f"第 {index} 帧被 temporal_disambig 登记覆盖，"
+                    f"但 facing 与 cross(l−r, up) 只差 {difference:.6f} rad（应 ≈ π）"
+                    " → **过度登记顶掉了守门**"
+                )
+            continue
         if difference > tolerance:
             violations.append(
                 f"第 {index} 帧的 facing 与 cross(l−r, up) 差 {difference:.6f} rad，"
