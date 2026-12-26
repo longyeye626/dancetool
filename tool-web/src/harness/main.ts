@@ -80,6 +80,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
+  // ⚠️ **这里就是「结束」信号**（第三十八轮 · 审计 **AK4 · P3**）：
+  //   截图工具（`tool-web/scripts/visual/browser.ts`）**同时等**
+  //   `data-render-ready="1"` **或** `data-render-error="1"`
+  //   → 出错时**立刻**失败并打印真实错误，而不是**每帧等满 120 s**。
+  //   ⚠️ **顺序要紧**：先写 `__renderError`、再置属性 → 工具一看到属性就能读到错误内容。
   window.__renderError = String(error);
   document.body.dataset.renderError = '1';
   console.error('[harness] 渲染失败', error);

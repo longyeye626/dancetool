@@ -8,7 +8,14 @@
  *   → 按**源码内容**算哈希，命中就跳过构建。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, relative } from 'node:path';
 
 import { build } from 'vite';
@@ -69,32 +76,58 @@ function sourceHash(): string {
 /**
  * 确保渲染页已构建（**幂等**：命中缓存就不重建）。
  *
+ * ⚠️ **缓存键必须在构建**之后**算**（第三十八轮 · 审计 **AK10 · P3** · TOCTOU）：
+ *   原实现「构建**前**取哈希 → 构建**后**写哈希」→ **构建期间源码被改动**时，
+ *   键（构建前）与产物（构建中读的源码）**互不对应** → 缓存可以长期服务一个
+ *   **与当前源码不一致**的 bundle → 门禁 ① 于是**拿旧画面**跟基线比 → **假绿**。
+ *   → 现在：**构建前取一次 → 构建 → 再取一次**；两次**不一致**（源码在构建期间变了）
+ *     → **重建**（最多 3 次）；一直不一致 → **抛错判红**（不许拿旧 bundle 冒充新构建）。
+ *   → **写键用「先写临时文件、再 rename」**（原子）→ 崩溃时不会留下半截键。
+ *
  * @returns 是否真的重新构建了
  */
 export async function ensureHarnessBuild(): Promise<boolean> {
   const hashFile = join(HARNESS_BUILD_DIR, '.build-hash');
-  const hash = sourceHash();
   const indexFile = join(HARNESS_BUILD_DIR, 'harness.html');
-  if (existsSync(hashFile) && existsSync(indexFile)) {
-    if (readFileSync(hashFile, 'utf8').trim() === hash) return false;
-  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const before = sourceHash();
+    if (existsSync(hashFile) && existsSync(indexFile)) {
+      if (readFileSync(hashFile, 'utf8').trim() === before) return false;
+    }
 
-  await build({
-    configFile: false,
-    root: TOOL_WEB_DIR,
-    base: './',
-    logLevel: 'warn',
-    build: {
-      outDir: HARNESS_BUILD_DIR,
-      emptyOutDir: true,
-      target: 'es2022',
-      minify: false,
-      rollupOptions: {
-        input: { harness: join(TOOL_WEB_DIR, 'harness.html') },
+    await build({
+      configFile: false,
+      root: TOOL_WEB_DIR,
+      base: './',
+      logLevel: 'warn',
+      build: {
+        outDir: HARNESS_BUILD_DIR,
+        emptyOutDir: true,
+        target: 'es2022',
+        minify: false,
+        rollupOptions: {
+          input: { harness: join(TOOL_WEB_DIR, 'harness.html') },
+        },
       },
-    },
-  });
+    });
 
-  writeFileSync(hashFile, `${hash}\n`, 'utf8');
-  return true;
+    // ⚠️ **键在构建之后算**：只有「构建前后源码一致」时，键才真的对应**被构建的那份源码**。
+    const after = sourceHash();
+    if (after !== before) {
+      console.warn(
+        '渲染页构建：源码在构建期间发生了变化（第 ' +
+          (attempt + 1) +
+          ' 次）→ 重建（键与产物错位 = 假绿风险，审计 AK10）',
+      );
+      continue;
+    }
+    // ⚠️ **原子写**：先写临时文件，再 rename（崩溃不会留下半截键）。
+    const tempFile = hashFile + '.tmp';
+    writeFileSync(tempFile, `${after}\n`, 'utf8');
+    renameSync(tempFile, hashFile);
+    return true;
+  }
+  throw new Error(
+    '渲染页构建：源码在连续 3 次构建期间持续变化 → **判红**（键与产物必然错位 → 不许拿旧 bundle 冒充新构建）',
+  );
 }
