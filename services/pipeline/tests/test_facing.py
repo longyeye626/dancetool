@@ -45,6 +45,7 @@ from source_guards import (
     ROTATION_PATTERN,
     SRC_DIR,
     assert_no_identifier_matching,
+    assert_no_imported_module,
     assert_no_rotation_entry,
     module_identifiers,
 )
@@ -393,11 +394,29 @@ def test_facing_does_not_implement_stage_rotation() -> None:
 
 
 def test_facing_does_not_read_the_beat_products() -> None:
-    """**T15 不读 `beats.py` 的任何产物**（审计 §7X.2 第 7 条）。"""
-    text = (SRC_DIR / "facing.py").read_text(encoding="utf-8")
-    imports = [line for line in text.splitlines() if line.strip().startswith(("import ", "from "))]
-    assert not any("beats" in line for line in imports)
-    assert "downbeats" not in text
+    """**T15 不读 `beats.py` 的任何产物**（审计 §7X.2 第 7 条）。
+
+    ⚠️ **AST 级**（第四十七轮 **AT2**）：原先的判据是**行前缀匹配** → **多行**写法
+    `from pipeline import (\n    beats,\n) **整条绕过**（与 `test_formation.py`
+    里的同款守卫**同一个盲区**）→ 现在按**导入的语法节点**判定。
+
+    **若把这条退回「逐行前缀匹配」**，下面那条反例立刻变红。
+    """
+    assert_no_imported_module(SRC_DIR / "facing.py", "beats", "朝向不读节拍产物")
+    assert "downbeats" not in (SRC_DIR / "facing.py").read_text(encoding="utf-8")
+
+
+def test_the_beat_import_guard_catches_the_multi_line_form(tmp_path: Path) -> None:
+    """**AT2 反例**（`facing.py` 同款盲区）：多行导入节拍产物 → 守卫**必须**红。
+
+    **若把守卫退回「逐行前缀匹配」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "facing.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "facing_mutated.py"
+    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_imported_module(mutated, "beats", "朝向不读节拍产物")
 
 
 def test_a_frame_without_shoulders_is_unresolved_and_warned() -> None:
@@ -561,6 +580,49 @@ def test_a_manual_point_registration_is_not_judged_by_the_pi_rule() -> None:
     )
 
     assert check_facing_invariant(frames, track) == ()
+
+
+def test_a_manual_registration_on_the_same_frame_wins_over_the_disambiguation_rule() -> None:
+    """**AT1 反例**：**同一帧**被 `manual_flip` **与** `temporal_disambig` **同时**覆盖
+    → **以人工覆盖为准**（该帧**不适用**「差 ≈ π」的校验）。
+
+    ⚠️ **为什么这是现实场景**：core 的 `flipFacing()` 写的是 `manual_flip`，
+    管线写的是 `temporal_disambig` → **同一帧落两条记录**是现实
+    （第四十七轮 **AT1**）。
+
+    ⚠️ **这条守的是「豁免分支本身」**：删掉实现里的 `not reasons & _MANUAL_REASONS`
+    → **第 1 帧**（两条原因同时覆盖）会被判「过度登记」→ 违规列表从 1 条变成 2 条
+    → **这条立刻变红**（审计实测：删掉豁免分支 → 455 条用例**照样全绿** = 无反例在守）。
+
+    **若删掉豁免分支**（或改成「消歧登记优先」），这条立刻变红。
+    """
+    frames = [_frame() for _ in range(3)]
+    track = FacingTrack(
+        member_id="center",
+        fps=30,
+        facings=tuple(0.3 for _ in frames),
+        overrides=(
+            # 第 0 帧：只有人工覆盖
+            FacingOverride(member_id="center", start=0.0, end=1 / 30, reason="manual_flip"),
+            # 第 1 帧：**人工覆盖 + 消歧登记**同时落在这一帧上
+            FacingOverride(member_id="center", start=1 / 30, end=2 / 30, reason="manual_flip"),
+            FacingOverride(
+                member_id="center",
+                start=1 / 30,
+                end=2 / 30,
+                reason=DISAMBIGUATION_REASON,
+            ),
+        ),
+    )
+
+    violations = check_facing_invariant(frames, track)
+
+    # 只有**未被覆盖**的第 2 帧违规（差 0.3 rad 且没有登记）
+    assert {int(item.split()[1]) for item in violations} == {2}
+    assert all("过度登记" not in item for item in violations)
+
+    # 删掉豁免分支 → 第 1 帧也会被判「过度登记」→ 上面这条断言立刻不成立
+    assert not any(item.startswith("第 1 帧") for item in violations)
 
 
 # --------------------------------- ⑨ 六条「登记了 ≠ 会被验」（第四十六轮 AS2 ~ AS7）

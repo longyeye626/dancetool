@@ -46,6 +46,7 @@ from source_guards import (
     ROTATION_PATTERN,
     SRC_DIR,
     assert_no_identifier_matching,
+    assert_no_imported_module,
     assert_no_rotation_entry,
     public_api_names,
 )
@@ -374,11 +375,54 @@ def test_formation_does_not_rotate_the_root() -> None:
 
 
 def test_formation_does_not_read_the_beat_products() -> None:
-    """**走位不读 `beats.py` 的任何产物**（节拍只用于候选标注的时间点）。"""
-    text = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
-    imports = [line for line in text.splitlines() if line.strip().startswith(("import ", "from "))]
-    assert not any("beats" in line for line in imports)
-    assert "downbeats" not in text
+    """**走位不读 `beats.py` 的任何产物**（节拍只用于候选标注的时间点）。
+
+    ⚠️ **AST 级**（第四十七轮 **AT2**）：原先的判据是**行前缀匹配**
+    （「取以 import / from 开头的行 → 看里面有没有 'beats'」）→ **多行**写法
+    `from pipeline import (\n    beats,\n) **整条绕过** → 守卫失明。
+    → 现在按**导入的语法节点**（`ast.Import` / `ast.ImportFrom`）判定。
+
+    **若把这条退回「逐行前缀匹配」**，下面那条反例立刻变红。
+    """
+    assert_no_imported_module(SRC_DIR / "formation.py", "beats", "走位不读节拍产物")
+    assert "downbeats" not in (SRC_DIR / "formation.py").read_text(encoding="utf-8")
+
+
+def test_the_beat_import_guard_catches_the_multi_line_form(tmp_path: Path) -> None:
+    """**AT2 反例**：把 `formation.py` 的源码改成**多行**导入节拍产物 → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **MA27**）：多行 `from pipeline import (beats,)` → **455 条用例全绿**
+    （变异存活）；对照组（**单行**写法）→ **红** → 证明「单行抓得住、多行抓不住」正是盲区。
+
+    **若把守卫退回「逐行前缀匹配」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "formation_mutated.py"
+    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_imported_module(mutated, "beats", "走位不读节拍产物")
+
+
+def test_the_rotation_guard_catches_a_renamed_rotation_entry(tmp_path: Path) -> None:
+    """**AT3 反例**：给 `formation.py` 私藏一个 `rotate_root` 入口 → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **MA28**）：`rotate_root` **整条绕过**两道守卫
+    （`rotation` **不是** `rotate` 的子串**）→ 「T16 不旋 root」这条
+    硬约束**没有牙** → T16 可以私藏旋转入口 → 与 T17 抢活 → 走位**整体转了两次**。
+
+    **若把 `ROTATION_PATTERN` 退回旧版**，这条立刻变红。
+    """
+    source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "formation_mutated.py"
+    mutated.write_text(
+        source
+        + "\n\ndef rotate_root(x: float, z: float) -> tuple[float, float]:\n    return (x, z)\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AssertionError):
+        assert_no_identifier_matching(mutated, ROTATION_PATTERN, "stage_rotation 属 T17")
 
 
 # ------------------------------------------------- ⑩ 其余的硬约束

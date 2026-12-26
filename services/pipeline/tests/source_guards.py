@@ -21,6 +21,10 @@
   ⚠️ 覆盖面**只到「标识符 / 公开 API 的名字」这一层**：
   **动态取属性**（`getattr(mod, "rot_y")`）与**字符串拼出来的名字**仍然绕得过
   —— 那不是「换个名字」，而是**运行时反射**，本守卫**不声称**能挡住。
+* **导入级**：`module_imported_names` / `assert_no_imported_module` 用 **AST** 取出模块
+  **真正导入的名字**（`ast.Import` 的 `alias.name` 与 `ast.ImportFrom` 的
+  `module` / `names`）→ **多行** `from pipeline import (beats,)` 这种写法
+  **也抓得住**（第四十七轮 **AT2**：原先是**行前缀匹配** → 多行写法**整条绕过**）。
 * `module_string_constants` 用来挡**字符串常量**级别的绕过
   （如 `RunningMode['IMAGE']`）—— 它做的是**精确匹配**，
   所以 docstring 里的「IMAGE 模式」**不会**误报。
@@ -42,8 +46,10 @@ __all__ = [
     "ROTATION_PATTERN",
     "SRC_DIR",
     "assert_no_identifier_matching",
+    "assert_no_imported_module",
     "assert_no_rotation_entry",
     "module_identifiers",
+    "module_imported_names",
     "module_string_constants",
     "module_string_constants_normalized",
     "public_api_names",
@@ -55,13 +61,22 @@ SRC_DIR: Path = Path(__file__).resolve().parents[1] / "src" / "pipeline"
 
 #: 「旋转 / 角度」类的标识符（**大小写不敏感**）—— 审计 **AQ5** 的教训。
 #:
-#: ⚠️ **覆盖面按实测写死**（第四十五轮 **AR5**）：原先只有
-#: `rotation|yaw|heading|azimuth|quaternion|euler` → **`rot_y` 存活**
-#: （docstring 里那句「`rot_y` 也做不掉」**实测为假**）→ 现在把
-#: `rot_y` / `rot-y` / `angle` / `theta` / `spin` / `turn` **一并纳入**。
-#: ⚠️ `angle` / `turn` 是**通用词** → 扩之前**先跑一遍全仓**（本仓库已跑过：命中 0 处）。
+#: ⚠️ **覆盖面按实测写死**（第四十五轮 **AR5** + 第四十七轮 **AT3**）：
+#:
+#: * 原先只有 `rotation|yaw|heading|azimuth|quaternion|euler` → **`rot_y` 存活**
+#:   （docstring 里那句「`rot_y` 也做不掉」**实测为假**）→ 已把
+#:   `rot_y` / `rot-y` / `angle` / `theta` / `spin` / `turn` **一并纳入**；
+#: * 第四十七轮 **AT3** 实测：`rotation` **不是** `rotate` 的子串**（`rotat-` vs `rotat-e`）→
+#:   `rotate_root` 这类**改名**曾**整条绕过**两道守卫 → 现在把
+#:   **`rotat`（`rotate` / `rotation` / `rotated` …）** 与
+#:   **`rot_`（`rot_x` / `rot_z` …）** 一并纳入。
+#:
+#: ⚠️ `angle` / `turn` 是**通用词** → 扩之前**先跑一遍全仓**
+#: （本仓库已跑过：受守卫的 `pose.py` / `transform.py` / `formation.py` /
+#: `facing.py` **命中 0 处**）。
+#: ⚠️ `rot_` **不会**误伤 `root_` 一类（`root_x` 里没有连续的 `rot`）。
 ROTATION_PATTERN: str = (
-    r"rotation|yaw|heading|azimuth|quaternion|euler|rot[_-]?y|angle|theta|spin|turn"
+    r"rotat|rot[_-]?y|rot_|yaw|heading|azimuth|quaternion|euler|angle|theta|spin|turn"
 )
 
 
@@ -100,6 +115,72 @@ def assert_no_identifier_matching(path: Path, pattern: str, reason: str) -> None
         name for name in module_identifiers(path) if re.search(pattern, name, re.IGNORECASE)
     )
     assert hits == [], f"{reason}：{path.name} 里出现了这些标识符 {hits}"
+
+
+def module_imported_names(path: Path) -> set[str]:
+    """模块里**真正导入**的名字（**AST 级**）。
+
+    ⚠️ **为什么要 AST 级**（第四十七轮 **AT2**）：原先的守卫是**行前缀匹配**
+    （「取以 import / from 开头的行 → 看里面有没有 'beats'」）→ 下面这种**很普通**的
+    重构写法**整条绕过**：
+
+    ```python
+    from pipeline import (
+        beats,
+    )
+    ```
+
+    → 第一行不含 `beats`、第二行不以 import 开头 → **两行都不被检查** → 守卫失明。
+
+    本函数取的是**语法节点**：
+
+    * `ast.Import` → 每个 `alias.name`（含点号的全名，如 `pipeline.beats`）；
+    * `ast.ImportFrom` → `module`（如 `pipeline.beats`）与每个 `alias.name`（如 `beats`）。
+
+    ⚠️ **不声称**能挡住**运行时反射 / 动态导入**（如 `importlib.import_module("beats")`、
+    `__import__("beats")`）—— 那不是「换个写法」，是**运行时构造**。
+
+    :param path: 源码文件路径
+    :returns: 导入的名字集合（点号全名 + 末段名）
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module:
+                names.add(module)
+            for alias in node.names:
+                names.add(alias.name)
+                if module:
+                    names.add(f"{module}.{alias.name}")
+    return names
+
+
+def assert_no_imported_module(path: Path, forbidden: str, reason: str) -> None:
+    """断言模块**没有**导入「名字里带 `forbidden` 段」的模块（**AST 级**）。
+
+    判据 = 导入名的**点号分段**里存在一段**恰好等于** `forbidden`（忽略大小写）
+    → `from pipeline import beats` / `import pipeline.beats` /
+    `from pipeline.beats import BeatGrid` / **多行写法** `from pipeline import (
+    beats,
+    )` **全都抓得住**。
+
+    ⚠️ **按分段精确比较**（不是子串）→ `beats_helper` / `mybeats` **不误报**。
+
+    :param path: 源码文件路径
+    :param forbidden: 禁止导入的模块名（如 `beats`）
+    :param reason: 断言失败时的说明
+    """
+    hits = sorted(
+        name
+        for name in module_imported_names(path)
+        if any(part.lower() == forbidden.lower() for part in name.split("."))
+    )
+    assert hits == [], f"{reason}：{path.name} 里导入了这些模块 {hits}"
 
 
 def module_string_constants(path: Path) -> set[str]:

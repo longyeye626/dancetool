@@ -8,17 +8,24 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from source_guards import (
     ROTATION_PATTERN,
     assert_no_identifier_matching,
+    assert_no_imported_module,
+    assert_no_rotation_entry,
     module_identifiers,
+    module_imported_names,
     module_string_constants,
 )
 
-#: 「改名绕过」的候选词（第四十五轮 **AR5**：原先 `rot_y` **存活**）。
+#: 「改名绕过」的候选词（第四十五轮 **AR5**：原先 `rot_y` **存活**；
+#: 第四十七轮 **AT3**：`rotation` **不是** `rotate` 的子串 → `rotate_root` **曾存活**）。
 RENAMED_ROTATION_NAMES: tuple[str, ...] = (
     "rot_y",
     "rotY",
@@ -28,6 +35,14 @@ RENAMED_ROTATION_NAMES: tuple[str, ...] = (
     "spin",
     "turn",
     "stage_rotation",
+    # ↓ 第四十七轮 **AT3** 补的「rotate* / rot_*」一族（曾**整条绕过**两道守卫）
+    "rotate",
+    "rotate_root",
+    "rotated",
+    "rotation",
+    "rot_x",
+    "rot_z",
+    "rot_",
 )
 
 
@@ -90,3 +105,88 @@ def test_the_identifier_guard_is_case_sensitive_for_image(tmp_path: Path) -> Non
     identifiers = module_identifiers(clean)
     assert "Image" in identifiers
     assert "IMAGE" not in identifiers
+
+
+# ------------------------------------------------- 第四十七轮 **AT3**：`rotate*` 这一族改名
+
+
+def _load_module(path: Path, name: str) -> ModuleType:
+    """把一个**临时**源码文件当模块导入（给「行为级」守卫当样本）。
+
+    :param path: 源码文件路径
+    :param name: 模块名
+    :returns: 已导入的模块
+    """
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_public_api_guard_catches_a_renamed_rotation_entry(tmp_path: Path) -> None:
+    """**AT3 反例 ③**：**行为级**守卫（公开 API）也必须抓住 `rotate_root` 这类改名。
+
+    ⚠️ 原先两道守卫（标识符级 + 公开 API 级）**用的是同一条正则** → `rotation`
+    **不是** `rotate` 的子串** → 两道**同时失明** → T16 可以私藏旋转入口。
+
+    **若把 `ROTATION_PATTERN` 退回旧版**，这条立刻变红。
+    """
+    offender = tmp_path / "offender_module.py"
+    offender.write_text(
+        "def rotate_root(x: float, z: float) -> tuple[float, float]:\n    return (x, z)\n",
+        encoding="utf-8",
+    )
+    module = _load_module(offender, "offender_module_at3")
+
+    with pytest.raises(AssertionError):
+        assert_no_rotation_entry(module, "stage_rotation 属 T17")
+
+
+# ------------------------------------------------- 第四十七轮 **AT2**：导入守卫改 **AST 级**
+
+
+#: 各种**能读到节拍产物**的导入写法（**多行写法曾整条绕过**行前缀守卫）。
+BEATS_IMPORT_FORMS: tuple[str, ...] = (
+    "from pipeline import beats\n",
+    "from pipeline import (\n    beats,\n)\n",
+    "import pipeline.beats\n",
+    "from pipeline.beats import BeatGrid\n",
+    "from . import beats\n",
+)
+
+
+@pytest.mark.parametrize("source", BEATS_IMPORT_FORMS)
+def test_the_import_guard_catches_every_beats_import_form(tmp_path: Path, source: str) -> None:
+    """**AT2 反例**：**每一种**导入节拍产物的写法都必须被抓住（含**多行**写法）。
+
+    ⚠️ 原先是**行前缀匹配** → 只有**单行**写法抓得住 → 多行写法**整条绕过**。
+
+    **若把守卫退回「逐行前缀匹配」**，第 2 条（多行）立刻变红。
+    """
+    offender = tmp_path / "offender.py"
+    offender.write_text(source, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_imported_module(offender, "beats", "不读节拍产物")
+
+
+def test_the_import_guard_does_not_flag_a_clean_import(tmp_path: Path) -> None:
+    """**不误伤**：导入**别的**模块（含多行写法）→ 守卫**必须**放行。"""
+    clean = tmp_path / "clean.py"
+    clean.write_text(
+        "from pipeline import (\n    joints,\n    transform,\n)\n",
+        encoding="utf-8",
+    )
+
+    assert_no_imported_module(clean, "beats", "不读节拍产物")
+    assert "pipeline.joints" in module_imported_names(clean)
+
+
+def test_the_import_guard_matches_by_segment_not_by_substring(tmp_path: Path) -> None:
+    """**不误伤**：名字里**含** `beats` 但**不是** `beats` 段的导入（如 `beats_helper`）→ 放行。"""
+    clean = tmp_path / "clean.py"
+    clean.write_text("from pipeline import beats_helper\n", encoding="utf-8")
+
+    assert_no_imported_module(clean, "beats", "不读节拍产物")

@@ -26,8 +26,38 @@ from pipeline.confidence import (
     run_self_consistency_checks,
 )
 from pipeline.joints import JointFrame, map_frame
-from source_guards import public_api_names
+from source_guards import SRC_DIR, module_identifiers
 from synthetic_pose import PROJECT_FIGURE, mp_landmarks_from_project
+
+#: 本模块**允许导出**的公开 API（**白名单**）—— 第四十七轮 **AT4**。
+#:
+#: ⚠️ **为什么是白名单**：原先的守卫是「**公开 API 名字**匹配一条正则」
+#: → 越界入口改个名（如 `should_reprocess`）就**整条绕过** →
+#: 「只做自洽性检查」这条边界约束成了一句**散文**。
+#: → 白名单则「**多一个名字就红**」，与叫什么**无关**。
+EXPECTED_PUBLIC_API: frozenset[str] = frozenset(
+    {
+        "HIP_HEIGHT_SPEED_LIMIT_MPS",
+        "LEG_EXTENSION_RATIO_RANGE",
+        "ConfidenceError",
+        "ConfidenceIssue",
+        "ConfidenceReport",
+        "Severity",
+        "check_hip_height_stability",
+        "check_leg_extension",
+        "run_self_consistency_checks",
+    }
+)
+
+#: 「越界」语义的**标识符**（**AST 级** · 大小写不敏感）—— 第四十七轮 **AT4**。
+#:
+#: ⚠️ **覆盖面按实测写死**：本守卫只管**标识符这一层**（变量 / 函数 / 类 / 参数 / 属性名）；
+#: ⚠️ **不声称**能挡住**运行时反射 / 字符串拼出来的名字**
+#: （如 `getattr(mod, "should_" + "reprocess")`）
+#: —— 那不是「换个名字」，是**运行时构造**（与 `source_guards.py` 的同类措辞同款）。
+OUT_OF_SCOPE_PATTERN: str = (
+    r"reprocess|re_process|rerun|re_run|retry|redo|quality|judge|approve|decide|score"
+)
 
 #: **手算**的合成人偶的身高估计（局部单位）：
 #: `h = (鼻尖局部高 + 0.15 m 头顶补偿) − 最低脚局部 y = (0.62 + 0.15) − (−0.97) = 1.74`
@@ -193,17 +223,37 @@ def test_the_leg_extension_ratio_is_scale_independent() -> None:
 # ------------------------------------------------- ③ 边界：只做自洽性检查
 
 
-def test_the_confidence_module_does_not_judge_quality_or_decide_to_rerun() -> None:
-    """**只做自洽性检查** —— **不做**「模型质量判定」· **不做**「自动重跑决策」。
+def test_the_confidence_module_only_exports_the_self_consistency_checks() -> None:
+    """**导出白名单** —— 模块只许导出那**三样**自洽性检查 + 常量 / 类型。
 
-    ⚠️ **若给本模块加一个 `judge_quality` / `decide_to_rerun` 之类的入口**，这条立刻变红。
+    ⚠️ **不做**「模型质量判定」· **不做**「自动重跑决策」（那是作业调度的事）。
+
+    **若给本模块加一个 `judge_quality` / `decide_to_rerun` / `should_reprocess`
+    之类的入口并挂进 `__all__`**，这条立刻变红（**与叫什么名字无关**）。
+
+    ⚠️ 覆盖面：**只管** `__all__` **这一层**（**私有**函数不在其内 → 由下面那条
+    **标识符守卫**兜底）。
     """
     from pipeline import confidence
 
+    assert set(confidence.__all__) == EXPECTED_PUBLIC_API
+
+
+def test_the_confidence_module_has_no_out_of_scope_entry() -> None:
+    """**AST 级标识符禁用** —— 不得出现「越界」语义的标识符（**改名也躲不掉**）。
+
+    ⚠️ 第四十七轮 **AT4** 实测（变异 **MA32**）：越界入口改名成 `should_reprocess`
+    → 原守卫（**名字正则**）**整条绕过** → 455 条用例全绿。
+
+    **若给本模块加一个 `should_reprocess`（哪怕是私有的、不挂 `__all__`）**，
+    这条立刻变红。
+
+    ⚠️ **不声称**能挡住**运行时反射 / 字符串拼出来的名字** —— 那是**运行时构造**，不是「换个名字」。
+    """
     hits = sorted(
         name
-        for name in public_api_names(confidence)
-        if re.search(r"quality|score|rerun|retry|decide|judge|approve", name, re.IGNORECASE)
+        for name in module_identifiers(SRC_DIR / "confidence.py")
+        if re.search(OUT_OF_SCOPE_PATTERN, name, re.IGNORECASE)
     )
     assert hits == [], f"自洽性检查模块不许越界成质量判定 / 重跑决策：{hits}"
 
