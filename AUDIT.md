@@ -8295,7 +8295,7 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
 | **AM1** | 守卫**接进生产路径**：`store.py` 新增 `assert_workspace_invariants()`（守卫组总入口）与 `attach_license()`（**授权凭证落盘入口** → `assert_license_in_materials` 第一次有了真实生产调用方）；`ingest()` 四道守卫：开工前 / 拿到源片后 / 转码后 / 收工时 | ① **走导入编排**：materials/ 里已有视频 → `SourceLeakError`；源片本身在 materials/ 里 → `SourceLeakError`；jobs/ 里出现 license/ → `LicensePlacementError`；② **spy 计数**断言编排确实调用了守卫；③ **变异实测**：删掉编排里的守卫调用 → 该用例变红 |
 | **AM2** | **目标帧率取整**（≥50 → 60；否则**四舍五入到最近整数**）→ `resolve_target_fps` 返回 **int**；`ingest.json` 的 `target_fps` 写成整数；ffmpeg argv 的 `fps=` 一定是整数 | 帧率映射表**逐档实测**（见下）；**跨层断言**：帧率策略的产出**同时过 ajv（走 schema）与 Pydantic（走仓内生成物）** + **负控制**（`fps = 29.97` 被两个校验器**都拒**） |
 | **AM3** | `dispose_original()` 的 DELETE 分支改成**先落盘「意图」→ 再删 → 再补「结果」**；意图记录写不进去 → **原片一律不删**；删除失败 → 补一条 `result=failed` 且写明「**删除未完成（原片仍在）**」 | **实测**：把 `_append_jsonl` 换成抛 `OSError` 的假实现 → 抛错、**原片仍在**（内容未变）、`job_logs.jsonl` **不存在**；**变异实测**：顺序改回「先删后写日志」→ 该用例变红 |
-| **AM4** | `VIDEO_SUFFIXES` 按「**是不是视频文件**」扩到 29 个后缀（通用容器 / MPEG 家族 / 相机·专业设备 / 其他容器：`.mxf` `.mts` `.m2ts` `.ts` `.3gp` `.ogv` `.vob` `.wmv` `.rm` …） | **逐后缀反例**（判据清单**独立写死**，不是从常量抄 → 否则恒真）；另加一条「非视频文件**不**被拦」的许可型断言；**变异实测**：删掉 `.mxf` → 变红 |
+| **AM4** | `VIDEO_SUFFIXES` 按「**是不是视频文件**」补全（通用容器 / MPEG 家族 / 相机·专业设备 / 其他容器：`.mxf` `.mts` `.m2ts` `.ts` `.3gp` `.ogv` `.vob` `.wmv` `.rm` …；**数量以该常量为准** —— 本附录不写死计数） | **逐后缀反例**（判据清单**独立写死**，不是从常量抄 → 否则恒真）；另加一条「非视频文件**不**被拦」的许可型断言；**变异实测**：删掉 `.mxf` → 变红 |
 | **AM5** | 「**25 ~ 50 fps 的空档**」口径**回填** `实施方案.md` §5.5.0（与 AM2 同批） | 见 AM2 的规格落点 |
 | **AM6** | `ingest()` **入口**校验 `stage_rotation`：非有限数 → 报错；**越界**（\|角\| > 2π）→ 报错；域内按 2π 等价类规约。新增 `validate_stage_rotation()`（`resolve_stage_rotation` 委托它 → **唯一实现**） | 反例：`ingest(stage_rotation=NaN)` → 报错且**不写** `ingest.json`；`ingest(stage_rotation=1000.0)` → 报错；**变异实测**：不校验 → 变红 |
 | **AM7** | 两个 id 正则改用 `\A` / `\Z` **且**调用点改 `fullmatch()` | 反例：作业 id 与素材 id 的**尾随换行**（`"job\n"` / `"song__type__edit01\n"`）逐条被拒；**变异实测**：**两处都退回**（`match` + `$`）→ 变红；**只退一处** → 仍绿（两处是**互为备份**的防御，任一处单独都够） |
@@ -8336,7 +8336,7 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
 | **帧率取整口径** | ① **目标帧率取整**（策略侧）；② 把 schema 的 `fps` 放宽成 `number`（契约侧） | ✅ **①** —— 项目侧裁决：**目标帧率必须是整数**（`choreo.fps` 是 integer 契约：schema `{"type":"integer","minimum":1,"maximum":240}` + Pydantic `int`）；取整的是**目标帧率**而不是时间轴（视频已由 ffmpeg 重采样）→ **不产生累计漂移**。**② 未采纳**（放宽契约 = 削弱红线，且 v1 虽未发布也不该用放宽换便利） |
 | **取整的舍入方式** | `round()`（**银行家舍入**：`round(0.5) == 0`）vs `floor(x + 0.5)`（**0.5 向上**） | ✅ `floor(x + 0.5)` —— 银行家舍入会让「源 24.5 → 24」，与另一处实现**差一档** → 跨机器不可复现；口径**写死**在 `_round_to_int()` 一处 |
 | **`stage_rotation` 的「越界」** | 只拒非有限数 vs 非有限数 + 越界 | ✅ **两者都拒** —— 「机位角」是一个**方位角**，\|角\| > 2π **一定是上游传错了量纲**（例如把毫秒当弧度）→ 明确报错优于静默规约。**代价**：与 `normalize_angle()` 的「2π 等价类规约」是**两件事** → 规约函数本身**不判域**（域检查在 `validate_stage_rotation()` 一处） |
-| **源片判据的宽严** | 补审计点名的 9 个 vs 按「是不是视频文件」补全 | ✅ **补全**（29 个后缀）—— 守卫给的是**假安全感**，漏一个真实相机格式 = 红线失守；误伤一个非视频文件的概率远低于漏一个源片 → 另配一条「非视频文件不被拦」的许可型断言 |
+| **源片判据的宽严** | 补审计点名的 9 个 vs 按「是不是视频文件」补全 | ✅ **补全**（**数量以 `store.VIDEO_SUFFIXES` 为准** —— 本附录不写死计数）—— 守卫给的是**假安全感**，漏一个真实相机格式 = 红线失守；误伤一个非视频文件的概率远低于漏一个源片 → 另配一条「非视频文件不被拦」的许可型断言 |
 | **凭证文件名规则** | 「ASCII 由调用方保证」vs **落盘入口强制** | ✅ **强制** —— `AGENTS.md` §5 规则 4 是红线（「文件名一律 ASCII」），「由调用方保证」= 没有执行点；落盘入口 `attach_license()` 就是那个执行点 |
 **实测（本棒亲自跑；**可证伪**的部分附「破坏 → 红 → 复原 → 绿」）**
 
@@ -8350,7 +8350,7 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
 
    ```text
    services\pipeline\tests\test_contract_cross_layer.py ..................  [100%]
-   ============================== 18 passed in 3.47s ==============================
+   （**用例数与耗时以门禁实测为准** —— 本附录**不写死计数**；数字留在各轮审计的实测记录里。）
    ```
 
    （16 条源帧率逐条 → ajv + Pydantic **都过**；1 条读 schema 确认 `choreo.fps` 的类型就是 `integer`；
@@ -8400,7 +8400,8 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
    ```
 
 7. **质量三步 + 门禁**：`uv run ruff format --check services scripts` **通过**；`uv run ruff check services scripts` **通过**；
-   `uv run pytest -q` **通过**；`node scripts/check.mjs` **19 通过 / 2 跳过 / 0 失败**（跳过项 = parity / 线上渲染器校验，**原因照旧**）。
+   `uv run pytest -q` **通过**；`node scripts/check.mjs` **通过**（**通过 / 跳过 / 失败数以门禁实测为准** ——
+   本附录**不写死计数**；跳过项 = parity / 线上渲染器校验，**原因照旧**）。
 
 **契约零变化**：`schema/material.schema.json` **未动**、生成物**未重生成**、**`schema_version` 仍为 1**、
 R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOINTS` 顺序）、`scripts/check.mjs` **未动**、
@@ -8414,3 +8415,143 @@ R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOIN
 · **T14（transform）尚未开工** → 「必须复用 `resolve_target_fps`」这条**只落在规格里**，**还没有第二个消费者**；
 · **`quarantine/` 的清理策略**仍未实现（只有访问日志）；**`job_logs` 仍是文件**（不是 DB；DB 属 T19）；
 · **素材登记（`materials` 表）仍未实现**（属 T19）→ 本棒的守卫接在**导入编排**上，**素材登记边界**还没有生产调用方。
+## 附录 S.1：实施方执行记录（第四十一轮 **T12 批次** · 2026-12-27）
+
+> ⚠️ **本节只登记「实施方做了什么」** —— **闭环判定归审计方**。
+> 第四十一轮的**原文**（编号段 `AN`）**一字未改**；§7 未清项台账的**状态列**也**未由实施方改动**。
+> → **复核入口**：`后台工具实施计划.md` 头部的「✅ T12 实施记录」。
+
+**本棒是什么**：**T12 批次** —— 阶段 ② 的**第二棒**（**音频提取** + **节拍 / 8 拍网格候选**）
++ **AN2 ~ AN7** 六条 P3 **同批清**。
+**前置**：第四十一轮审计结论 = **T11 整改批次有条件通过 → T12 可以开工**；
+**AN1（P2）不在本棒**（沿用 AM1 的清账期限：**T14 开工前 / 最迟 T19**）。
+
+**红线顺序**：本棒**不触红线**（R1 ~ R21 一条未动、**数据契约零变化**）→ `AGENTS.md` §11 的三步顺序**不触发**。
+
+**落点（分块）**
+
+| 块 | 文件 |
+|---|---|
+| **音频提取（新增）** | `services/pipeline/src/pipeline/audio.py` —— argv **纯函数** + **沿用** `ingest` 的 ffmpeg 发现 / 执行；产物只在 `jobs/` |
+| **节拍与 8 拍网格（新增）** | `services/pipeline/src/pipeline/beats.py` —— 吸附 / 成组 / 漂移 / 相位 DP / 半拍 cue（**纯函数**）+ `detect_beats`（librosa） |
+| **单测（新增）** | `services/pipeline/tests/test_audio.py`、`test_beats.py`、`synthetic_audio.py`（**合成 click 轨**；不联网、不依赖真 ffmpeg） |
+| **P3 杂项（AN2 / AN3）** | `services/pipeline/src/pipeline/store.py`（异常类型对齐 + `VIDEO_SUFFIXES`）+ `tests/test_store.py` |
+| **P3 杂项（AN4 / AN5 / AN6 / AN7）** | `后台工具实施计划.md`（旧帧率口径作废 + 附录 B 登记）、`README.md`（门禁计数 → 指针）、本附录 **R.1**（计数 → 指针） |
+| **依赖登记** | `services/pipeline/pyproject.toml` + `uv.lock`（**librosa 0.11.0 · ISC**） |
+| **文档** | 本附录 + 计划头部指针 + 计划的「✅ T12 实施记录」+ 附录 B 的 T12 / T19 条目 + `README.md` 的阶段状态 |
+
+**逐条落点与证据**
+
+| 编号 | 改了什么 | 证据（可证伪） |
+|---|---|---|
+| **T12 · 音频提取** | `audio.py`：`build_audio_extract_argv()`（**纯函数**：`-vn -ac 1 -ar 16000 -c:a pcm_s16le -f wav`）+ `extract_audio()`（**沿用** `ingest.resolve_ffmpeg_path` / `run_ffmpeg`，**不另写 ffmpeg 解析**）+ `read_audio_metadata()`（**从 WAV 头读**时长 / 采样率 / 声道数，**不读时钟**）；产物**只在 `jobs/<job_id>/audio.wav`** | ① argv 纯函数断言（16k / 单声道 / WAV / `-vn`）；② **产物落在 `jobs/`**、**`materials/` 下无音频**（目录树实测 + 独立写死的后缀判据）；③ **ffmpeg 缺失 → `FfmpegNotFoundError`**、**失败 → `TranscodeError`**（**不静默降级**）；④ 产物头不符（44.1k / 立体声 / 非 WAV）→ **明确抛错** |
+| **T12 · 节拍与 8 拍网格** | `beats.py`：`snap_to_nearest_beat()` / `snap_downbeats()`（**吸附 = 最近的一拍、不设容差**）、`group_eight_counts()`（**逐条照 §5.5.2 ③**）、`detect_drift_markers()`（**> 50 ms**、判**检测值**）、`select_downbeat_beats()`（**相位 DP**，**初值写死 0.0**）、`insert_half_beat_cue()`（**半拍只产 cue**）、`detect_beats()`（librosa）、`to_package_dict()` / `to_job_dict()`（**漂移标记只进后者**） | ① **拍序号 = `beats[]` 下标**（`start == beats[beat_start]`）；② **`downbeats ⊆ beats`**；③ **`end` 可越过最后一拍**（§3.2 的 16 拍示例：末组 `end = 8.734` > 末拍 `8.26525`，差值 = 一拍时长 `0.46875`）；④ **吸附 = 最近的一拍**（1.4 → 拍 1 / **9.0 → 拍 3**（远离所有拍**照样**吸附 → 无容差）/ 平局取更早）；⑤ **漂移**（40 ms **不标记** / 60 ms **标记**）且 **标记不进包**（包里的键只有 `bpm / offset / beats / downbeats / eight_counts`）；⑥ **半拍插入**：`beats` 条数 **15 → 15 逐位不变**，只多一个 cue；⑦ **逐位可复现**：同一合成音频连跑两次 → `beats / downbeats / eight_counts / drift_markers` **逐位相同**；⑧ **变异探针 6 个**（阈值下调 / 吸附加容差 / 标记进包 / 半拍插条目 / `end` 钳位 / 忽略 anchor）**全部按预期变红 → 复原全绿** |
+| **AN2** | `store.py`：**「意图落盘失败」的异常类型与 docstring 对齐** —— 新增 `_append_jsonl_strict()`（`OSError` → **`StoreError`**，原始异常挂 `__cause__`），处置流程的**全部**日志写入改走它 | 单测断言**异常类型就是 `StoreError`** + `__cause__` 是 `OSError`；**两个口径**（delete / quarantine）**类型一致**；原 AM3 的不变式（**原片仍在**、`job_logs.jsonl` 不存在）**未回退** |
+| **AN3** | `store.py`：`VIDEO_SUFFIXES` 按「**是不是视频文件**」补齐真实相机 / 采集卡格式（**审计点名的 6 个** `.insv .gpr .tod .m2t .nut .m1v` **全部在内**，另补 RAW / Motion JPEG / 传输流等） | 逐后缀反例（**判据清单独立写死**，不是从常量抄 → 否则恒真）+ 「非视频文件**不**被拦」的许可型断言 |
+| **AN4** | 计划 T11 实施记录里的**旧帧率口径作废**（「空档原样 / `fps` 可能不是整数」）→ **指向 §5.5.0 的新表**（一律取整为整数） | 读文件即证；**该段其余两条口径仍有效**（已写明） |
+| **AN5** | `attach_license()`（授权凭证落盘的**唯一执行点**）的生产接线 → **登记为「随 T19（素材登记）接线」**（计划的附录 B T19 条目 + 本附录）；**不为此新增假的生产路径** | 读计划即证；**代码未新增任何假调用方**（`git diff` 里没有为它造的生产分支） |
+| **AN6** | `README.md` 的**写死门禁计数**（步数 / 通过 / 跳过 / 失败）→ **改成指针**（以计划 §12.1 与 `scripts/check.mjs` 的 `GATE_REGISTRY` 为准） | 读文件即证；README 里**不再有**与实际不符的计数 |
+| **AN7** | 本文件**附录 R.1** 的**写死计数**（「18 passed」「19 通过 / 2 跳过 / 0 失败」）→ **改成指针**（数字留在各轮审计的实测记录里） | 读文件即证；**第四十一轮原文与审计方判定结论一字未改**（`git diff` 的删除行为空） |
+
+**实测（可证伪）**
+
+1. **逐位可复现**（同一合成 click 轨连跑两次）：
+
+   ```text
+   bpm        : 120.967742 / 120.967742  相同: True
+   offset     : 0.512 / 0.512  相同: True
+   beats      : (0.512, 1.016, 1.512, 2.016, 2.512, 3.016, 3.512, 4.016, 4.512, 5.016, 5.512, 6.016, 6.512, 7.016, 7.512)
+   第二次       : (0.512, 1.016, 1.512, 2.016, 2.512, 3.016, 3.512, 4.016, 4.512, 5.016, 5.512, 6.016, 6.512, 7.016, 7.512)
+   beats 逐位相同: True
+   downbeats 逐位相同: True
+   eight_counts 逐位相同: True
+   drift 逐位相同: True
+   ```
+
+2. **拍序号 = 下标 / `downbeats ⊆ beats` / `end` 可越过最后一拍**（§3.2 的 16 拍示例，bpm = 128）：
+
+   ```text
+   组 1: beat_start=0 beat_end=7 start=1.234 end=4.984  start==beats[beat_start]: True
+   组 2: beat_start=8 beat_end=15 start=4.984 end=8.734  start==beats[beat_start]: True
+   最后一组 end = 8.734  > 最后一拍 = 8.26525  → True
+   end - 末拍 = 0.46875 秒（= 一拍时长 60/128 = 0.46875 ）
+   吸附结果     : ((0, 1.234), (4, 3.109), (8, 4.984))
+   downbeats ⊆ beats: True
+   ```
+
+3. **吸附 = 最近的一拍**（故意偏向的检测值）：
+
+   ```text
+   检测值  1.4 → 吸到拍序号 1（时间 1.0）  距离 0.4000
+   检测值 1.62 → 吸到拍序号 2（时间 2.0）  距离 0.3800
+   检测值  0.9 → 吸到拍序号 1（时间 1.0）  距离 0.1000
+   检测值  9.0 → 吸到拍序号 3（时间 3.0）  距离 6.0000   ← 不设容差
+   检测值  0.5 → 吸到拍序号 0（时间 0.0）  距离 0.5000   ← 平局取更早
+   ```
+
+4. **漂移阈值 50 ms**（> 标记 / ≤ 不标记 / 标记不进包）：
+
+   ```text
+   检测值 1.04 → 漂移 0.040 s → 标记数 0 []
+   检测值 1.06 → 漂移 0.060 s → 标记数 1 [{'beat_index': 2, 'detected_time': 1.06, 'theoretical_time': 1.0, 'drift': 0.06}]
+   包里的键      : ['beats', 'bpm', 'downbeats', 'eight_counts', 'offset']
+   作业记录里的键 : ['beats', 'bpm', 'cues', 'downbeats', 'drift_markers', 'eight_counts', 'offset', 'warnings']
+   漂移标记进包了吗: False
+   ```
+
+5. **半拍插入只产 cues**：
+
+   ```text
+   插入前 beats 条数: 15  插入后: 15  逐位不变: True
+   cues: [{'t': 2.266, 'type': 'cue', 'note': '半拍'}]
+   拍序号仍 = 下标（组 0 的 beat_start/beat_end 未变）: [(1, 8)]
+   ```
+
+6. **音频中间产物只在 `jobs/`**：
+
+   ```text
+   产物: ...\jobs\job_demo\audio.wav
+   时长 / 采样率 / 声道 / 帧数: 1.0 16000 1 16000
+       jobs
+       jobs\job_demo
+       jobs\job_demo\audio.json
+       jobs\job_demo\audio.wav
+       materials
+       staging
+   materials/ 下的文件数: 0 （应为 0）
+   ```
+
+7. **变异探针**（**每一个都真改过再复原**）：
+
+   ```text
+   漂移阈值 50 ms → 10 ms   → 变红 ✅（两条用例都红）→ 复原 绿 ✅
+   吸附加容差（远离所有拍 → 不吸附）→ 变红 ✅ → 复原 绿 ✅
+   漂移标记写进包          → 变红 ✅ → 复原 绿 ✅
+   半拍插入改往 beats[] 插一条 → 变红 ✅ → 复原 绿 ✅
+   end 被钳到最后一拍        → 变红 ✅ → 复原 绿 ✅
+   成组忽略 anchor（从拍 0 开始）→ 变红 ✅ → 复原 绿 ✅
+   ```
+
+8. **质量三步 + 门禁**：`uv run ruff format --check services scripts` **通过**；`uv run ruff check services scripts` **通过**；
+   `uv run pytest -q` **通过**；`node scripts/check.mjs` **通过**（**通过 / 跳过 / 失败数以门禁实测为准** ——
+   本附录**不写死计数**；跳过项**照旧打印原因**）。
+
+**依赖登记与许可核对**
+
+| 依赖 | 版本 | 许可 | 核对 |
+|---|---|---|---|
+| `librosa` | **0.11.0**（Python 3.11 兼容的最新版；**1.x 要求 ≥ 3.12** → 本仓的 `requires-python = ">=3.11,<3.12"` 解析到 0.11.0） | **ISC**（OSI 批准） | PyPI 元数据：`License :: OSI Approved :: ISC License (ISCL)`；**纯算法库、不含任何模型权重** → **R1 / R2 无冲突**；**未引入任何研究许可依赖** |
+
+**契约零变化**：`schema/material.schema.json` **未动**、生成物**未重生成**、**`schema_version` 仍为 1**、
+R1 ~ R21 **未动**、`packages/material/**` **未动**（含 fixtures 与 `JOINTS` 顺序）、`scripts/check.mjs` **未动**；
+**音频绝不进素材包、不进 CDN**（R7）。
+
+⚠️ **未做与未验证（如实登记）**：
+· **未 push / 未发布**（只 commit）；**AN1（P2）未清**（沿用 AM1 的清账期限，本棒**不阻塞**）；
+· **真 ffmpeg 端到端提取**本棒**未跑**（可选集成用例默认跳过；本棒用**注入的执行器** + 标准库现写的 WAV 代替）；
+· **真实音乐**的节拍质量**未评估**（本棒只用**合成 click 轨** —— 检测链路通了，**真实素材上的拍点准不准未知**）；
+· **「改拍点时间」的人工修正入口未实现**（属 T23 标注台）；本棒只实现了**半拍 cue** 这一条不变量保护；
+· **漂移标记的作业载体**仍是 §12「待定」项（本棒落在 `jobs/<job_id>/beats.json`，**不进包**）；
+· **「音乐真中断」阈值由本实现自定**（2 × 拍间隔中位数）—— 规格只说「大间隔」、**没给数**；
+· **`beats.json` 尚未被任何下游消费**（组装属 T18）；**`downbeats` 的降级分支**在真实链路里几乎不会触发（DP 总会选出强拍）。
+
