@@ -1,3 +1,335 @@
+# DanceTool 审计报告（第四十轮 · 2026-12-27 · **AM1 ~ AM11** · **T11 批次的实施审计**）
+
+> ✅ **本轮结论：T11 ✅ 通过**（被审对象声称的每一项可测口径**逐条实测复现**：工作区三块布局 / jobs↔materials 分离 / 授权凭证位置 / 素材 id 与作业 id 校验 / 原片「用完即删 + 隔离存储」两口径 / §5.5.0 帧率映射 / ffmpeg argv 纯函数 / 缺失与非零退出**明确抛错** / `resolve_binary` 的「权威不回退」/ 直链下载 + 本地拷贝 / `stage_rotation` 四档方向与措辞 / **真 ffmpeg 端到端**（本机有真 ffmpeg，我亲自跑了）；**契约零变化**；门禁 **19 通过 / 2 跳过 / 0 失败**；pytest **80 passed / 1 skipped**）。
+> 🚧 **但新发现 3 条 P2 + 8 条 P3**，其中 **AM2（P2）** 是**跨层红线冲突**：§5.5.0 的帧率策略（含本棒自选的「25~50 空档 → 原样」）与 `schema/material.schema.json` 的 **`choreo.fps: {"type":"integer"}`** **互斥** → 29.97 / 23.976 的源按策略产出的包**过不了 ajv 整包校验与 Pydantic 模型**；实施方把它登记成「代价」，而它其实是**契约违规**。
+> **独立实测**（自建探针，**不复用被审方的测试助手**：自写 `workspace/audit40/probe1.py`（帧率表 / 机位 / 路径穿越 / 二进制解析）、`probe2.py`（布局 / 原片处置 / 守卫 / 日志顺序）、`probe3b.py`（**真 ffmpeg 端到端**）、`probe4.py` + `probe4.cjs`（**帧率 × schema 跨层**））：
+> · **帧率表逐档实测**（我按 §5.5.0 原文独立推导期望值）：24→24 / 24.9→24.9 / 25→25 / 29.97→29.97 / 30→30 / 40→40 / 48→48 / 49.9→49.9 / **50→60** / 50.0001→60 / 59.94→60 / 60→60 / 120→60 —— **全部命中我独立推导的期望**（含 3 条规格未定义的空档档位）。
+> · **真 ffmpeg 端到端实测**：合成源 24 / 25 / 29.97 / 30 / 48 / 50 / 60 / 120 fps → 代理实测 **24 / 25 / 29.97 / 30 / 48 / 60 / 60 / 60 fps**，**960×720 h264**；**带音轨的源 → 代理音频流 = 0**（R7）；**转码失败 → 原片仍在**（§5 规则 6）。
+> · **跨层冲突实测**：ajv（仓库自带 8.20.0 / draft 2020-12）**拒绝** `fps=29.97`（`must be integer`）与 `23.976`；**Pydantic 模型**同样拒绝（`int_from_float @ ('choreo','fps')`）；30 / 40 / 48 / 60 通过。
+> · **守卫接线实测**：全仓扫描 → `assert_source_not_in_materials` / `assert_materials_clean` / `assert_license_not_in_jobs` / `assert_license_in_materials` 的调用方**只有测试**（`services/pipeline/tests/test_store.py` 10 处）→ **登记了 ≠ 会被做**（AM1）。
+> · **处置顺序实测**：把日志写入换成抛 `OSError` 的假实现 → **原片已被删除**、`job_logs.jsonl` **不存在** → 与模块自己登记的「日志必须先落盘再删」相反（AM3）。
+> · **源片判据实测**：`.mxf` / `.mts` / `.m2ts` / `.ts` / `.3gp` / `.ogv` / `.vob` / `.wmv` / `.rm` **全部放行**（AM4）。
+> · **行尾契约实测**：`.gitattributes` **未覆盖** `*.py`（`git check-attr` → `text: unspecified`）；**当前 13 个 `.py` blob 全部无 CR**（实施方「入库 blob 归一为 LF」**属实**）；**全新 clone**（CRLF 检出态）跑完**完整门禁**后 `git status --porcelain` **为空**。
+> · **契约零变化**：`git diff 10ffe38..HEAD -- schema/ packages/material/ scripts/check.mjs AGENTS.md 实施方案.md uv.lock services/pipeline/pyproject.toml` → **0 行**。
+> ⚠️ **诚实记账**：**真实直拍视频**的端到端导入、**ffprobe 源帧率自动探测**、**yt-dlp**、**跨机器行尾**、**DB 表 / 素材登记（T19）**、**`quarantine/` 清理策略** —— 本轮**均未验证**（§6O）。
+
+📌 **本轮是「T11 批次的实施审计」**（审计对象 = 提交 `3398367`（store.py）→ `e8e2b00`（ingest.py）→ `9787f93`（单测）→ `4c6f839`（文档同步），父提交 = `10ffe38` = 第三十九轮审计报告）。
+被审对象声称：① 三块布局 + jobs↔materials 分离守卫 + 授权凭证目录 + id 校验 + 原片两口径；② §5.5.0 帧率映射 + ffmpeg argv 纯函数 + 缺失/失败明确抛错 + `resolve_binary`「权威不回退」+ 直链下载 + 四档机位 + `ingest()` 编排 + `ingest.json`；③ 单测（不联网、不依赖真 ffmpeg）+ 可选真 ffmpeg 集成测试（默认跳过）；④ 阶段 ① 收口登记 + T11 实施记录 + 附录 P.1。
+本轮**逐条自己造探针实测**（**不复用被审方的测试助手**），**不采信任何声明**；**本轮未改任何实现代码**（审计方只读）。
+
+⚠️ **本轮问题编号沿用未用字母段 `AM`**（已用到 `X` / `Y` / `Z` / `AA` ~ `AL`；**全仓扫描确认 `AM[0-9]` 命中 0 处** —— `*.md / *.ts / *.tsx / *.mjs / *.json / *.py`，排除 `node_modules` / `.venv` / `workspace` / `.git`）。本轮新章节用 `§0.57` / `§2O` / `§3O` / `§4.0O` / `§5O` / `§6O` / `§7R` / `附录 Q`（**§2O / §7R / 附录 Q 均全仓未占用**）。
+
+**审计对象**：提交 `3398367`、`e8e2b00`、`9787f93`、`4c6f839`（**四个提交，均未 push**：`git branch -vv` → `main 4c6f839 [origin/main: ahead 39]`）。
+**审计基准**：`AGENTS.md` R1 ~ R21 + §3.1（坐标系 / `stage_rotation`）+ §3.3 / §3.4 / §3.5（数据契约）+ §4 + §5（许可与法务）+ §6（目录与命名）+ §9（陷阱清单）+ §11（变更流程）；`AUDIT.md` 第三十九轮 **AL1 ~ AL4** + §7Q.2（T11 准入清单）+ §7Q.3（未清项台账）；`实施方案.md` §5.3 / §5.5 / §5.5.0 / §5.6；`后台工具实施计划.md` 头部 + 附录 B；`schema/material.schema.json`（唯一真相源）；`services/pipeline/src/pipeline/store.py` + `ingest.py`。
+**审计日期**：2026-12-27
+**状态**：*本轮只写本文件* + **因本轮审计动作而过期的指针**（`后台工具实施计划.md` 头部一句 + 附录 B 的 T11 状态标记）；**未修改任何实现代码 / schema / 规格正文 / README / `AGENTS.md` / fixture / 锁文件 / `scripts/check.mjs`**；**探针全在 `workspace/audit40/`（已 gitignore）→ `git status --short` 为空**。
+
+🔎 **本轮的一句话**：**T11 这一棒是真做了的** —— 我用**自建探针**把被审方声称的每一条口径都复现了一遍，连**真 ffmpeg 端到端**都跑了（帧率映射、720p、**无音轨**、失败保留原片，全部成立）；
+但这一棒把**两件此前没人核对过的事**摆到了台面上：① **帧率策略与数据契约互斥**（29.97 / 23.976 的源按策略产出的包**过不了 schema**）—— 这不是「代价」，是**红线冲突**，必须走 `AGENTS.md` §11 三步；② **四个守卫一个生产调用方都没有** —— 计划与实施记录把它们写成「已实现的守卫」，实际上**只有测试在调**（**登记了 ≠ 会被做 ≠ 会被验**）；
+外加一条**处置顺序**与模块自己登记的不变式相反（**先删后写日志** → 原片没了而留痕也没了）。
+**这三条 P2 都不阻塞 T12（节拍）开工**，但**必须在 T14（transform，第一个消费帧率的环节）开工前清完**；其中 **AM2 是数据契约决策**，必须走「方案 → schema → 重新生成 → 代码」，**不能只在代码里改**。
+
+---
+
+## 0.57 本轮结论摘要与**施工指令**（第四十轮 · T11 批次的实施审计）
+
+### 0.57.1 一句话结论 + **施工指令**
+
+**T11 ✅ 通过 → 可以进 T12。**
+
+被审方声称的**每一条可测口径**我都实测复现了（§0.57.2 逐条），**没有一条是「读文档说通过」**；**真 ffmpeg 端到端**我亲自跑了（本机有真 ffmpeg，被审方的可选集成用例我也开环境变量跑过 → **1 passed**）。
+**但新发现 3 条 P2 + 8 条 P3**（§2O）：
+
+- **AM2（P2）** —— 帧率策略 ↔ `choreo.fps: integer` **互斥**（**跨层红线冲突**）
+- **AM1（P2）** —— 四个守卫**无任何生产调用方**
+- **AM3（P2）** —— 原片处置**先删后写日志**（与模块自己登记的不变式相反）
+- **AM4 ~ AM11（P3）** —— 源片判据漏后缀 / 空档口径未进规格 / `stage_rotation` 未校验 / 正则 `$` 锚点 / `.gitattributes` 未覆盖 `*.py` / README 写死编号 / 集成测试吞异常 / 凭证名未强制 ASCII
+
+**下一棒 = T12（`audio.py` + `beats.py`）可以开工**；准入清单见 **§7R.1**（13 条）。
+**三条 P2 的清账期限**：**AM3 立即**（几行 + 一条用例）；**AM1 / AM2 在 T14 开工前**（AM2 必须走 §11 三步）。
+
+### 0.57.2 实施方声明 vs 本轮实测（**逐条核对 · 真闭环 / 过度声称 / 不实**）
+
+| # | 实施方声明 | 本轮实测（**自建探针**） | 判定 |
+|---|---|---|---|
+| 1 | `workspace/` 三块布局（jobs / materials / staging） | `ensure_layout()` → 三块都建；**`quarantine/` 默认不存在** ✅（第四块仅显式可选） | ✅ **真闭环** |
+| 2 | 「jobs/ 与 materials/ **严格分离**的守卫」 | 守卫**存在且我调用时行为正确**（`.mp4` → `SourceLeakError`）；但**全仓没有任何生产调用方**（只有测试在调） | ⚠️ **过度声称**（**AM1 · P2**） |
+| 3 | 授权凭证在 `materials/<id>/license/` + 守卫 | 位置 ✅（目录树实测）；反例（`jobs/<id>/license/`）→ `LicensePlacementError` ✅；**守卫同样无生产调用方** | ⚠️ **真闭环但接线缺失**（**AM1**） |
+| 4 | 素材 id / 作业 id 校验（防目录穿越） | `..` / `../evil` / `..\\evil` / `a/../../b` / `C:\\Windows\\evil` / `/etc/passwd` / 含 NUL 的 id **全部被拒** ✅；但**尾随换行**的 id **被接受** | ⚠️ **过度声称**（**AM7 · P3**） |
+| 5 | 原片处置两口径（用完即删 / 隔离存储） | 默认 `delete` → 原片删掉 + `job_logs.jsonl` 记录**删了哪个文件** ✅；`quarantine` → 隔离 + `access.log` ✅；**但处置顺序是「先删后写日志」** | ⚠️ **过度声称**（**AM3 · P2**） |
+| 6 | §5.5.0 帧率映射 | 我按 §5.5.0 原文**独立推导期望值**后逐档比对：**24 / 24.9 / 25 / 29.97 / 30 / 40 / 48 / 49.9 / 50 / 50.0001 / 59.94 / 60 / 120 全部命中**（含 3 档规格未定义的空档） | ✅ **真闭环**（表本身） |
+| 7 | （帧率表的后果） | **产物与契约互斥**：`fps=29.97` / `23.976` → **ajv 拒绝**（`must be integer`）+ **Pydantic 拒绝**（`int_from_float`） | ❌ **跨层冲突**（**AM2 · P2**） |
+| 8 | 25~50 空档判「原样」 | **读法成立**（§5.5.0 只在「≥ 50」一档规定改动，其余都是「原样」→「原样」是唯一不引入无意义转帧的读法）；**但该口径没写进 `实施方案.md` §5.5.0** | ⚠️ **裁决成立 · 规格缺一档**（**AM5 · P3**） |
+| 9 | ffmpeg argv 纯函数（`scale=-2:720` + `libx264` + `crf=18` + `-an` + `fps=`） | argv 逐项核对 ✅；**真 ffmpeg 实跑**：960×720 h264、**音频流 = 0**（源有 1 条）✅ | ✅ **真闭环** |
+| 10 | ffmpeg 缺失 / 非零退出 → 明确抛错，不静默降级 | 显式路径不存在 → `FfmpegNotFoundError` ✅；真 ffmpeg 喂坏文件 → `TranscodeError` ✅ | ✅ **真闭环** |
+| 11 | `resolve_binary`：显式 > `DANCETOOL_FFMPEG` > PATH，**权威不回退** | env 指向不存在 → **抛错不回退** ✅；explicit 指向不存在 → **抛错不回退** ✅；无 env 时才走 PATH ✅ | ✅ **真闭环** |
+| 12 | 来源 = 本地拷贝 / 直链下载，下载器**可注入** | `SourceSpec` 只收 `http/https/file` ✅；注入假 opener ✅（**不联网**） | ✅ **真闭环** |
+| 13 | `stage_rotation` 四档 + 自定义 + 2π 规约 | **front 0 / dancer_left +π/2 / back π / dancer_right −π/2**（与 `AGENTS.md` §3.1 逐字一致）✅；NaN/inf → `ValueError` ✅；双给/都不给 → `ValueError` ✅；2π 规约 ✅ | ✅ **真闭环** |
+| 14 | 档位名一律「舞者左侧 / 舞者右侧」 | 四条 label **无「舞台左 / 右」**、**无「观众」**；代码与注释**未**把 `dancer_left` 解释成舞台侧 / 观众侧 | ✅ **真闭环** |
+| 15 | `ingest()` 编排 + `ingest.json` | 编排顺序正确（取源 → 转码 → 处置 → 落元数据）✅；但 `stage_rotation` **入口不校验** → `NaN` 直达 `ingest.json` | ⚠️ **过度声称**（**AM6 · P3**） |
+| 16 | 转码失败时原片一律保留 | 注入失败 → `TranscodeError` ✅、**原片仍在** ✅、**无 `ingest.json`** ✅、**无删除日志** ✅ | ✅ **真闭环** |
+| 17 | 单测不联网、不依赖真 ffmpeg | 全部走注入的 opener / runner ✅；**可选集成用例默认跳过** ✅（我开 `DANCETOOL_RUN_FFMPEG_TESTS=1` 实跑 → **1 passed**） | ✅ **真闭环** |
+| 18 | 门禁 19 通过 / 2 跳过 / 0 失败 | **逐字一致**（`node scripts/check.mjs` 退出码 **0**）✅；**全新 clone** 里同样 19/2/0 且工作树干净 ✅ | ✅ **属实** |
+| 19 | pytest 80 passed / 1 skipped；ruff format / lint 全绿 | **逐字一致**（80 passed / 1 skipped / 13 files already formatted / All checks passed）✅ | ✅ **属实** |
+| 20 | 数据契约零变化 | `git diff 10ffe38..HEAD -- schema/ packages/material/ scripts/check.mjs AGENTS.md 实施方案.md uv.lock services/pipeline/pyproject.toml` → **0 行**；`schema_version` 仍 **1** | ✅ **属实** |
+| 21 | 未新增任何依赖（下载用标准库 `urllib`） | `services/pipeline/pyproject.toml` **未动**（依赖仍只有 `pydantic`）；`uv.lock` **未动**；`urllib.request` 是标准库 ✅ | ✅ **属实** |
+| 22 | R20 / §5 规则 9（不批量抓取）、R1/R2/R4（不引模型）、R16/R21（不公网化） | 全仓扫描：**无** yt-dlp / torch / tensorflow / onnx / mediapipe；`pipeline/src` **无** socket / uvicorn / FastAPI / `0.0.0.0`；**无**硬编码机器路径 ✅ | ✅ **属实** |
+| 23 | 「目录树实测：materials/ 里的视频文件 = `[]`，jobs/ 里 = `['proxy.mp4','source.mp4']`」 | 我重跑：`materials/` 视频 **[]** ✅；`jobs/` 视频 `['proxy.mp4']`（原片已删，故**没有** `source.mp4`）—— **与声明的快照时点一致**（声明是删除**前**的树） | ✅ **属实**（时点差异已核） |
+| 24 | 附录 P.1「只登记实施方做了什么」+ 第三十五 ~ 三十九轮原文一字未改 | `git diff 10ffe38..HEAD -- AUDIT.md` → **+103 −0**，**全部追加在文件末尾**（附录 P.1）；历史各轮原文 **0 行改动** ✅ | ✅ **属实**（**无 AJ3 式不实陈述**） |
+| 25 | 自报未做：ffprobe 探测 / yt-dlp / `quarantine/` 清理 / DB 表 / 素材登记 / AL1 | 逐条核实**属实**（`FFPROBE_ENV_VAR` 只定义未用；无 yt-dlp；无 DB 代码；AL1 未动）✅ | ✅ **属实** |
+
+### 0.57.3 任务级结论
+
+| 任务 | 结论 | 依据 |
+|---|---|---|
+| **T11 · `pipeline/store.py`** | 🚧 **有条件通过** | 布局 / 守卫函数 / 凭证位置 / id 校验 / 两口径**行为全部实测正确**；但**守卫无生产调用方**（**AM1**）、**处置顺序**与登记的不变式相反（**AM3**）、**源片判据漏后缀**（**AM4**） |
+| **T11 · `pipeline/ingest.py`** | 🚧 **有条件通过** | 帧率表 / argv / 抛错 / 解析顺序 / 下载 / 四档机位 / 编排**全部实测正确**（含**真 ffmpeg 端到端**）；但**帧率策略与契约互斥**（**AM2**）、空档口径**未进规格**（**AM5**）、`stage_rotation` 未校验（**AM6**） |
+| **T11 · 单测（不联网 / 不依赖真 ffmpeg）** | ✅ **通过** | 80 passed / 1 skipped；**测试确实不联网**（注入式）；反例用例真实存在（我用**自己的**探针复现了它们的判据） |
+| **T11 · 文档同步** | ✅ **通过** | 附录 B 的阶段 ① 收口登记**引用**第三十九轮判据表（未复制全文）；README **只写指针**；附录 P.1 **只登记实施方做了什么**；历史各轮原文未改 |
+| **T11（整体）** | ✅ **通过** | 自身范围逐条实测闭环 + 契约零变化 → **可以进 T12** |
+| **T12（下一棒）** | 🚧 **有条件通过**（可以开工） | 前置：**AM3 立即清**；**AM1 / AM2 在 T14 开工前清**（AM2 走 §11 三步）。清单见 §7R.1 |
+
+### 0.57.4 **边界**核对（逐项）
+
+- **审计方只读**：本轮**未改任何实现代码 / schema / 规格正文 / README / `AGENTS.md` / fixture / 锁文件 / `scripts/check.mjs`**；只写 `AUDIT.md` + **因审计动作而过期的指针**（计划头部一句 + 附录 B 的 T11 状态标记）。
+- **探针**：全在 `workspace/audit40/`（已 gitignore）；**全新 clone** 放在 `workspace/audit40/clone` 与 `clone2`（同样 gitignore）→ **结束前已清理**。
+- **变异**：本轮**没有改任何被审文件**（只做「只读调用 + 注入假实现」的探针），因此**无需 `git checkout --` 还原**；末尾 `git status --short` **为空**。
+- **未采信**：被审方的「实测」一律以**我自己的探针输出**为准；被审方单测里的断言我只当作「证据的线索」，**逐条重跑**。
+
+## 2O 第四十轮新发现（逐条 · **AM1 ~ AM11** · 2026-12-27）
+
+### AM1 〔P2〕「jobs↔materials 严格分离」与「凭证位置」的**四个守卫，全仓没有任何生产调用方**
+
+- **触发条件**：任何一条把源片写进 `materials/` 的路径（例：T19 的素材登记、或者将来图方便的「导入即登记」入口）。
+- **观察 / 推断的影响**：`assert_source_not_in_materials` / `assert_materials_clean` / `assert_license_not_in_jobs` / `assert_license_in_materials` **不会被执行** → `AGENTS.md` §6「禁止把 `jobs/` 里的源片复制进 `materials/`」在**运行期没有牙**；而计划头部与 T11 实施记录把它们写成「**已实现的守卫**」→ **登记了 ≠ 会被做 ≠ 会被验**（本项目最贵的那类洞）。
+- **证据**：全仓 `grep` 的命中**只有三处**：`store.py` 的定义（`services/pipeline/src/pipeline/store.py:318/331/343/357`）、`services/pipeline/tests/test_store.py` 的 **10 处**、以及计划 / 附录的**散文**。`pipeline.store` / `pipeline.ingest` 的 **import 方也只有测试**（唯一的内部引用是 `ingest.py:52` 自身引 `store`）。**没有一条生产路径调用它们。**
+- **落点**：`services/pipeline/src/pipeline/store.py` + 调用侧（谁在「导入完成 / 素材登记」时该调守卫，就把守卫接在那里）；并补**一条「守卫会被调用」的断言**（变异：删掉那行调用 → 断言变红）。
+- **级别理由**：红线条文（`AGENTS.md` §6 + §5 规则 2）在运行期**不可执行**，且实施记录**把它当成已达成**（过度声称）。
+
+### AM2 〔P2〕帧率策略（§5.5.0 + 本棒自选的「25~50 空档 → 原样」）与 `schema` 的 **`choreo.fps: {"type":"integer"}`** **互斥**
+
+- **触发条件**：源视频帧率是 **29.97**（NTSC 电视 / 压制源）或 **23.976**（film）—— `resolve_target_fps` 按 §5.5.0 与本棒裁决返回**原样**（29.97 / 23.976）。
+- **观察 / 推断的影响**：包内 `choreo.fps = 29.97` → **ajv 整包校验拒绝**（`must be integer`）→ `SchemaValidationError`；**Pydantic 模型同样拒绝**（`int_from_float`）→ 素材在**组装 / 入库边界**被拒（不是渲染期才发现）。也就是说，实施方登记为「代价」的「包内 `choreo.fps` 可能不是整数」，**其实是数据契约违规**（`AGENTS.md` §3.5 的必填字段 + `schema/material.schema.json` 唯一真相源）。
+  ⚠️ 顺带暴露：**§5.5.0 的「< 25 fps → 原样」那一行**（**本棒之前就有**）同样会产出 23.976 → **这条冲突是规格与契约的老账，T11 把它变成了可达路径**。
+- **证据**：
+  - `schema/material.schema.json:178-183` → `"fps": {"type": "integer", "minimum": 1, "maximum": 240}`；
+  - `services/pipeline/src/pipeline/generated/material_models.py:415-419` → `fps: Annotated[int, Field(..., ge=1, le=240)]`；
+  - `packages/material/src/core/material.types.ts:214` → `fps: number`（**第三种说法**：TS 投影比 schema 宽 —— 这是「静态投影会丢约束」的已知取舍，不算本条的问题）；
+  - **我的探针**（`workspace/audit40/probe4.cjs` 用**仓库自带的 ajv 8.20.0 / draft 2020-12**）：`fps=30 → 通过`、`40 → 通过`、`48 → 通过`、`60 → 通过`；**`fps=29.97 → 拒绝：["must be integer"]`**、**`fps=23.976 → 拒绝：["must be integer"]`**；
+  - **我的探针**（`workspace/audit40/probe4.py` 用**仓内生成的 Pydantic 模型**）：`fps=29.97 → ValidationError: int_from_float @ ('choreo','fps')`、`23.976 → 同`、`30/40/48 → 通过`。
+- **落点（**数据契约决策，不是代码里改一行**）**：
+  1. **`实施方案.md` §5.5.0** 回填「25 ~ 50 空档」一档（见 **AM5**），并与 schema 对齐；
+  2. **二选一**：**① 策略侧** —— 帧率策略**永远产出整数**（29.97 → 30、23.976 → 24），并**登记由此产生的 0.1% 时间基漂移**（转码与包必须同源，否则节拍与画面会漂）；**② 契约侧** —— `schema` 的 `fps` 放宽为 `number`（v1 未发布 → 按 `AGENTS.md` §3.4 规则 2 的例外处理，**不递增 `schema_version`**，但必须**重新生成** TS 类型与 Pydantic 模型，并复核「`duration = frame_count / fps`」的容差口径）；
+  3. 无论哪一案，**必须补一条跨层断言**：**帧率策略的输出必须能过 schema 校验**（把这条钉在单测里，AM2 就不可能复发）。
+  ⚠️ 按 `AGENTS.md` §11 的顺序：**先改 `实施方案.md` → 再改 schema / 红线（若触及）→ 最后改代码**。
+- **级别理由**：这是**跨层红线冲突**（规格 / schema / 生成物 / 代码四层各说各话），且落到包里就是**非法数据** —— 正是本项目最贵的那类洞。
+
+### AM3 〔P2〕原片处置是「**先删后写日志**」，与本模块自己登记的不变式相反
+
+- **触发条件**：`unlink()` 成功、但**作业日志写盘失败**（磁盘满 / 权限 / 进程被杀 / 机器断电）。
+- **观察 / 推断的影响**：**原片已经没了，而系统里没有任何记录说它被删过** → 既是 `AGENTS.md` §5 规则 4「今天不记两年后补不上」的反面，也是模块自己写下的那条代价（「默认口径下原片**不可追溯**」）的**最坏形态** —— 连「删过」都查不到。
+- **证据**：
+  - `services/pipeline/src/pipeline/store.py` 的**模块 docstring** 写着：「代价（据实登记）：默认口径下原片**不可追溯** → 因此删除日志必须**先落盘再删**」；
+  - 而 `dispose_original()` 的 DELETE 分支实际顺序是 `source_path.unlink()` → **之后**才 `_append_jsonl(job_log, …)`；
+  - **我的探针**（`workspace/audit40/probe2.py`）：把 `store._append_jsonl` 换成抛 `OSError` 的假实现 → `dispose_original` 抛错，而 **「原片是否已被删除? True」**、**「job_logs.jsonl 存在? False」** → **实测复现**。
+- **落点**：`store.py` 的 DELETE 分支改成「**先落盘（意图记录：准备删谁）→ 再删 → 再补一条结果记录**」；并补**一条反例用例**（「日志写失败时**原片仍在**」）。
+- **级别理由**：代码**与本模块自己登记的不变式相反** → 读者会相信一个**并不存在**的保证；触发窗口窄，但后果是「静默地删掉了用户的原片」。
+
+### AM4 〔P3〕「源片判据」是**后缀白名单**，漏掉真实相机原始格式
+
+- **触发条件**：源片是 **`.mxf`**（索尼 XAVC）/ **`.mts` / `.m2ts`**（AVCHD）/ `.ts` / `.3gp` / `.ogv` / `.vob` / `.wmv` / `.rm` → 被复制进 `materials/<id>/`。
+- **观察 / 推断的影响**：`assert_materials_clean()` **放行** → 「源片绝不进 materials」**不报错**（守卫给的是**假安全感**）。
+- **证据**：`store.py` 的 `VIDEO_SUFFIXES` 只有 9 个后缀；**我的探针逐个放进去**（同一个 `materials/<id>/` 目录）：`source.mp4` → 命中 ✅、`source.avi` → 命中 ✅、`source.MP4` → 命中 ✅（大小写不敏感 ✅）；而 **`.mxf` / `.mts` / `.m2ts` / `.ts` / `.3gp` / `.ogv` / `.vob` / `.wmv` / `.rm` 全部「未命中（放行）」**。
+- **落点**：`store.py` 的 `VIDEO_SUFFIXES`（补真实相机 / 容器格式）+ 一条**逐后缀**的反例用例。
+- **说明**：本条**独立于 AM1** —— 即使把守卫接上线，这个洞仍在；**两条要一起修**。
+
+### AM5 〔P3〕25 ~ 50 fps 的空档口径**没有进 `实施方案.md` §5.5.0**（只活在代码 docstring + 计划 + 附录）
+
+- **触发条件**：任何人 / 任何实现**只按 §5.5.0 的三行表**去实现帧率映射（下一个消费帧率的环节是 **T14 transform**）。
+- **观察 / 推断的影响**：§5.5.0 **没有「25 < fps < 50」这一档** → 该口径**只活在** `ingest.py` 的 docstring、计划头部与 `AUDIT.md` 附录 P.1 → **唯一真相源缺一档**（AH6 / AH8 / AE6 同族：口径只活在代码里）。
+- **证据**：
+  - 在 `实施方案.md` 里搜「25 ~ 50」「空档」→ **命中 0 处**；§5.5.0 的表只有三行（≥50→60 / 25·30→原样 / <25→原样）；
+  - 在 `services/pipeline/src/pipeline/ingest.py` 里搜同样两个词 → **命中**（模块 docstring + 函数 docstring）。
+- **裁决（我的独立判断）**：实施方选「**原样**」**成立** —— §5.5.0 只在「≥ 50」一档规定了改动，其余各档都是「原样」，因此**「原样」是唯一不引入无意义转帧的读法**（代价：包内 fps 可能不是整数 —— 但这个代价被 **AM2** 放大成了契约冲突）。
+- **落点**：`实施方案.md` §5.5.0 **加一行**（含「29.97 / 40 / 48 → 原样」与「代价」），按 `AGENTS.md` §11 三步走（方案 → 红线（若触及契约）→ 代码）；**同时**注明「**T14 必须复用 `pipeline.ingest.resolve_target_fps`，不得自行实现帧率映射**」。
+
+### AM6 〔P3〕`ingest()` **不校验** `stage_rotation` → `NaN` 可直达 `ingest.json`
+
+- **触发条件**：调用方把 `stage_rotation=float("nan")` 传给 `ingest()`（`resolve_stage_rotation()` 的非有限数校验**被绕开**，因为 `ingest()` 根本不调它）。
+- **观察 / 推断的影响**：`ingest.json` 里写出 `"stage_rotation": NaN` → **Python `json.loads` 接受**（宽松）而 **JS `JSON.parse` 直接抛 SyntaxError** → 几层各说各话：下游 Node 侧读这个文件会崩；Python 侧则会把 `NaN` **一路带进坐标 / 朝向计算**（→ 渲染出 NaN 坐标）。
+- **证据**：**我的探针** → `ingest.json` 片段 `"stage_rotation": NaN,`；`json.loads` **通过**；`node -e "JSON.parse(...)"` → **拒绝（SyntaxError）**。
+- **落点**：`services/pipeline/src/pipeline/ingest.py` 的 `ingest()` 入口，对 `stage_rotation` 复用 `normalize_angle()` 的同一套校验（非有限数 → 抛错）。
+
+### AM7 〔P3〕标识符正则用 `$` 锚点 → **尾随换行**的 id 被接受
+
+- **触发条件**：`job_id = "job\n"` 或 `material_id = "song__type__edit01\n"`。
+- **观察 / 推断的影响**：Python 正则的 `$` **也匹配字符串末尾换行之前** → 这两个 id **通过校验** → `materials/<id>/` 的**目录名可以带一个换行**（NTFS 允许控制字符）→ 目录名 / 日志 / 路径比对会出现「**看起来一样、其实不同**」的 id（同一个素材的两个 id 在人眼里无法区分）。
+- **证据**：**我的探针** → `job_id='job\n'` **接受**（`'job\r\n'` 被拒 → 正好证明是 `$` 的语义）；`material_id='song__type__edit01\n'` **接受**；而 `'..'` / `'../evil'` / `'..\\evil'` / `'a/../../b'` / `'C:\\Windows\\evil'` / `'/etc/passwd'` / 含 NUL 的 id / `'job '` / `'-'` **全部被拒** ✅（穿越防线本身是好的）。
+- **落点**：`store.py` 的 `JOB_ID_PATTERN` / `MATERIAL_ID_PATTERN` 改用 `\Z`（或 `re.fullmatch`）。
+- **附带（不单列一条）**：`edit[0-9]{1,3}` 接受 `edit1` / `edit000`（§6 的 `editNN` 字面是两位）—— 口径宽松无害，**登记备查**。
+
+### AM8 〔P3〕`.gitattributes` **未覆盖 `*.py`** → 「入库 blob 是 LF」只是本机配置的副产品
+
+- **触发条件**：任何一次由 `core.autocrlf` **不同**的机器提交的 `.py` 改动。
+- **观察 / 推断的影响**：`.gitattributes` 只钉了 `*.bin` / fixture JSON / 两个生成物 → **手写 Python 的行尾在仓库层面没有任何约束**；「入库 blob 是 LF」是**提交者本机 `core.autocrlf=true`** 的 clean filter 在 `git add` 时把 CRLF 转成 LF 的**副产品**，不是仓库的保证（与审计 **AD3** 的病灶同族 —— 那一侧已用 `text eol=lf` + 一条契约测试钉死，**手写 Python 这一侧没有**）。
+- **证据**：
+  - `git check-attr text eol -- services/pipeline/src/pipeline/store.py` → `text: unspecified` / `eol: unspecified`（对照：`generated/material_models.py` → `text: set` / `eol: lf`）；
+  - **我自己复算 blob sha**（`git cat-file` 原始字节 + 手工 `sha1("blob %d\0" + content)`）→ **当前 13 个被跟踪的 `.py` blob 全部无 CR**（`store.py` CR=0 / LF=506 等）→ **实施方「入库 blob 归一为 LF」的说法属实** ✅；
+  - **全新 clone**（CRLF 检出态）：`clone` → `status --porcelain` **为空** → `uv sync --offline` → `ruff format --check` / `ruff check` / `pytest -q`（80 passed / 1 skipped）→ **`status --porcelain` 仍为空** → 再跑**完整** `node scripts/check.mjs`（**19 通过 / 2 跳过 / 0 失败**）→ **`status --porcelain` 仍为空** ✅。
+- ⚠️ **诚实记账（不夸大）**：我**尝试**复现 AD3 的「假 M」：在克隆里把 `core.autocrlf` 设为 `false` 提交一个 **CRLF** 的 `.py`（实测 blob CR=2 / LF=2）→ 再克隆到 `autocrlf=true` 的机器（工作树 CRLF）→ `status --porcelain` **为空**、`diff --stat` **为空**；再**只改 mtime** 强制内容比对 → **仍然干净** → **我没能复现假 M**。因此本条**只登记「契约未声明」**，**不声称**「假 M 必然复发」。
+- **落点**：`.gitattributes` 加 `*.py text eol=lf`（**实测 13 个 blob 已是 LF → 加这一条不产生任何 blob 变更**，只有 Windows 检出态从 CRLF 变 LF）+ 一条行尾契约测试（照 `services/pipeline/tests/test_generated_line_endings.py` 的写法：**入库 blob 本身无 CR**）。
+
+### AM9 〔P3〕`README.md` 现状段**写死**了未清项的编号清单
+
+- **触发条件**：下一轮审计新增任何编号（**本轮已新增 AM1 ~ AM11**）。
+- **观察 / 推断的影响**：`README.md` 写「**未清项台账**（AG2 / AH3 / AH4 / AH10 / AI1 / AI2 / AL1 ~ AL4）见 `AUDIT.md` **§7Q.3**」→ 这份编号清单**必然漂移**，而且它指向的是**上一轮**的 §7Q.3（**陈旧指针**）—— 与 `AGENTS.md` 头部「**不写死版本号 / 指针**」的纪律同族。
+- **证据**：`README.md` 现状段（本批新增的 6 行）原文。
+- **落点**：那一行改成**只留指针**（「未清项台账见 `AUDIT.md` 最新一轮的台账」），**不列编号**；**顺带**在 T12 开工时把「T12 ~ T18 尚未开工」更新为当前状态。
+
+### AM10 〔P3〕可选集成测试把**任何**异常都变成 skip
+
+- **触发条件**：`resolve_ffmpeg_path()` 抛出**非** `FfmpegNotFoundError` 的异常（代码 bug / 权限错误 / 路径异常）。
+- **观察 / 推断的影响**：`_ffmpeg_or_skip()` 用 `except Exception` → **跳过而不是失败** → 该用例变成「**永远绿**」（门禁假绿的一种：把「环境不满足」与「代码坏了」混成一类）。
+- **证据**：`services/pipeline/tests/test_ingest_ffmpeg_integration.py:28-33`。
+- **落点**：只捕 `FfmpegNotFoundError`（其余照常失败）。
+
+### AM11 〔P3〕授权凭证的**文件名未强制 ASCII**
+
+- **触发条件**：调用方用中文名（如 `授权邮件.pdf`）写进 `materials/<id>/license/`。
+- **观察 / 推断的影响**：`AGENTS.md` §5 规则 4 要求凭证**文件名一律 ASCII**（包内只记**包内相对路径**）→ 当前 `Workspace.material_file()` / `job_file()` **只校验「单段文件名」**，**不校验 ASCII** → 将来包内记的相对路径可能含非 ASCII（与「文件名一律 ASCII」的登记相抵）。
+- **证据**：`store.py` 的 `material_file` / `job_file` 实现（只挡 `/`、`\`、空串、`.`、`..`）；**我的探针**：`material_file` 接受 `授权邮件.pdf`。
+- **落点**：`store.py` 增加一个 `license_file()`（**强制 ASCII + 单段**），或在本模块 docstring 里写明「ASCII 由调用方保证」并补一条断言。
+
+---
+
+## 3O 第四十轮**跨文件状态**（实测 · 探针全在 `workspace/audit40/`，已清理）
+
+| 检查面 | 实测 |
+|---|---|
+| **提交序列** | `3398367` → `e8e2b00` → `9787f93` → `4c6f839`（父 = `10ffe38`）✅ 与派活一致 |
+| **是否 push** | **未 push**：`git branch -vv` → `main 4c6f839 [origin/main: ahead 39]` ✅ |
+| **契约零变化** | `git diff 10ffe38..HEAD -- schema/ packages/material/ scripts/check.mjs AGENTS.md 实施方案.md uv.lock services/pipeline/pyproject.toml` → **0 行** ✅（`schema_version` 仍 **1**；`JOINTS` 顺序未动；fixtures 既有内容未动） |
+| **依赖卫生** | `services/pipeline/pyproject.toml` **未动**（依赖仍只有 `pydantic>=2.14`）；`uv.lock` **未动**；下载用标准库 `urllib` ✅；**无**研究许可 / 非商用模型依赖 ✅ |
+| **模型 / 抓取 / 公网痕迹** | `services/` 全量扫描：**无** yt-dlp / torch / tensorflow / onnx / mediapipe（mediapipe 属 T13）；`pipeline/src`：**无** socket / uvicorn / FastAPI / `0.0.0.0` / `127.0.0.1` 监听 ✅（R16 / R21） |
+| **硬编码机器路径** | `services/pipeline` 全量扫绝对路径 → **0 命中** ✅（本机 PATH 里的 ffmpeg 是**发现结果**，不是代码里写死的值） |
+| **异常卫生** | 全仓 `except\s*:` / `except Exception` → **只有 1 处**：`test_ingest_ffmpeg_integration.py:30`（**AM10**）；**无** `except Exception: pass` ✅ |
+| **门禁（本仓）** | `node scripts/check.mjs` → **19 通过 / 2 跳过 / 0 失败**，退出码 **0** ✅；跳过项**打印了原因**（parity / 线上渲染器）✅；**待落地门禁 ⑫ 在输出里可见** ✅ |
+| **门禁（全新 clone）** | `git clone` → `status --porcelain` **空** → `uv sync --all-packages --locked --offline` OK → ruff format / ruff check / `pytest -q`（**80 passed / 1 skipped**）→ **`status --porcelain` 仍空** → `node scripts/check.mjs` → **19 / 2 / 0** → **`status --porcelain` 仍空** ✅ |
+| **单测（本仓）** | `uv run pytest -q` → **80 passed, 1 skipped**，退出码 0 ✅；`ruff format --check services scripts` → **13 files already formatted**；`ruff check services scripts` → **All checks passed!** ✅ |
+| **可选集成用例** | `DANCETOOL_RUN_FFMPEG_TESTS=1` → **1 passed** ✅（本机有真 ffmpeg） |
+| **守卫接线** | 四个守卫的调用方**只有测试**（10 处）→ **无生产调用方** ❌（**AM1**） |
+| **pipeline 的消费者** | `grep "from pipeline|import pipeline"` → **只有 `services/pipeline/tests/*`**（本棒是纯库，尚无上层消费者）→ 这解释了 AM1，也说明 **AM1 的修复落在「接线」而不是「函数」** |
+| **行尾** | `.gitattributes`：**无 `*.py` 规则**；13 个 `.py` blob **全部 LF**；clone 工作树 `store.py` = **CRLF**、生成物 = **LF**（**AM8**） |
+| **文档纪律** | `AUDIT.md` diff = **+103 −0**（全部追加在末尾的附录 P.1）→ 历史各轮原文**未改** ✅；附录 B：T01 ~ T10.5 = `[x]`、T11 = `[~]`、T12 = `[ ]` ✅；README **只写指针** ✅（但编号清单写死 → **AM9**） |
+| **工作树** | `git status --short` → **空** ✅ |
+
+---
+
+## 4.0O 落点台账（第四十轮 · **AM1 ~ AM11**）
+
+| 编号 | 级别 | 一句话 | 落点（改哪个文件 / 哪一节） |
+|---|---|---|---|
+| **AM1** | **P2** | 四个守卫**无任何生产调用方**（登记 ≠ 会被做） | `services/pipeline/src/pipeline/store.py` + 接线侧；补「守卫被调用」的断言 |
+| **AM2** | **P2** | 帧率策略 ↔ `choreo.fps: integer` **互斥**（跨层红线冲突） | `实施方案.md` §5.5.0 + **schema 决策**（§11 三步）+ 跨层断言 |
+| **AM3** | **P2** | 原片处置**先删后写日志**（与登记的不变式相反） | `store.py` 的 DELETE 分支顺序 + 一条「日志写失败时原片仍在」的用例 |
+| **AM4** | P3 | 源片判据漏真实相机格式 | `store.py` 的 `VIDEO_SUFFIXES` + 逐后缀反例用例 |
+| **AM5** | P3 | 25~50 fps 空档口径**没进 §5.5.0** | `实施方案.md` §5.5.0（§11 三步）+ 注明 T14 必须复用 `resolve_target_fps` |
+| **AM6** | P3 | `ingest()` 不校验 `stage_rotation` → `NaN` 直达 `ingest.json` | `ingest.py` 的 `ingest()` 入口（复用 `normalize_angle`） |
+| **AM7** | P3 | id 正则 `$` 锚点 → 尾随换行的 id 被接受 | `store.py` 的两个正则改 `\Z` / `fullmatch` |
+| **AM8** | P3 | `.gitattributes` 未覆盖 `*.py`（行尾契约未声明） | `.gitattributes` + 一条行尾契约测试 |
+| **AM9** | P3 | README 写死未清项编号清单 | `README.md` 现状段（只留指针）+ T12 开工时刷新状态 |
+| **AM10** | P3 | 可选集成用例 `except Exception` → 异常变 skip | `test_ingest_ffmpeg_integration.py`（只捕 `FfmpegNotFoundError`） |
+| **AM11** | P3 | 授权凭证**文件名未强制 ASCII** | `store.py` 加 `license_file()`（ASCII + 单段）或登记「由调用方保证」 |
+
+---
+
+## 5O 最小动作清单（第四十轮 · **实施方照此办理**）
+
+1. **AM3（立即，几行 + 一条用例）**：`dispose_original()` 的 DELETE 分支改成「先落盘 → 再删 → 再补结果」；加一条「日志写失败时原片仍在」的用例。
+2. **AM2（**T14 开工前**，走 §11 三步）**：`实施方案.md` §5.5.0 回填 + **帧率二选一决策**（策略侧永远整数 / 契约侧放宽为 `number`）+ **重新生成**（若改 schema）+ **一条跨层断言**（策略输出必须能过 schema 校验）。
+3. **AM1（T14 开工前）**：把四个守卫接到**真实调用点**（导入完成 / 素材登记边界）+ 一条「守卫会被调用」的断言。
+4. **AM4 / AM6 / AM7 / AM10 / AM11（同一批 P3 顺手清）**：后缀集、`stage_rotation` 入口校验、正则 `\Z`、集成用例的异常类型、凭证名 ASCII。
+5. **AM5（与 AM2 同批）**：§5.5.0 的空档一行 + 「T14 必须复用 `resolve_target_fps`」。
+6. **AM8（文档 / 门禁批次）**：`.gitattributes` 加 `*.py text eol=lf`（**已实测：不产生任何 blob 变更**）+ 一条行尾契约测试。
+7. **AM9（下一批文档）**：README 只留指针。
+8. **AL1（P2）**：**本棒不适用**（T11 未碰 `player/**` 与 `scripts/check.mjs`）→ 仍挂在「**v1 首次发布前**」。
+
+---
+
+## 6O 本轮**未**审计的范围（明确记账，不装作审过）与**未验证项**
+
+- **未审计**：`services/tool-api/`、`services/tool-worker/`、`tool-web/`、`web/`（本棒**未改**，且 T11 与它们无调用关系）；**DB 表与素材登记（T19）**；**导出与发布（T18 / T26）**；**共享层（`packages/material/**`）** —— 本轮只**核对它未变**，未重新审计其实现。
+- **未验证项（如实登记）**：
+  - **真实直拍视频**的端到端导入（我只用 ffmpeg 合成的测试片，**没有真实素材**）；
+  - **源帧率自动探测**（ffprobe）—— **本棒未实现**（`FFPROBE_ENV_VAR` 只定义未用），`source_fps` 由调用方手填；
+  - **yt-dlp 形式的链接** —— 本棒只做直链；
+  - **跨机器 / 跨行尾配置**下的行尾行为（我只在本机 `core.autocrlf=true` 与一个对抗性克隆里实测，**未能复现假 M**）；
+  - **`quarantine/` 的清理策略**与**访问日志的长期留存**；
+  - **素材包层面的凭证登记**（包内相对路径 / ASCII / 不进 CDN —— 本棒只有目录，没有包）；
+  - **并发导入**（两个作业同时写同一 `workspace/`）与**大文件 / 长视频**的行为；
+  - **Windows 之外的平台**（路径大小写、符号链接、`resolve()` 语义）。
+
+---
+
+## 7R **下一棒的准入清单**（第四十轮 · **阶段 ② / T12**）
+
+### 7R.1 **T12**（`audio.py` + `beats.py`：librosa + downbeat 相位 DP + 8 拍成组 + 半拍不新增 `beats[]` 条目）—— **可以开工**
+
+- [x] **T11 ✅ 通过**（本轮逐条实测闭环 · §0.57.2）→ **T12 可以开工**
+- [ ] **AM3 先清**（原片处置顺序）—— **本棒开工前**
+- [ ] **不得自行实现帧率映射** —— T12 若需要包内 fps，**必须调用 `pipeline.ingest.resolve_target_fps`**（**AM2 / AM5**：不要在 T12 里把 fps 写死成整数，也不要在这里替 `schema` 做决定）
+- [ ] **拍序号 = `beats[]` 下标**（`AGENTS.md` §9：两者分叉会让 8 拍编号**整体错位且不报错**）
+- [ ] **半拍插入不新增 `beats[]` 条目**（只加 `annotations.cues`）—— 往 `beats[]` 插一项 = 后面所有拍序号 **+1**，「下标即序号」当场破掉
+- [ ] **`beats.beats[]` 至少 1 项**（`AGENTS.md` §3.5，审计 S4 收紧）；**`downbeats[]` 的每一项应当是 `beats[]` 中的一项**（硬校验 ⑫）
+- [ ] **8 拍成组规则**按 `实施方案.md` §5.5.2（**不得自创**）；`beats[].start/end` 是**绝对时间戳（秒）**
+- [ ] **音频中间产物（16k 单声道 wav）只落在 `jobs/`**、用完即删；**素材包不含音频**（R7 / §5 规则 2），音频**不进 CDN**（与 T11 的原片处置口径一致）
+- [ ] **librosa 是新增依赖** → 必须登记进 `services/pipeline/pyproject.toml`、`uv.lock` 同步更新、**许可检查**（librosa = ISC，允许商用；**不得**引入任何研究许可权重 —— R1 / R2）
+- [ ] **单测不得联网**：节拍单测必须用**合成音频**或仓内 fixture；**不得**下载任何东西
+- [ ] **确定性**：同一输入必须**逐位相同**（相位 DP 的初值 / 随机种子写死；不得引入未固定的随机源）
+- [ ] **红线**：T12 **不得**改 `schema/`、生成物、`packages/material/**`、`scripts/check.mjs`（若确需改 schema → **§11 三步**，且 v1 未发布故不递增 `schema_version`）
+- [ ] **AM1 / AM2 必须在 T14 开工前清完**（AM2 走 §11 三步）；**AL1 仍挂在「v1 首次发布前」**（本棒不适用）
+
+### 7R.2 **未清项台账**（本轮**独立复核**过状态；「未复核」= 本轮没动、不假装审过）
+
+| 编号 | 级别 | 一句话 | **本轮状态（实测）** | 何时清 |
+|---|---|---|---|---|
+| **AG2** | P2 | `@material/tool` 不在任何**依赖**门禁的扫描范围内 | ❌ **未清**（本批未动 `src/tool`；**本轮未复核**门禁 ⑯ 的可达图入口） | **阶段 ⑨ / T24 之前** |
+| **AH3** | P3 | `getRenderPlan()` / `getCameraPose()` 返回**内部对象本身** | ❌ **未清**（本批未动；**本轮未复核**） | 阶段 ② 或更早 |
+| **AH4** | P3 | 预览生成器落在门禁扫描范围之外，且**门禁从不运行它** | ❌ **未清**（本批未动；**本轮未复核**） | 阶段 ② / 门禁批次 |
+| **AH10** | P3 | 每帧重建整份渲染计划 + `applyPlan()` 逐件线性查表 | ❌ **未清**（本批未动；**本轮未复核**性能） | 阶段 ②（真实素材进管线后） |
+| **AI1** | P3 | 守门 ②「镜像视图里仍然在场」名不副实 | ❌ **未清**（门禁 ② 尚未实现，属条件启用；**本轮未复核**） | 阶段 ⑨ / parity 落地 |
+| **AI2** | P3 | 「61 = 60 + 1」的复现入口不在 CI 里 | ❌ **未清**（本批未动；**本轮未复核**） | 门禁批次 |
+| **AL1** | **P2** | 形态互异性断言只判「差异 > 0」→ 守不住「细骨真的透出来了」 | ❌ **未清**（**本棒不适用**：T11 未碰 `player/**` 与 `scripts/check.mjs`；**本轮未复核**门禁 ①） | **v1 首次发布前** |
+| **AL2** | P3 | AK9 登记的两个侧视数值来自两个不同视口且未标注 | ❌ **未清**（本轮未复核） | 下一批文档批次 |
+| **AL3** | P3 | 「真·缺依赖 → skip」的**可达性**未登记 | ❌ **未清**（本轮未复核） | 下一批文档批次 |
+| **AL4** | P3 | 环境残骸 `node_modules/playwright-core-moved`（gitignore 内） | ❌ **未清**（本轮未复核；实施方本机自行清理） | 实施方本机自行清理 |
+| **AM1** | **P2** | 四个守卫**无任何生产调用方**（登记 ≠ 会被做） | ❌ **新发现 · 未清** | **T14 开工前**（最迟 T19 素材登记前） |
+| **AM2** | **P2** | 帧率策略 ↔ `choreo.fps: integer` **互斥**（跨层红线冲突） | ❌ **新发现 · 未清** | **T14 开工前**（**必须走 §11 三步**） |
+| **AM3** | **P2** | 原片处置**先删后写日志**（与登记的不变式相反） | ❌ **新发现 · 未清** | **立即**（T11 整改批次） |
+| **AM4** | P3 | 源片判据漏真实相机原始格式 | ❌ **新发现 · 未清** | 与 AM1 同批 |
+| **AM5** | P3 | 25~50 fps 空档口径未进 `实施方案.md` §5.5.0 | ❌ **新发现 · 未清** | 与 AM2 同批 |
+| **AM6** | P3 | `ingest()` 不校验 `stage_rotation` → `NaN` 直达 `ingest.json` | ❌ **新发现 · 未清** | 下一批 P3 批次 |
+| **AM7** | P3 | id 正则 `$` 锚点 → 尾随换行的 id 被接受 | ❌ **新发现 · 未清** | 下一批 P3 批次 |
+| **AM8** | P3 | `.gitattributes` 未覆盖 `*.py`（行尾契约未声明） | ❌ **新发现 · 未清** | 文档 / 门禁批次 |
+| **AM9** | P3 | README 写死未清项编号清单 | ❌ **新发现 · 未清** | 下一批文档批次 |
+| **AM10** | P3 | 可选集成用例 `except Exception` → 异常变 skip | ❌ **新发现 · 未清** | 下一批 P3 批次 |
+| **AM11** | P3 | 授权凭证文件名未强制 ASCII | ❌ **新发现 · 未清** | 下一批 P3 批次 |
+
+---
+
+## 附录 Q：**本报告结尾 · 施工指令**（第四十轮）
+
+> ✅ **T11 ✅ 通过 → 可以进 T12**（工作区布局 / 原片处置 / 导入 / 转码 / 机位选择**逐条实测闭环**；**真 ffmpeg 端到端**我亲自跑了；**契约零变化**；门禁 **19 / 2 / 0**；pytest **80 / 1**）。
+> 🚧 **三条 P2 必须在 T14 开工前清完**，其中 **AM3 立即清**：
+> · **AM3（P2）** —— 原片处置**先删后写日志**（与模块自己登记的「日志必须先落盘再删」相反）→ **立即**（几行 + 一条用例）。
+> · **AM1（P2）** —— 四个守卫**无任何生产调用方**（**登记了 ≠ 会被做 ≠ 会被验**）→ **T14 开工前**（接线 + 一条「守卫会被调用」的断言）。
+> · **AM2（P2）** —— 帧率策略 ↔ `schema` 的 `choreo.fps: integer` **互斥**（29.97 / 23.976 的源产出的包**过不了 ajv 与 Pydantic**）→ **T14 开工前**，且**必须走 `AGENTS.md` §11 三步**（方案 → schema → 重新生成 → 代码），**不能只在代码里改**。
+> 📌 另有 **8 条 P3**（AM4 ~ AM11）：源片判据漏后缀 / 空档口径未进规格 / `stage_rotation` 未校验 / 正则 `$` 锚点 / `.gitattributes` 未覆盖 `*.py` / README 写死编号 / 集成用例吞异常 / 凭证名未强制 ASCII —— 随下一批一并清。
+> 📌 **AL1（P2）** 仍挂在「**v1 首次发布前**」（本棒不适用）。
+> ⚠️ 本轮**未验证**：真实直拍端到端 / ffprobe 帧率探测 / yt-dlp / 跨机器行尾 / DB 表与素材登记（T19）/ `quarantine/` 清理策略 / 并发导入 —— 逐条见 §6O。
+
+---
+
 # DanceTool 审计报告（第三十九轮 · 2026-12-27 · **AL1 ~ AL4** · **T10.5 批次的实施审计**）
 
 > ✅ **本轮结论：T10.5 ✅ 通过**（第三十八轮的两条 **P2** —— **AK1**（`both` ≡ `silhouette` 的**死形态**）与 **AK2**（门禁 ①「本机无 Edge → 整道跳过」，与 AF2 抵触）—— **逐条实测闭环**；**AK3 ~ AK10 八条 P3 全部清完**；**契约零变化 / 零越界**）。
