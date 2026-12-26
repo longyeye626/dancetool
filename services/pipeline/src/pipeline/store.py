@@ -1,0 +1,506 @@
+"""工作区布局与原片处置（阶段 ② · T11 · `pipeline/store.py`）。
+
+职责（实施计划 §1.2 的「**作业 ≠ 素材**」边界 + 方案 §5.3 的目录布局）：
+
+* `workspace/` 的三块布局：`jobs/<job_id>/`（作业，**用完即删**）、
+  `materials/<material_id>/`（素材，长期）、`staging/`（导出产物，待人工确认）；
+* **`jobs/` 与 `materials/` 严格分离** —— 源片（原始视频）**永不**进 `materials/`
+  （`AGENTS.md` §6 明文禁止；§5 规则 2「素材包不含原始视频」）；
+* **授权凭证目录** = `materials/<material_id>/license/`（`AGENTS.md` §5 规则 4：
+  凭证实体是**权属记录**，必须与素材同寿命 → **不进 `jobs/`**、**不进 CDN**）；
+* **原片处置**（`AGENTS.md` §5 规则 6「原始视频不进入长期库」）：两种口径 ——
+  **用完即删**（默认）/ **隔离存储 + 访问日志**。
+
+**本模块的口径裁决**（与方案 §5.3「转码成功后立即删除，只留 `proxy.mp4`」一致）：
+
+* **默认 = `delete`（用完即删）**：转码**成功后** `source.mp4` 立即删除；
+  只留 `proxy.mp4`（代理视频随作业留在 `jobs/`，**不进素材包、不发布**）。
+  删除动作写**作业日志**（谁 / 何时 / 删了哪个文件）→ `jobs/<job_id>/job_logs.jsonl`。
+* **可选 = `quarantine`（隔离存储 + 访问日志）**：原片移到
+  `workspace/quarantine/<job_id>/` 并追加**访问日志**。
+  ⚠️ `quarantine/` 是 `AGENTS.md` §6 三块布局之外的**第四块**，
+  **默认口径下它根本不存在**；它一旦存在，就意味着「本机还留着一份原片」
+  → 必须同时有清理策略与访问日志（本模块提供访问日志）。
+* **代价**（据实登记）：默认口径下原片**不可追溯**（转码失败或事后有争议时回不到源片）
+  → 因此删除日志必须**先落盘再删**，且**转码失败时原片一律保留**（不删）。
+
+**纯函数优先**：本模块的路径构造全部是**纯函数**（不读时钟、不联网、不读环境变量），
+`job_id` / `material_id` 由调用方传入；只有「处置」这类动作才落盘。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Final
+
+__all__ = [
+    "DisposalRecord",
+    "InvalidIdentifierError",
+    "LicensePlacementError",
+    "OriginalRetentionPolicy",
+    "PathEscapeError",
+    "SourceLeakError",
+    "StoreError",
+    "Workspace",
+    "assert_license_in_materials",
+    "assert_license_not_in_jobs",
+    "assert_materials_clean",
+    "assert_source_not_in_materials",
+    "dispose_original",
+    "find_video_files",
+    "job_dir",
+    "license_dir",
+    "material_dir",
+    "quarantine_dir",
+    "staging_dir",
+    "validate_job_id",
+    "validate_material_id",
+]
+
+JOBS_DIR_NAME: Final[str] = "jobs"
+MATERIALS_DIR_NAME: Final[str] = "materials"
+STAGING_DIR_NAME: Final[str] = "staging"
+QUARANTINE_DIR_NAME: Final[str] = "quarantine"
+LICENSE_DIR_NAME: Final[str] = "license"
+
+#: 视频文件后缀 —— 「源片进了 `materials/`」的**判据集合**。
+VIDEO_SUFFIXES: Final[frozenset[str]] = frozenset(
+    {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpg", ".mpeg", ".flv"}
+)
+
+#: 素材 id 格式（`AGENTS.md` §6）：`song_slug__version_type__editNN`。
+#: 三段用**双下划线**分隔；段内只允许**单**下划线（小写 snake_case）→ 解析无歧义。
+MATERIAL_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^(?P<song>[a-z0-9]+(?:_[a-z0-9]+)*)"
+    r"__(?P<version_type>[a-z0-9]+(?:_[a-z0-9]+)*)"
+    r"__(?P<edit>edit[0-9]{1,3})$"
+)
+
+#: `job_id` 的字符集（**不是**素材 id 格式）—— 作业是过程，id 由工具内部生成。
+JOB_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+class StoreError(Exception):
+    """工作区布局相关的错误基类。"""
+
+
+class InvalidIdentifierError(StoreError):
+    """`job_id` / `material_id` 不符合命名规范。"""
+
+
+class PathEscapeError(StoreError):
+    """构造出的路径越出了它所属的根目录（目录穿越）。"""
+
+
+class SourceLeakError(StoreError):
+    """源片（原始视频）出现在 `materials/` 里 —— **红线违规**。"""
+
+
+class LicensePlacementError(StoreError):
+    """授权凭证放错了目录（`jobs/` 里不允许有 `license/`）。"""
+
+
+def validate_job_id(job_id: str) -> str:
+    """校验 `job_id`。
+
+    :param job_id: 作业 id（由工具内部生成，调用方传入）
+    :returns: 原样返回（校验通过时）
+    :raises InvalidIdentifierError: 不满足 `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` 时
+    """
+    if not JOB_ID_PATTERN.match(job_id):
+        raise InvalidIdentifierError(
+            f"job_id 不合法：{job_id!r}"
+            "（只允许字母 / 数字 / `-` / `_`，长度 1 ~ 64，首字符不能是分隔符）"
+        )
+    return job_id
+
+
+def validate_material_id(material_id: str) -> str:
+    """校验素材 id（`AGENTS.md` §6 的 `song_slug__version_type__editNN`）。
+
+    :param material_id: 素材 id
+    :returns: 原样返回（校验通过时）
+    :raises InvalidIdentifierError: 不满足命名规范时
+    """
+    if not MATERIAL_ID_PATTERN.match(material_id):
+        raise InvalidIdentifierError(
+            f"material_id 不合法：{material_id!r}"
+            "（应为 `song_slug__version_type__editNN`：三段小写 snake_case，"
+            "段间用双下划线分隔，末段形如 `edit01`）"
+        )
+    return material_id
+
+
+def _ensure_within(root: Path, candidate: Path) -> Path:
+    """确认 `candidate` 在 `root` 之内（防目录穿越）。
+
+    :param root: 根目录
+    :param candidate: 待检路径
+    :returns: 解析后的绝对路径
+    :raises PathEscapeError: 越界时
+    """
+    root_resolved = root.resolve()
+    candidate_resolved = candidate.resolve()
+    if candidate_resolved != root_resolved and root_resolved not in candidate_resolved.parents:
+        raise PathEscapeError(f"路径越出根目录：{candidate_resolved} 不在 {root_resolved} 之内")
+    return candidate_resolved
+
+
+def job_dir(root: Path, job_id: str) -> Path:
+    """作业目录 = `<root>/jobs/<job_id>`（**纯函数**）。
+
+    :param root: 工作区根目录
+    :param job_id: 作业 id
+    :returns: 作业目录（不创建）
+    """
+    validate_job_id(job_id)
+    return _ensure_within(root, root / JOBS_DIR_NAME / job_id)
+
+
+def material_dir(root: Path, material_id: str) -> Path:
+    """素材目录 = `<root>/materials/<material_id>`（**纯函数**）。
+
+    :param root: 工作区根目录
+    :param material_id: 素材 id
+    :returns: 素材目录（不创建）
+    """
+    validate_material_id(material_id)
+    return _ensure_within(root, root / MATERIALS_DIR_NAME / material_id)
+
+
+def staging_dir(root: Path) -> Path:
+    """导出产物的暂存目录 = `<root>/staging`（**纯函数**）。
+
+    :param root: 工作区根目录
+    :returns: 暂存目录（不创建）
+    """
+    return _ensure_within(root, root / STAGING_DIR_NAME)
+
+
+def quarantine_dir(root: Path, job_id: str) -> Path:
+    """原片隔离目录 = `<root>/quarantine/<job_id>`（**纯函数**，默认口径下**不会**被创建）。
+
+    :param root: 工作区根目录
+    :param job_id: 作业 id
+    :returns: 隔离目录（不创建）
+    """
+    validate_job_id(job_id)
+    return _ensure_within(root, root / QUARANTINE_DIR_NAME / job_id)
+
+
+def license_dir(root: Path, material_id: str) -> Path:
+    """授权凭证目录 = `<root>/materials/<material_id>/license`（**纯函数**）。
+
+    ⚠️ **为什么在 `materials/` 而不是 `jobs/`**（`AGENTS.md` §5 规则 4 + 方案 §5.3）：
+    `jobs/` 用完即删 → 凭证放那里，**追溯链第二天就断了**。
+    凭证是**权属记录**，必须与素材同寿命。
+
+    :param root: 工作区根目录
+    :param material_id: 素材 id
+    :returns: 授权凭证目录（不创建）
+    """
+    return _ensure_within(root, material_dir(root, material_id) / LICENSE_DIR_NAME)
+
+
+@dataclass(frozen=True)
+class Workspace:
+    """工作区（`workspace/`）的布局入口。
+
+    :param root: 工作区根目录
+    """
+
+    root: Path
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "root", Path(self.root))
+
+    @property
+    def jobs_root(self) -> Path:
+        """`jobs/` 根目录。"""
+        return self.root / JOBS_DIR_NAME
+
+    @property
+    def materials_root(self) -> Path:
+        """`materials/` 根目录。"""
+        return self.root / MATERIALS_DIR_NAME
+
+    @property
+    def staging_root(self) -> Path:
+        """`staging/` 根目录。"""
+        return self.root / STAGING_DIR_NAME
+
+    @property
+    def quarantine_root(self) -> Path:
+        """`quarantine/` 根目录（**默认口径下不存在**）。"""
+        return self.root / QUARANTINE_DIR_NAME
+
+    def ensure_layout(self) -> None:
+        """创建三块布局（`jobs/` / `materials/` / `staging/`）。
+
+        ⚠️ **不创建** `quarantine/` —— 它只在选择「隔离存储」口径时才出现。
+        """
+        self.jobs_root.mkdir(parents=True, exist_ok=True)
+        self.materials_root.mkdir(parents=True, exist_ok=True)
+        self.staging_root.mkdir(parents=True, exist_ok=True)
+
+    def ensure_job(self, job_id: str) -> Path:
+        """创建作业目录并返回它。
+
+        :param job_id: 作业 id
+        :returns: 作业目录
+        """
+        path = job_dir(self.root, job_id)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def ensure_material(self, material_id: str) -> Path:
+        """创建素材目录并返回它。
+
+        :param material_id: 素材 id
+        :returns: 素材目录
+        """
+        path = material_dir(self.root, material_id)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def ensure_license_dir(self, material_id: str) -> Path:
+        """创建授权凭证目录并返回它（**只允许在 `materials/` 下**）。
+
+        :param material_id: 素材 id
+        :returns: 授权凭证目录
+        """
+        path = license_dir(self.root, material_id)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def job_file(self, job_id: str, filename: str) -> Path:
+        """作业目录内的某个文件路径（**纯函数**；`filename` 必须是单段文件名）。
+
+        :param job_id: 作业 id
+        :param filename: 文件名（不含目录分隔符）
+        :returns: 文件路径（不创建）
+        """
+        if "/" in filename or "\\" in filename or filename in {"", ".", ".."}:
+            raise InvalidIdentifierError(f"filename 必须是单段文件名：{filename!r}")
+        return job_dir(self.root, job_id) / filename
+
+    def material_file(self, material_id: str, filename: str) -> Path:
+        """素材目录内的某个文件路径（**纯函数**；`filename` 必须是单段文件名）。
+
+        :param material_id: 素材 id
+        :param filename: 文件名（不含目录分隔符）
+        :returns: 文件路径（不创建）
+        """
+        if "/" in filename or "\\" in filename or filename in {"", ".", ".."}:
+            raise InvalidIdentifierError(f"filename 必须是单段文件名：{filename!r}")
+        return material_dir(self.root, material_id) / filename
+
+
+def find_video_files(root: Path) -> list[Path]:
+    """递归找出 `root` 下的**视频文件**（源片判据）。
+
+    :param root: 搜索根目录（不存在时返回空列表）
+    :returns: 命中的文件路径（已排序）
+    """
+    if not root.exists():
+        return []
+    return sorted(
+        path for path in root.rglob("*") if path.is_file() and path.suffix.lower() in VIDEO_SUFFIXES
+    )
+
+
+def assert_source_not_in_materials(path: Path, materials_root: Path) -> None:
+    """守卫：**源片不在 `materials/` 里**（`AGENTS.md` §6 明文禁止）。
+
+    :param path: 待检路径
+    :param materials_root: `materials/` 根目录
+    :raises SourceLeakError: 落在 `materials/` 之内时
+    """
+    resolved = path.resolve()
+    materials_resolved = materials_root.resolve()
+    if resolved == materials_resolved or materials_resolved in resolved.parents:
+        raise SourceLeakError(f"源片不得出现在 materials/ 下：{resolved}")
+
+
+def assert_materials_clean(materials_root: Path) -> None:
+    """守卫：`materials/` 里**没有任何视频文件**。
+
+    :param materials_root: `materials/` 根目录
+    :raises SourceLeakError: 命中视频文件时
+    """
+    leaked = find_video_files(materials_root)
+    if leaked:
+        listed = "、".join(str(path) for path in leaked)
+        raise SourceLeakError(f"materials/ 下出现了视频文件（源片不得进素材库）：{listed}")
+
+
+def assert_license_not_in_jobs(jobs_root: Path) -> None:
+    """守卫：`jobs/` 里**没有** `license/` 目录（凭证必须与素材同寿命）。
+
+    :param jobs_root: `jobs/` 根目录
+    :raises LicensePlacementError: 命中时
+    """
+    if not jobs_root.exists():
+        return
+    offenders = sorted(path for path in jobs_root.rglob(LICENSE_DIR_NAME) if path.is_dir())
+    if offenders:
+        listed = "、".join(str(path) for path in offenders)
+        raise LicensePlacementError(f"授权凭证不得放在 jobs/ 下（jobs 用完即删）：{listed}")
+
+
+def assert_license_in_materials(materials_root: Path, material_id: str) -> Path:
+    """守卫：素材的授权凭证目录**确实在** `materials/<material_id>/license`。
+
+    :param materials_root: `materials/` 根目录
+    :param material_id: 素材 id
+    :returns: 授权凭证目录
+    :raises LicensePlacementError: 目录缺失时
+    """
+    validate_material_id(material_id)
+    path = materials_root / material_id / LICENSE_DIR_NAME
+    if not path.is_dir():
+        raise LicensePlacementError(f"授权凭证目录缺失：{path}")
+    return path
+
+
+class OriginalRetentionPolicy(StrEnum):
+    """原片处置口径（`AGENTS.md` §5 规则 6 允许的两种）。"""
+
+    DELETE = "delete"
+    """**用完即删**（默认）—— 原片在转码成功后立即删除。"""
+
+    QUARANTINE = "quarantine"
+    """**隔离存储 + 访问日志** —— 原片移入 `quarantine/` 并留访问日志。"""
+
+
+@dataclass(frozen=True)
+class DisposalRecord:
+    """一次原片处置的**留痕**（写进作业日志 / 访问日志）。
+
+    :param policy: 处置口径
+    :param source_path: 被处置的文件（绝对路径）
+    :param result: `deleted` / `quarantined` / `failed`
+    :param quarantined_to: 隔离后的落点（仅隔离口径）
+    :param actor: 谁做的（工具内一般为 `tool`）
+    :param timestamp: 何时（ISO 8601，UTC）
+    """
+
+    policy: OriginalRetentionPolicy
+    source_path: str
+    result: str
+    quarantined_to: str | None
+    actor: str
+    timestamp: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """转成可 JSON 序列化的字典（**不含**枚举对象）。
+
+        :returns: 字典
+        """
+        return {
+            "policy": self.policy.value,
+            "source_path": self.source_path,
+            "result": self.result,
+            "quarantined_to": self.quarantined_to,
+            "actor": self.actor,
+            "timestamp": self.timestamp,
+        }
+
+
+def _append_jsonl(path: Path, entry: dict[str, Any]) -> None:
+    """往 JSONL 文件**追加**一行（**LF 行尾**，与仓库的行尾契约一致）。
+
+    :param path: 目标文件（父目录不存在则创建）
+    :param entry: 记录（必须可 JSON 序列化）
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def dispose_original(
+    source_path: Path,
+    *,
+    workspace: Workspace,
+    job_id: str,
+    policy: OriginalRetentionPolicy = OriginalRetentionPolicy.DELETE,
+    actor: str = "tool",
+    now: datetime | None = None,
+) -> DisposalRecord:
+    """处置原片（**转码成功后**才调用）。
+
+    :param source_path: 原片路径
+    :param workspace: 工作区
+    :param job_id: 作业 id（决定作业日志的位置）
+    :param policy: 处置口径
+    :param actor: 谁做的
+    :param now: 时间戳（**默认取当前 UTC**；测试可注入 → 保持纯函数性）
+    :returns: 处置留痕
+    :raises StoreError: 处置失败时（**不静默吞异常**）
+    """
+    validate_job_id(job_id)
+    timestamp = (now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds")
+    job_log = workspace.job_file(job_id, "job_logs.jsonl")
+
+    if policy is OriginalRetentionPolicy.QUARANTINE:
+        target_dir = quarantine_dir(workspace.root, job_id)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / source_path.name
+        try:
+            shutil.move(str(source_path), str(target))
+        except OSError as exc:
+            _append_jsonl(
+                job_log,
+                {
+                    "action": "quarantine_original",
+                    "result": "failed",
+                    "source_path": str(source_path),
+                    "actor": actor,
+                    "timestamp": timestamp,
+                    "error": str(exc),
+                },
+            )
+            raise StoreError(f"原片隔离失败：{source_path} → {target}（{exc}）") from exc
+        record = DisposalRecord(
+            policy=policy,
+            source_path=str(source_path),
+            result="quarantined",
+            quarantined_to=str(target),
+            actor=actor,
+            timestamp=timestamp,
+        )
+        _append_jsonl(job_log, {"action": "quarantine_original", **record.to_dict()})
+        _append_jsonl(target_dir / "access.log", {"action": "quarantine", **record.to_dict()})
+        return record
+
+    try:
+        source_path.unlink()
+    except OSError as exc:
+        _append_jsonl(
+            job_log,
+            {
+                "action": "delete_original",
+                "result": "failed",
+                "source_path": str(source_path),
+                "actor": actor,
+                "timestamp": timestamp,
+                "error": str(exc),
+            },
+        )
+        raise StoreError(f"原片删除失败：{source_path}（{exc}）") from exc
+    record = DisposalRecord(
+        policy=policy,
+        source_path=str(source_path),
+        result="deleted",
+        quarantined_to=None,
+        actor=actor,
+        timestamp=timestamp,
+    )
+    _append_jsonl(job_log, {"action": "delete_original", **record.to_dict()})
+    return record
