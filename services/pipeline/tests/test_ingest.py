@@ -809,8 +809,13 @@ def test_ingest_rejects_source_whose_origin_lives_in_materials(tmp_path: Path) -
     """
     workspace = _fake_workspace_with_job(tmp_path)
     material_path = workspace.ensure_material("song_slug__original__edit01")
-    origin = material_path / "raw_source.mp4"
-    origin.write_bytes(_MP4_HEADER + b"\x00" * 64)
+    # ⚠️ 这个文件**看不出**是视频（后缀在允许集里、内容也认不出）→
+    #   守卫①（materials/ 污染扫描）**不会**拦它 → 正是守卫②该管的情形：
+    #   **「源片的路径在长期库里」这件事本身就要拦**（§5 规则 6 / §6）。
+    motion = material_path / "motion"
+    motion.mkdir()
+    origin = motion / "clip.bin"
+    origin.write_bytes(b"\x00\x00\x80\x3f" * 64)
     fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
     fake_ffmpeg.write_bytes(b"")
 
