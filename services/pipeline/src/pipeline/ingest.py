@@ -615,12 +615,16 @@ def ingest(
     ⚠️ **顺序不可颠倒**：**转码失败时原片一律保留**（不删）——
     否则失败一次就再也回不到源片。
 
-    ⚠️ **红线守卫在这里执行**（审计 **AM1 · P2**）：四个守卫此前**只有测试在调**
+    ⚠️ **红线守卫在这里执行**（审计 **AM1 · P2** / **AN1 · P2**）：守卫此前**只有测试在调**
     → §6「源片绝不进 `materials/`」在**生产路径上没有牙**。现在本编排路径**真的调用**它们：
-    ① **开工前**查 `materials/` 里没有视频、`jobs/` 里没有 `license/`（**fail fast**，
-    不把源片拷进来才发现）；② **拿到源片后**查它不在 `materials/` 里；
-    ③ **转码后**查代理视频也不在 `materials/` 里；④ **收工时**再查一遍
-    （**后置条件**：这一遍查的是「我们自己的产物没跑错地方」）。
+    ① **开工前**查 `materials/` 里没有视频（**后缀或文件头**判据）、没有无法判定的文件
+    （**「无法判定 ⇒ 拒绝放行」**）、`jobs/` 里没有 `license/`（**fail fast**，
+    不把源片拷进来才发现）；② **拷贝之前**查**源片的原始路径**（用户给的那个路径）
+    **不在** `materials/` 里 —— ⚠️ **不是**查「我们自己将要写出去的那个路径」
+    （那个路径由 `job_file()` 构造 → **必然**在 `jobs/` 下 → **恒真**，审计 AN1）；
+    ②' **拷贝之后**查落点（**防御性冗余**：万一路径构造被改坏时兜住）；
+    ③ **转码后**查代理视频也不在 `materials/` 里（同样是**防御性冗余**）；
+    ④ **收工时**再查一遍（**后置条件**：这一遍查的是「我们自己的产物没跑错地方」）。
 
     :param workspace: 工作区
     :param job_id: 作业 id
@@ -653,8 +657,16 @@ def ingest(
     # ⚠️ **红线守卫 ①（开工前）**：fail fast —— 不把源片拷进来才发现 materials/ 已被污染。
     assert_workspace_invariants(workspace)
 
+    # ⚠️ **红线守卫 ②（开工前 · 源片的原始路径）**：检**用户给的那个路径** ——
+    #   **不是**「我们自己将要写出去的那个路径」（后者由 `workspace.job_file()` 构造
+    #   → **结构上必然**在 `jobs/` 下 → **恒真**，审计 **AN1 · P2**）。
+    #   「源片本来就在 `materials/` 里」这件事，**必须在拷贝之前**发现。
+    if source.kind == "local":
+        assert_source_not_in_materials(Path(source.value), workspace.materials_root)
+
     source_path = acquire_source(workspace, job_id, source, opener=opener)
-    # ⚠️ **红线守卫 ②（拿到源片后）**：源片本身不得落在 `materials/` 里。
+    # ⚠️ **红线守卫 ②'（落点 · 防御性冗余）**：拷贝的落点由 `job_file()` 构造 → 必然在 `jobs/` 下；
+    #   保留它是为了「万一路径构造被改坏」时仍能兜住（审计 AN1：③ 标注为**防御性冗余**）。
     assert_source_not_in_materials(source_path, workspace.materials_root)
     proxy_path, target_fps = transcode_to_proxy(
         workspace,

@@ -35,11 +35,16 @@ from pipeline.store import (
     LicensePlacementError,
     OriginalRetentionPolicy,
     SourceLeakError,
+    UnrecognizedArtifactError,
     Workspace,
     find_video_files,
 )
 
 FIXED_NOW = datetime(2026, 12, 27, 8, 0, 0, tzinfo=UTC)
+
+#: 一个**最小**的 MP4 文件头（ISO-BMFF 的 ftyp 盒）——
+#: 用来造「**内容是视频、后缀却不是视频后缀**」的文件（审计 AN1 的核心场景）。
+_MP4_HEADER: bytes = b"\x00\x00\x00\x18ftypisom"
 
 
 # ------------------------------------------------------------ §5.5.0 帧率表
@@ -759,6 +764,126 @@ def test_ingest_actually_calls_the_guards(
         now=FIXED_NOW,
     )
 
-    # 开工前 + 收工时 各一次；源片 + 代理视频 各一次
+    # 开工前 + 收工时 各一次；源片原始路径 + 拷贝落点 + 代理视频 各一次
     assert calls.count("assert_workspace_invariants") == 2
-    assert calls.count("assert_source_not_in_materials") == 2
+    assert calls.count("assert_source_not_in_materials") == 3
+
+
+# ----------------------------------------- AN1 · P2：守卫②检**原始路径** + 内容判据
+
+
+def test_ingest_rejects_renamed_source_video_in_materials(tmp_path: Path) -> None:
+    """**改名过的源片躺在 `materials/` 里 → 导入编排必须抛错**（审计 **AN1 · P2**）。
+
+    ⚠️ **旧行为**：`materials/` 的污染判据**只认后缀白名单** → `.dat` / `.bin` 之类的
+    改名源片**静默通过** → `ingest()` **全程无异常**、还会把它**复制**进 `jobs/`
+    → **原片仍留长期库** → §5 规则 6 的运行期执行**有缺口**且**不报错**。
+    """
+    workspace = _fake_workspace_with_job(tmp_path)
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    renamed = material_path / "raw_source.dat"
+    renamed.write_bytes(_MP4_HEADER + b"\x00" * 64)
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(SourceLeakError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(origin),
+            source_fps=30.0,
+            stage_rotation=0.0,
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
+
+
+def test_ingest_rejects_source_whose_origin_lives_in_materials(tmp_path: Path) -> None:
+    """**源片的原始路径**就在 `materials/` 里 → **必须在拷贝之前**抛错（审计 **AN1 · P2**）。
+
+    ⚠️ 旧行为：守卫②检的是「拷贝后的落点」（由 `job_file()` 构造 → 必然在 `jobs/` 下）
+    → **恒真** → 源片被**复制**进 `jobs/`，**原片仍留在长期库**。
+    """
+    workspace = _fake_workspace_with_job(tmp_path)
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    origin = material_path / "raw_source.mp4"
+    origin.write_bytes(_MP4_HEADER + b"\x00" * 64)
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(SourceLeakError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(origin),
+            source_fps=30.0,
+            stage_rotation=0.0,
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
+
+    # ⚠️ **没有被复制进 `jobs/`**（守卫在拷贝之前就拦下了）
+    assert not workspace.job_file("job_001", "source.mp4").exists()
+
+
+def test_ingest_rejects_unrecognizable_file_in_materials(tmp_path: Path) -> None:
+    """**无法判定的文件**在 `materials/` 里 → **拒绝放行**（审计 **AN1 · P2** 的兜底）。
+
+    ⚠️ 「无法判定 ⇒ 拒绝」而不是「猜它大概不是源片」——
+    放行的代价是「原片留在长期库」且**不报错**。
+    """
+    workspace = _fake_workspace_with_job(tmp_path)
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    (material_path / "mystery.dat").write_bytes(b"\x11\x22\x33\x44" * 16)
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    with pytest.raises(UnrecognizedArtifactError):
+        ingest(
+            workspace=workspace,
+            job_id="job_001",
+            source=SourceSpec.local(origin),
+            source_fps=30.0,
+            stage_rotation=0.0,
+            ffmpeg=fake_ffmpeg,
+            runner=_fake_runner([]),
+            now=FIXED_NOW,
+        )
+
+
+def test_ingest_accepts_known_material_artifacts(tmp_path: Path) -> None:
+    """**已知制品**（package.json / motion 的 .bin / 封面图 / 凭证）→ **放行**。
+
+    ⚠️ 守卫不能变成「什么都拦」—— 正常素材库必须能通过导入编排。
+    """
+    workspace = _fake_workspace_with_job(tmp_path)
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    (material_path / "package.json").write_text("{}", encoding="utf-8")
+    (material_path / "motion").mkdir()
+    (material_path / "motion" / "member01.bin").write_bytes(b"\x00\x00\x80\x3f" * 64)
+    (material_path / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+    license_dir = workspace.ensure_license_dir("song_slug__original__edit01")
+    (license_dir / "authorization.pdf").write_bytes(b"%PDF-1.4")
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    result = ingest(
+        workspace=workspace,
+        job_id="job_001",
+        source=SourceSpec.local(origin),
+        source_fps=30.0,
+        stage_rotation=0.0,
+        ffmpeg=fake_ffmpeg,
+        runner=_fake_runner([]),
+        now=FIXED_NOW,
+    )
+
+    assert result.proxy_path.is_file()

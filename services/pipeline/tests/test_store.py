@@ -20,6 +20,7 @@ from pipeline.store import (
     OriginalRetentionPolicy,
     SourceLeakError,
     StoreError,
+    UnrecognizedArtifactError,
     Workspace,
     assert_license_in_materials,
     assert_license_not_in_jobs,
@@ -27,10 +28,12 @@ from pipeline.store import (
     assert_source_not_in_materials,
     attach_license,
     dispose_original,
+    find_disallowed_artifacts,
     find_video_files,
     job_dir,
     license_dir,
     license_file,
+    looks_like_video,
     material_dir,
     validate_job_id,
     validate_material_id,
@@ -229,6 +232,117 @@ def test_non_video_files_are_not_flagged(tmp_path: Path) -> None:
 
     assert find_video_files(workspace.materials_root) == []
     assert_materials_clean(workspace.materials_root)
+
+
+# ------------------------------------------- AN1 · P2：源片判据补**内容判据**
+
+
+#: 各种视频容器的**文件头**（内容判据的样本；**独立写死**，不从实现里抄）。
+CONTAINER_HEADERS: tuple[tuple[str, bytes], ...] = (
+    ("mp4", b"\x00\x00\x00\x18ftypisom"),
+    ("mov", b"\x00\x00\x00\x14ftypqt"),
+    ("mkv", b"\x1a\x45\xdf\xa3\x01\x00\x00\x00"),
+    ("avi", b"RIFF\x24\x00\x00\x00AVI LIST"),
+    ("flv", b"FLV\x01\x05"),
+    ("ogg", b"OggS\x00\x02"),
+    ("asf", b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9"),
+    ("mxf", b"\x06\x0e\x2b\x34\x02\x05\x01\x01"),
+)
+
+
+@pytest.mark.parametrize(("name", "header"), CONTAINER_HEADERS)
+def test_video_is_detected_by_content_even_with_a_foreign_suffix(
+    name: str, header: bytes, tmp_path: Path
+) -> None:
+    """**改名过的视频也认得出来**（审计 **AN1 · P2**）：按**文件头**判，不看后缀。
+
+    ⚠️ 旧判据只认后缀白名单 → 改名后的源片**静默通过** → 原片仍留长期库。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    renamed = material_path / "raw_source.dat"
+    renamed.write_bytes(header + b"\x00" * 64)
+
+    assert looks_like_video(renamed) is True
+    assert find_video_files(workspace.materials_root) == [renamed]
+    with pytest.raises(SourceLeakError):
+        assert_materials_clean(workspace.materials_root)
+
+
+def test_motion_bin_is_not_mistaken_for_a_video(tmp_path: Path) -> None:
+    """**轨迹的 .bin 不会被内容判据误伤**（f32 数据可能撞上任意字节序列）。
+
+    ⚠️ 这是「内容判据」这条新规则的**代价**——必须**证明它不误伤**已知制品。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    motion = material_path / "motion"
+    motion.mkdir()
+    track = motion / "member01.bin"
+    track.write_bytes(b"\x00\x00\x00\x01" + b"\x00\x00\x80\x3f" * 64)
+
+    assert looks_like_video(track) is False
+    assert find_video_files(workspace.materials_root) == []
+    assert find_disallowed_artifacts(workspace.materials_root) == []
+    assert_materials_clean(workspace.materials_root)
+
+
+def test_unknown_file_type_in_materials_is_rejected(tmp_path: Path) -> None:
+    """**无法判定的文件 → 拒绝放行**（审计 **AN1 · P2** 的兜底口径）。
+
+    ⚠️ 「无法判定 ⇒ 拒绝」而不是「猜它大概不是源片」。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    mystery = material_path / "mystery.dat"
+    mystery.write_bytes(b"\x11\x22\x33\x44" * 16)
+
+    assert find_disallowed_artifacts(workspace.materials_root) == [mystery]
+    with pytest.raises(UnrecognizedArtifactError):
+        assert_materials_clean(workspace.materials_root)
+
+
+def test_known_artifacts_in_materials_are_allowed(tmp_path: Path) -> None:
+    """**已知制品**（package.json / 轨迹 / 封面图 / 凭证）→ **放行**。
+
+    ⚠️ 守卫不能变成「什么都拦」——正常素材库必须能通过导入编排。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    material_path = workspace.ensure_material("song_slug__original__edit01")
+    (material_path / "package.json").write_text("{}", encoding="utf-8")
+    (material_path / "motion").mkdir()
+    (material_path / "motion" / "member01.bin").write_bytes(b"\x00\x00\x80\x3f" * 64)
+    (material_path / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+    license_path = workspace.ensure_license_dir("song_slug__original__edit01")
+    (license_path / "authorization.pdf").write_bytes(b"%PDF-1.4")
+
+    assert find_disallowed_artifacts(workspace.materials_root) == []
+    assert find_video_files(workspace.materials_root) == []
+    assert_materials_clean(workspace.materials_root)
+
+
+def test_license_dir_files_are_not_judged_by_suffix(tmp_path: Path) -> None:
+    """**凭证目录不受后缀判据约束**（凭证文件名只要求 ASCII；§5 规则 4）。
+
+    ⚠️ 但那里**仍然按内容判**——凭证里躺着一个源片照样拦得住。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    license_path = workspace.ensure_license_dir("song_slug__original__edit01")
+    credential = license_path / "authorization-proof.dat"
+    credential.write_bytes(b"\x11\x22\x33\x44" * 16)
+
+    assert find_disallowed_artifacts(workspace.materials_root) == []
+    assert_materials_clean(workspace.materials_root)
+
+    leaked = license_path / "raw.mp4"
+    leaked.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 32)
+    with pytest.raises(SourceLeakError):
+        assert_materials_clean(workspace.materials_root)
 
 
 # ------------------------------------------------------------ 授权凭证目录

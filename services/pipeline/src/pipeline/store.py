@@ -41,6 +41,7 @@ from typing import Any, Final
 
 __all__ = [
     "LICENSE_FILENAME_PATTERN",
+    "MATERIAL_ALLOWED_SUFFIXES",
     "DisposalRecord",
     "InvalidIdentifierError",
     "LicensePlacementError",
@@ -49,6 +50,7 @@ __all__ = [
     "PathEscapeError",
     "SourceLeakError",
     "StoreError",
+    "UnrecognizedArtifactError",
     "Workspace",
     "assert_license_in_materials",
     "assert_license_not_in_jobs",
@@ -57,10 +59,12 @@ __all__ = [
     "assert_workspace_invariants",
     "attach_license",
     "dispose_original",
+    "find_disallowed_artifacts",
     "find_video_files",
     "job_dir",
     "license_dir",
     "license_file",
+    "looks_like_video",
     "material_dir",
     "quarantine_dir",
     "staging_dir",
@@ -150,6 +154,41 @@ VIDEO_SUFFIXES: Final[frozenset[str]] = frozenset(
     }
 )
 
+#: `materials/` 下**允许**出现的文件后缀（**已知制品类型**的白名单）。
+#:
+#: ⚠️ **为什么要有这张允许集**（审计 **AN1 · P2**）：
+#: 「源片判据」原先**只认后缀白名单** → 一个**改名过**的源片（`.dat` / `.insv` / `.gpr` …）
+#: **静默通过**守卫 → 原片**仍留在长期库** → §5 规则 6 的运行期执行**有缺口**。
+#: → 口径改成**「无法判定 ⇒ 拒绝放行」**：`materials/` 里只允许**已知制品**，
+#: **新制品类型必须显式登记**（一次可评审的动作），而不是**静默放行**。
+#: ⚠️ **凭证目录（`license/`）不受这张表约束**：凭证文件名**只要求 ASCII**（`AGENTS.md` §5 规则 4），
+#: 后缀可以任意 → 那里的文件只按**内容**判（见 `looks_like_video`）。
+MATERIAL_ALLOWED_SUFFIXES: Final[frozenset[str]] = frozenset(
+    {
+        ".json",  # package.json / manifest
+        ".bin",  # motion/*.bin（节拍网格 + 轨迹）
+        ".png",  # formation.png / cover
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".svg",
+        ".md",
+        ".txt",
+        ".csv",
+        ".tsv",
+        ".yaml",
+        ".yml",
+        ".pdf",  # 授权凭证（.eml / .msg 同理）
+        ".eml",
+        ".msg",
+        ".log",
+    }
+)
+
+#: 读文件头时**最多**读多少字节（够认容器魔数即可）。
+_MAGIC_PROBE_SIZE: Final[int] = 4096
+
 #: 素材 id 格式（`AGENTS.md` §6）：`song_slug__version_type__editNN`。
 #: 三段用**双下划线**分隔；段内只允许**单**下划线（小写 snake_case）→ 解析无歧义。
 #:
@@ -188,6 +227,93 @@ class LicensePlacementError(StoreError):
 
 class NonAsciiFilenameError(StoreError):
     """文件名不是 ASCII（`AGENTS.md` §5 规则 4：凭证**文件名一律 ASCII**）。"""
+
+
+class UnrecognizedArtifactError(SourceLeakError):
+    """`materials/` 下出现了**无法判定**的文件（不是已知制品，也不是凭证）。
+
+    ⚠️ **「无法判定 ⇒ 拒绝放行」**（审计 **AN1 · P2**）：
+    与其猜一个文件「大概不是源片」，不如**明确拒绝**——
+    放行的代价是「原片留在长期库」且**不报错**（红线 §5 规则 6 的运行期缺口）。"""
+
+
+def looks_like_video(path: Path) -> bool:
+    """按**文件头**（容器魔数）判断「是不是视频 / 媒体文件」（**内容判据**）。
+
+    ⚠️ **为什么必须补这一层**（审计 **AN1 · P2**）：
+    只认**后缀** → 一个**改名过**的源片（`raw_source.dat` / `clip.bin` …）**静默通过**。
+    → 这里按**已知容器魔数**识别，**不看后缀**。
+
+    ⚠️ **认得出的容器**（够覆盖绝大多数源片）：
+    ISO-BMFF（`mp4` / `mov` / `m4v` / `3gp` / `heic`…）/ Matroska（`mkv` / `webm`）/
+    AVI（RIFF）/ FLV / Ogg / ASF（`wmv`）/ MXF / MPEG-PS / MPEG-TS。
+    ⚠️ **认不出的**（如某些相机的专有二进制格式）→ 交由**后缀判据**与
+    **「无法判定 ⇒ 拒绝放行」**兜住（见 `find_disallowed_artifacts`）。
+
+    :param path: 待判定的文件
+    :returns: 是视频 / 媒体文件时为 `True`
+    """
+    head = path.read_bytes()[:_MAGIC_PROBE_SIZE]
+    if len(head) < 8:
+        return False
+    if head[4:8] == b"ftyp":
+        return True  # ISO-BMFF：mp4 / mov / m4v / 3gp …
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return True  # Matroska / WebM
+    if head.startswith(b"FLV\x01"):
+        return True
+    if head.startswith(b"OggS"):
+        return True  # Ogg（视频或音频 —— 素材库里两者都不该有）
+    if head.startswith(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"):
+        return True  # ASF / WMV
+    if head.startswith(b"\x06\x0e\x2b\x34"):
+        return True  # MXF
+    if head.startswith(b"RIFF"):
+        return head[8:12] == b"AVI "  # AVI 是视频；WEBP 是**图片**（不算）
+    if head.startswith(b"\x00\x00\x01\xba"):
+        # MPEG-PS：要求**再出现一个**起始码 → 避免把随机二进制（f32 轨迹）误判成视频
+        return head.count(b"\x00\x00\x01") >= 2
+    return _looks_like_mpeg_transport_stream(head)
+
+
+def _looks_like_mpeg_transport_stream(head: bytes) -> bool:
+    """判断是不是 MPEG-TS（同步字节 `0x47` 每 188 字节出现一次）。
+
+    ⚠️ **要求连续 5 个同步字节** → 单靠两个字节的巧合概率会把随机的 f32 轨迹误判成视频。
+
+    :param head: 文件头字节
+    :returns: 是 MPEG-TS 时为 `True`
+    """
+    sync = 0x47
+    stride = 188
+    for index in range(5):
+        offset = index * stride
+        if offset >= len(head) or head[offset] != sync:
+            return False
+    return True
+
+
+def find_disallowed_artifacts(root: Path) -> list[Path]:
+    """找出 `root` 下**不是已知制品**的文件（**无法判定 ⇒ 拒绝放行**）。
+
+    ⚠️ **凭证目录（`license/`）不受此约束**：凭证文件名**只要求 ASCII**，
+    后缀可以任意 → 那里只按**内容**判（`looks_like_video`）。
+
+    :param root: 搜索根目录（不存在时返回空列表）
+    :returns: 命中的文件路径（已排序）
+    """
+    if not root.exists():
+        return []
+    offenders: list[Path] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root)
+        if LICENSE_DIR_NAME in relative.parts[:-1]:
+            continue
+        if path.suffix.lower() not in MATERIAL_ALLOWED_SUFFIXES:
+            offenders.append(path)
+    return offenders
 
 
 #: 授权凭证文件名的**合法字符集**（ASCII + 单段文件名）。
@@ -395,7 +521,9 @@ class Workspace:
 
 
 def find_video_files(root: Path) -> list[Path]:
-    """递归找出 `root` 下的**视频文件**（源片判据）。
+    """递归找出 `root` 下的**视频文件**（源片判据 = **后缀** 或 **文件头**）。
+
+    ⚠️ **为什么补上「文件头」**（审计 **AN1 · P2**）：只认后缀 → 改名过的源片**静默通过**。
 
     :param root: 搜索根目录（不存在时返回空列表）
     :returns: 命中的文件路径（已排序）
@@ -403,7 +531,9 @@ def find_video_files(root: Path) -> list[Path]:
     if not root.exists():
         return []
     return sorted(
-        path for path in root.rglob("*") if path.is_file() and path.suffix.lower() in VIDEO_SUFFIXES
+        path
+        for path in root.rglob("*")
+        if path.is_file() and (path.suffix.lower() in VIDEO_SUFFIXES or looks_like_video(path))
     )
 
 
@@ -421,15 +551,34 @@ def assert_source_not_in_materials(path: Path, materials_root: Path) -> None:
 
 
 def assert_materials_clean(materials_root: Path) -> None:
-    """守卫：`materials/` 里**没有任何视频文件**。
+    """守卫：`materials/` 里**没有任何视频文件**，且**没有无法判定的文件**。
+
+    **两道判据**（审计 **AN1 · P2**）：
+
+    1. **视频判据** = 后缀白名单 **或** 文件头魔数（`find_video_files`）
+       → 改名过的源片也**认得出来**；
+    2. **允许集判据** = `materials/` 下只允许**已知制品**（`find_disallowed_artifacts`）
+       → **无法判定 ⇒ 拒绝放行**（而不是「猜它大概不是源片」）。
+
+    ⚠️ **为什么第 2 道必须有**：第 1 道认不出的容器（某些相机的专有二进制格式）
+    **仍会漏** → 那一类靠「**不在允许集里 ⇒ 拒绝**」兜住。
 
     :param materials_root: `materials/` 根目录
     :raises SourceLeakError: 命中视频文件时
+    :raises UnrecognizedArtifactError: 命中无法判定的文件时
     """
     leaked = find_video_files(materials_root)
     if leaked:
         listed = "、".join(str(path) for path in leaked)
         raise SourceLeakError(f"materials/ 下出现了视频文件（源片不得进素材库）：{listed}")
+    unknown = find_disallowed_artifacts(materials_root)
+    if unknown:
+        listed = "、".join(str(path) for path in unknown)
+        raise UnrecognizedArtifactError(
+            f"materials/ 下出现了无法判定的文件（不是已知制品 → **拒绝放行**，"
+            f"以免源片留在长期库）：{listed}"
+            "（若确属新制品类型，请显式登记到 `MATERIAL_ALLOWED_SUFFIXES`）"
+        )
 
 
 def assert_license_not_in_jobs(jobs_root: Path) -> None:
