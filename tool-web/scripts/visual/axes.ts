@@ -103,8 +103,10 @@ function axis(entry: Omit<AxisEntry, 'id'>): AxisEntry {
  *   ⚠️ **中间帧取「画面确实不同」的那一帧**：摆臂周期 60 帧 → 第 30 帧与首帧**逐像素相同**
  *   → 取第 15 帧（摆幅最大）。v1-minimal 的 3 帧**逐像素相同**（假人偶不动）→ 如实记录）；
  * · **形态**：`both`（基准）+ `silhouette` + `skeleton`（**必含 `both`** —— 否则线宽层不可证伪；
- *   ⚠️ **实测：`both` 与 `silhouette` 的画面逐像素相同** —— WebGL 路径里线段骨架被剪影粗骨**完全盖住**
- *   → 所以「层效果」的对照图用 **`skeleton`** 形态（线宽层只作用在线段骨架上，审计 AH5））；
+ *   ⚠️ **`both` 与 `silhouette` 的画面必须不同**（第三十八轮 · 审计 **AK1 · P2**）：口径 =
+ *   `实施方案.md` §4.7「`both` 的唯一视觉口径」（剪影**半透明** + 细骨**不透明** → 细骨透得出来）→
+ *   门禁 ① 的**「形态互异性」断言**守这一条；
+ *   ⚠️ 「层效果」的对照图仍用 **`skeleton`** 形态（线宽层只作用在线段骨架上，审计 AH5））；
  * · **机位**：六档全覆盖（含 `top` —— AH7 刚改过）；
  * · **deviceTier**：low / mid / high（线宽是**绝对 px**，档位不同线宽不同）；
  * · **视口**：960 × 540（16:9）/ 540 × 960（9:16）/ 720 × 720（1:1）；
@@ -144,6 +146,25 @@ export const AXES: readonly AxisEntry[] = [
   axis({
     fixture: 'v1-minimal',
     frame: 0,
+    camera: 'front',
+    cues: ALL_CUES,
+    ...BASE,
+    form: 'skeleton',
+  }),
+  // ⚠️ **第二组「同参数 × 三形态」**（第三十八轮 · 审计 **AK1 · P2**）：门禁 ① 的
+  //   **「形态互异性」断言**需要**不止一个**证人，且证人不能只落在「假人偶单人」上
+  //   → 这里用 `v1-full`（**多成员**场景）补一组。
+  axis({
+    fixture: 'v1-full',
+    frame: 15,
+    camera: 'front',
+    cues: ALL_CUES,
+    ...BASE,
+    form: 'silhouette',
+  }),
+  axis({
+    fixture: 'v1-full',
+    frame: 15,
     camera: 'front',
     cues: ALL_CUES,
     ...BASE,

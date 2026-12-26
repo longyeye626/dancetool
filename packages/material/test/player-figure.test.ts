@@ -440,3 +440,92 @@ describe('场景装配 · 材质侧向（审计 AH1 · P2）', () => {
     expect(Math.sign(mirrored)).toBe(-Math.sign(normal));
   });
 });
+
+describe('场景装配 · `both` 形态的**可见性**（第三十八轮 · 审计 **AK1 · P2**）', () => {
+  /**
+   * 取某个形态下**剪影几何**与**骨架几何**的材质参数。
+   *
+   * ⚠️ **断言的对象是「材质」而不是「像素」** —— 像素层面由门禁 ① 的
+   *   **「形态互异性」断言**守（`tool-web/scripts/visual/compare.ts`）。
+   *
+   * @param form 人偶形态
+   * @returns 材质参数
+   */
+  function materialState(form: 'silhouette' | 'skeleton' | 'both'): {
+    readonly silhouetteTransparent: boolean[];
+    readonly silhouetteOpacity: number[];
+    readonly silhouetteDepthWrite: boolean[];
+    readonly skeletonTransparent: boolean[];
+    readonly skeletonOpacity: number[];
+    readonly skeletonDepthWrite: boolean[];
+  } {
+    const view = createViewState({ figure: form });
+    const assembly = assemble(makePlayerMaterial(), view, 'high');
+    assembly.update(0, resolvePresentation(view, 'high'));
+    const figure = assembly.figures[0];
+    const silhouetteMeshes = [
+      ...(figure?.silhouetteBones ?? []),
+      ...(figure?.jointBalls ?? []),
+      ...(figure?.endCaps ?? []),
+      ...(figure?.head === undefined ? [] : [figure.head]),
+    ].filter((mesh): mesh is THREE.Mesh => mesh !== undefined);
+    const skeletonMeshes = (figure?.skeletonBones ?? []).filter(
+      (mesh): mesh is THREE.Mesh => mesh !== undefined,
+    );
+    const read = (meshes: readonly THREE.Mesh[]) =>
+      meshes.map((mesh) => mesh.material as THREE.MeshLambertMaterial);
+    return {
+      silhouetteTransparent: read(silhouetteMeshes).map((material) => material.transparent),
+      silhouetteOpacity: read(silhouetteMeshes).map((material) => material.opacity),
+      silhouetteDepthWrite: read(silhouetteMeshes).map((material) => material.depthWrite),
+      skeletonTransparent: read(skeletonMeshes).map((material) => material.transparent),
+      skeletonOpacity: read(skeletonMeshes).map((material) => material.opacity),
+      skeletonDepthWrite: read(skeletonMeshes).map((material) => material.depthWrite),
+    };
+  }
+
+  it('**`both`：剪影几何半透明 + 不写深度，细骨保持不透明**（onion-skin 对照）', () => {
+    const state = materialState('both');
+    // ⚠️ **非空断言**（避免「空数组的 every 恒真」这种假绿）。
+    expect(state.silhouetteOpacity.length).toBeGreaterThan(0);
+    expect(state.skeletonOpacity.length).toBeGreaterThan(0);
+    // 剪影几何：半透明、**不写深度**（体块互相透视 → 细骨透得出来）。
+    expect(state.silhouetteTransparent.every((on) => on)).toBe(true);
+    expect(state.silhouetteDepthWrite.every((on) => !on)).toBe(true);
+    expect(state.silhouetteOpacity.every((opacity) => opacity > 0 && opacity < 1)).toBe(true);
+    // 细骨：**始终不透明**、写深度 → 它才是「看得见的那一层」。
+    expect(state.skeletonTransparent.every((on) => !on)).toBe(true);
+    expect(state.skeletonOpacity.every((opacity) => opacity === 1)).toBe(true);
+    expect(state.skeletonDepthWrite.every((on) => on)).toBe(true);
+  });
+
+  it('**`silhouette` / `skeleton` 两档的剪影几何不透明**（改动**只**落在 `both`）', () => {
+    for (const form of ['silhouette', 'skeleton'] as const) {
+      const state = materialState(form);
+      expect(state.silhouetteOpacity.length).toBeGreaterThan(0);
+      expect(state.silhouetteTransparent.every((on) => !on)).toBe(true);
+      expect(state.silhouetteOpacity.every((opacity) => opacity === 1)).toBe(true);
+      expect(state.silhouetteDepthWrite.every((on) => on)).toBe(true);
+      // 细骨在两档里**同样不透明**（`skeleton` 档它就是主角）。
+      expect(state.skeletonTransparent.every((on) => !on)).toBe(true);
+      expect(state.skeletonOpacity.every((opacity) => opacity === 1)).toBe(true);
+    }
+  });
+
+  it('**形态切换后材质跟着切**（`both` → `silhouette` 必须恢复不透明）', () => {
+    const view = createViewState({ figure: 'both' });
+    const assembly = assemble(makePlayerMaterial(), view, 'high');
+    assembly.update(0, resolvePresentation(view, 'high'));
+    const bone = assembly.figures[0]?.silhouetteBones[6];
+    const material = bone?.material as THREE.MeshLambertMaterial;
+    expect(material.transparent).toBe(true);
+
+    const silhouetteView = createViewState({ figure: 'silhouette' });
+    assembly.applyPresentation(resolvePresentation(silhouetteView, 'high'));
+    assembly.update(1, resolvePresentation(silhouetteView, 'high'));
+    expect(material.transparent).toBe(false);
+    expect(material.opacity).toBe(1);
+    expect(material.depthWrite).toBe(true);
+  });
+});
+

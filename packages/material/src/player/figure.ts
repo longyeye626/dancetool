@@ -249,6 +249,15 @@ const END_CAP_SCALE = 0.55;
 /** 骨架形态的骨骼半径相对肢体半径的比例（「细」）。 */
 const SKELETON_BONE_SCALE = 0.3;
 
+/**
+ * **`both` 形态下剪影几何的不透明度**（onion-skin 对照）。
+ *
+ * ⚠️ **口径出处**：`实施方案.md` §4.7「`both` 的唯一视觉口径」（第三十八轮 · 审计 **AK1 · P2**）。
+ * ⚠️ **只作用于 `both`**：`silhouette` 档的剪影几何**必须不透明**（R13 的默认视觉）。
+ * ⚠️ **0.35 与地面投影同量级** —— 「淡到能透出体块里的细骨、又不至于看不见体块本身」。
+ */
+const BOTH_SILHOUETTE_OPACITY = 0.35;
+
 /** 向上方向（把圆柱摆到骨头上用）。 */
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -471,6 +480,44 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
   group.visible = present;
 
   /**
+   * **`both` 形态的剪影几何是否走「onion-skin」（半透明）材质**（**当前状态**）。
+   *
+   * ⚠️ **只在状态变化时改材质**：改 `material.opacity` / `material.transparent` 要让 three
+   *   **重编译着色器**（`needsUpdate`）→ 每帧都改 = 每帧重编译（**性能事故**）。
+   */
+  let onionSkinApplied = false;
+
+  /**
+   * 施加**形态 → 剪影几何的材质**。
+   *
+   * ⚠️ **口径出处**：`实施方案.md` §4.7「`both` 的唯一视觉口径」（第三十八轮 · 审计 **AK1 · P2**）：
+   *   `both` = **剪影几何降不透明度** + **骨架细骨保持不透明**（onion-skin）。
+   *
+   * ⚠️ **为什么必须这样**（AK1 的根因，**不是**绘制顺序问题）：
+   *   剪影粗骨 = **米制半径**的圆柱（`figureRadiusM` → 前视 ≈ 12 ~ 13 px 宽），
+   *   线段骨架 = 由**绝对 px 线宽**反算的细骨（4 px）→ **两者同轴同心**
+   *   → 细骨**恒被粗骨包住** → 画了也**看不见**（**不报错、不提示**）。
+   *   → 口径：剪影**降不透明度**（细骨透出来）、细骨**不透明**。
+   *
+   * @param form 人偶形态
+   */
+  function applySilhouetteMaterial(form: FigureForm): void {
+    const onion = form === 'both';
+    if (onion === onionSkinApplied) return;
+    onionSkinApplied = onion;
+    for (const entry of entries) {
+      // ⚠️ **只改剪影几何**；骨架细骨**始终不透明**（否则「细骨从体块里透出来」不成立）。
+      if (entry.kind === 'skeleton_bone') continue;
+      entry.material.transparent = onion;
+      entry.material.opacity = onion ? BOTH_SILHOUETTE_OPACITY : 1;
+      // ⚠️ **半透明几何不写深度** → 剪影体块**互相透视**（onion-skin 的代价，规格里写明了）。
+      entry.material.depthWrite = !onion;
+      // ⚠️ `opacity` / `transparent` 是**着色器 uniform / 渲染列表状态** → 必须让 three 重编译。
+      entry.material.needsUpdate = true;
+    }
+  }
+
+  /**
    * 把可见性写进几何体（**唯一写 `visible` 的地方** —— 审计 AE9 · P3）。
    *
    * @param presentation 呈现参数
@@ -483,6 +530,8 @@ export function createFigure(track: FullTrackView, materials: FigureMaterials): 
     headOmitted: boolean,
   ): void {
     const form = resolveFigureForm(presentation.figure);
+    // ⚠️ **形态 → 材质**与可见性**同源**（一处判定 → 两处不可能分叉；审计 AK1）。
+    applySilhouetteMaterial(presentation.figure);
     for (const bone of silhouetteBones) if (bone !== undefined) bone.visible = form.silhouette;
     for (const bone of skeletonBones) if (bone !== undefined) bone.visible = form.skeleton;
     for (const [index, ball] of jointBalls.entries()) {

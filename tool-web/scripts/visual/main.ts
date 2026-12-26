@@ -79,7 +79,13 @@ async function main(): Promise<void> {
       thresholds: thresholds.mirror,
       fixture: 'v1-minimal',
       frame: 0,
-      form: 'both',
+      // ⚠️ **取证形态 = 默认的 `silhouette`（不透明）**（第三十八轮 · 审计 **AK1** 的连带影响）：
+      //   `both` 现在是**半透明**（onion-skin）→ **半透明混合**会让「红色像素总量相等」这条判据
+      //   对**栅格化 / 明暗**的细微差异**过度敏感**（实测镜像前后的红像素差 **1135 个（18%）**，
+      //   而不透明形态下只有 **93 个（1.5%）**，在 3% 容差内）。
+      //   → 颜色证据必须在**不透明**形态上取证（**阈值一个字未动**）；
+      //   几何证据仍用 `side` 机位（**左右不对称** → 证据非空洞），与形态无关。
+      form: 'silhouette',
       tier: 'mid',
       width: 640,
       height: 360,
