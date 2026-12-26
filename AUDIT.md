@@ -237,10 +237,10 @@ MA37  红   AS1：覆盖帧区间按闭区间（读侧多跳一帧）
 
 | 编号 | 级别 | 内容 | 期限 | 状态 |
 |---|---|---|---|---|
-| **AT1** | P3 | **AS8 的 `manual` 豁免分支没有任何反例在守**（删掉它 **455 条用例照样全绿**）→ `AGENTS.md` §9 新登记的「manual 不适用 π 校验」这条红线口径**不受保护**；而「同一帧同时被人工覆盖与消歧登记覆盖」是**现实场景**（core 的 `flipFacing` 写 `manual_flip`） | **T17 首批** | 🆕 **本轮新开** |
-| **AT2** | P3 | **「T16 不读节拍产物」的守卫是行前缀匹配** → 多行 `from pipeline import (`beats`,`)` 写法**整条绕过**（对照：单行写法抓得住） | **T17 首批** | 🆕 **本轮新开** |
-| **AT3** | P3 | **「stage_rotation 属 T17」的守卫漏掉 `rotate*`**（`ROTATION_PATTERN` 只覆盖 `rotation` 与 `rot_y`）→ `rotate_root` **整条绕过**（AR5 同族残留） | **T17 首批** | 🆕 **本轮新开** |
-| **AT4** | P3 | **confidence「不越界成质量判定 / 自动重跑」的守卫靠名字正则** → 改名（`should_reprocess`）**绕过**；且该用例 docstring **高估**了覆盖面 | **T17 首批** | 🆕 **本轮新开** |
+| **AT1** | P3 | **AS8 的 `manual` 豁免分支没有任何反例在守**（删掉它 **455 条用例照样全绿**）→ `AGENTS.md` §9 新登记的「manual 不适用 π 校验」这条红线口径**不受保护**；而「同一帧同时被人工覆盖与消歧登记覆盖」是**现实场景**（core 的 `flipFacing` 写 `manual_flip`） | **T17 首批** | ✅ **已清**（实施方 · **T17 批次** · 2026-12-27：补反例「**同一帧同时被 `manual_flip` 与 `temporal_disambig` 覆盖**」→ 断言**豁免生效**（`test_a_manual_registration_on_the_same_frame_wins_over_the_disambiguation_rule`）；并把「**以人工覆盖为准**」写进方案 §5.5.1 / 红线 §9。⚠️ **边界仍在**：人工覆盖**能**顶掉那一帧的守门（**规格允许**）） |
+| **AT2** | P3 | **「T16 不读节拍产物」的守卫是行前缀匹配** → 多行 `from pipeline import (`beats`,`)` 写法**整条绕过**（对照：单行写法抓得住） | **T17 首批** | ✅ **已清**（实施方 · **T17 批次** · 2026-12-27：守卫改 **AST 级**（`ast.Import` / `ast.ImportFrom` 的 `module` 与 `names`；按**点号分段精确比较**）；`formation.py` 与 `facing.py` **两处**同款守卫一起改，并各补一条**多行 import** 的反例） |
+| **AT3** | P3 | **「stage_rotation 属 T17」的守卫漏掉 `rotate*`**（`ROTATION_PATTERN` 只覆盖 `rotation` 与 `rot_y`）→ `rotate_root` **整条绕过**（AR5 同族残留） | **T17 首批** | ✅ **已清**（实施方 · **T17 批次** · 2026-12-27：`ROTATION_PATTERN` **扩面**到 `rotat`（rotate / rotation / rotated）+ `rot_`（rot_x / rot_z）· 改名候选**逐个**有反例（15 个）· 另补「**行为级**（公开 API）守卫抓 `rotate_root`」的反例） |
+| **AT4** | P3 | **confidence「不越界成质量判定 / 自动重跑」的守卫靠名字正则** → 改名（`should_reprocess`）**绕过**；且该用例 docstring **高估**了覆盖面 | **T17 首批** | ✅ **已清**（实施方 · **T17 批次** · 2026-12-27：守卫改**两层**：**导出白名单**（`__all__` 必须**恰好**是那三样自洽性检查 + 常量 / 类型）+ **AST 级标识符禁用**（`reprocess` / `rerun` / `retry` / `quality` / `judge` / `decide` / `approve` / `score`）；docstring **如实改写**（并**如实登记**「仍不声称能挡住运行时反射」）） |
 | **AT5** | P3 | **「root 不许再乘一次 `scale`」只在默认路径上有反例** → 给 `root_from_hips` 加 `scale` 形参**整条绕过**（T18 组包时调用方一传就中） | **T18 开工前** | 🆕 **本轮新开** |
 | **AT6** | P3 | **`root_from_hips` 的红线口径有分叉**（`root` 自由参数 vs §3.2 的「走位 = body 轨 hips 的水平投影」）+ **「不可回灌给 `to_world`」未写明** → 回灌一次偏移 **+0.0085 m**（真实素材约毫米级，**但口径要写死**） | **T18 开工前** | 🆕 **本轮新开** |
 | **AS1** | P2 | 登记的「全局帧基准」没钉死 | T16 开工前 | ✅ **已清**（本轮实测闭环：`[54/30, 57/30)` · core 还原 **54 ~ 56** · 旧式**错 50 帧** · 跨语言 **2144 组全等**） |
@@ -10885,5 +10885,94 @@ MT10  RED   T15：私藏 stage_rotation 标识符
 - ⚠️ **不变式 ⑧ 的「与源视频左右叠加」那半条**仍属 **T18**（本棒只交出数据）。
 - ⚠️ **`stage_rotation`（T17）未实现** —— 本棒**只保证不旋**（守卫在守）。
 - ⚠️ **未 push / 未发布**（只 commit）。
+
+---
+
+## 附录 CC：实施方执行记录（第四十七轮 **AT1 ~ AT4 + T17 批次** · 2026-12-27）
+
+> **本棒是什么**：阶段 ② 的第七棒 —— **前置清理**（第四十七轮 **AT1 ~ AT4** 四条 P3）+ **T17**（**舞台对齐 / 整帧旋转** · `pipeline/stage_rotation.py`）。
+> **第四十七轮的原文（§0.65 / §7Z / 附录 BB）一字未改** —— 本棒只改 §7Z 台账的**状态列**（**实施动作**造成的状态过期由**实施方**修 · `AGENTS.md` §11 规则 5）。
+> **数据契约零变化**（`schema/material.schema.json` **未动**、生成物**未重生成**、**`schema_version` 仍为 1**、R1 ~ R21 **一条未动**、`packages/material/**` **未动**、`scripts/check.mjs` **未动**、`uv.lock` **未动**）；**未新增依赖**。
+> **只 commit、未 push**（`origin/main` 未动）。
+
+### CC.1 **AT1 ~ AT4 的逐条落点**（第四十七轮 · 首批清）
+
+| 编号 | 原缺口 | 本棒怎么补 | **真能触发它的反例**（默认门禁口径实测） |
+|---|---|---|---|
+| **AT1** | AS8 的 `manual` 豁免分支**无任何反例**（删掉它 → 455 条用例照样全绿） | 补一条「**同一帧同时被 `manual_flip` 与 `temporal_disambig` 覆盖**」的反例 → 断言**豁免生效**（那一帧**不适用**「差 ≈ π」）；并把「**人工覆盖与消歧登记落在同一帧 → 以人工覆盖为准**」写进 `实施方案.md` §5.5.1 与 `AGENTS.md` §9（走 §11 三步） | `test_a_manual_registration_on_the_same_frame_wins_over_the_disambiguation_rule` —— **变异**：删掉 `and not reasons & _MANUAL_REASONS` → **红** |
+| **AT2** | 「不读节拍产物」的守卫是**行前缀匹配** → 多行 `from pipeline import (beats,)` **整条绕过** | 守卫改 **AST 级**（`ast.Import` / `ast.ImportFrom` 的 `module` 与 `names`；按**点号分段精确比较** → 不误伤 `beats_helper`）；`formation.py` 与 `facing.py` **两处**同款守卫一起改 | `test_the_beat_import_guard_catches_the_multi_line_form`（formation + facing 各一条）· `test_the_import_guard_catches_every_beats_import_form`（**5 种**导入写法）—— **变异**：多行导入 → **红** |
+| **AT3** | `ROTATION_PATTERN` **漏掉 `rotate*`** → `rotate_root` **整条绕过**两道守卫 | 扩面到 `rotat`（rotate / rotation / rotated）+ `rot_`（rot_x / rot_z）；**改名候选逐个**有反例；另补**行为级**（公开 API）那条的反例 | `test_the_rotation_guard_catches_every_renamed_rotation_word`（**15 个**候选）· `test_the_public_api_guard_catches_a_renamed_rotation_entry` · `test_the_rotation_guard_catches_a_renamed_rotation_entry` —— **变异**：`ROTATION_PATTERN` 退回旧版 → **红**；`formation.py` 私藏 `rotate_root` → **红** |
+| **AT4** | confidence 的「不越界」守卫靠**名字正则** → 改名成 `should_reprocess` **绕过**；且 docstring **高估**了覆盖面 | 守卫改**两层**：① **导出白名单**（`__all__` 必须**恰好**是那三样自洽性检查 + 常量 / 类型）② **AST 级标识符禁用**（`reprocess` / `rerun` / `retry` / `quality` / `judge` / `decide` / `approve` / `score`）；docstring **如实改写**并**如实登记**「仍不声称能挡住运行时反射 / 字符串拼名」 | `test_the_confidence_module_only_exports_the_self_consistency_checks` · `test_the_confidence_module_has_no_out_of_scope_entry` —— **变异**：加 `should_reprocess` → **红**；往 `__all__` 里塞一个改名入口 → **红** |
+
+### CC.2 **T17 本体**（`pipeline/stage_rotation.py` · 舞台对齐 / 整帧旋转）
+
+**旋转公式（写死 · 符号不可反）**
+
+```text
+x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = facing + θ
+```
+
+**已知向量自检（手算期望 · 逐条都有反例）**
+
+| θ | 输入 `(x, z)` | **期望** `(x', z')` | 落点 |
+|---|---|---|---|
+| `+π/2`（舞者左侧机位） | `(0, 1)` | `(1, 0)` | `test_a_quarter_turn_maps_the_known_vectors` |
+| `+π/2` | `(1, 0)` | `(0, −1)` | 同上 |
+| `−π/2`（舞者右侧机位） | `(0, 1)` | `(−1, 0)` | `test_a_negative_quarter_turn_is_the_inverse` |
+| `π`（舞台正后方） | `(1, 3)` | `(−1, −3)`（y 不变） | `test_a_half_turn_negates_the_horizontal_components` |
+
+**其余硬约束的落点**
+· **施加对象 = 整帧** → `test_every_joint_is_rotated_not_only_the_root` ·
+  `test_the_body_and_the_facing_stay_consistent_after_the_alignment`（方案 §5.5.1 单测 ④ 的两个方向）·
+  `test_rotating_only_the_root_and_the_facing_is_caught_by_the_alignment_invariant`
+  （**坏版本必须被守门抓住** —— 不变式 ⑧）。
+· **root 轨同样要旋** → `test_the_root_track_is_rotated_as_well`（x / z 同一公式、facing 同样 + θ）·
+  `test_the_root_track_and_the_full_track_agree_on_the_facing` · `test_a_root_sample_with_an_unknown_facing_stays_unknown`。
+· **机位映射表只有一份** → `test_the_preset_mapping_is_the_one_of_ingest`（**函数对象同一**）·
+  `test_the_module_holds_no_second_preset_table` · `test_the_module_imports_the_angle_resolver_from_ingest`。
+· **纯函数 / 边界 / 契约零变化** → `test_the_module_is_pure` · `test_the_rotation_is_deterministic` ·
+  `test_an_invalid_angle_is_reported_instead_of_producing_nan` · `test_a_missing_joint_stays_missing` ·
+  `test_inconsistent_inputs_are_reported` · `test_the_module_does_not_assemble_a_package` ·
+  `test_the_data_contract_is_unchanged`（`schema_version` 仍为 **1**）。
+
+### CC.3 **门禁实测**（与本记录同批 · **以门禁实测为准**）
+
+| 门禁 | 实测结果 |
+|---|---|
+| `uv run ruff format --check services scripts` | **37 files already formatted**（退出码 0） |
+| `uv run ruff check services scripts` | **All checks passed!**（退出码 0） |
+| `uv run pytest -q` | **503 passed / 2 skipped**（退出码 0）；跳过项**均打印原因**：`DANCETOOL_RUN_FFMPEG_TESTS=1`（可选集成测试 · 需显式设置）/ `DANCETOOL_RUN_MEDIAPIPE_TESTS=1`（可选集成测试 · 需显式设置） |
+| `node scripts/check.mjs` | **19 通过 / 2 跳过 / 0 失败**；跳过项**均打印原因**（跨宿主 parity = 产品端未实现 · 线上渲染器校验 = 产品端未实现且 `CDN_BASE_URL` 未配置）；**待落地**项可见：⑫ `mirror-guard-real` → 落 **T18** |
+
+**自建变异实测**（默认门禁口径 `uv run pytest -q` · **不设任何 env 跳过** · 每条之后**原样还原并清 `__pycache__`**）：
+**14 条有效变异 → 14 红 / 0 存活**（AT1 × 1 · AT2 × 2 · AT3 × 2 · AT4 × 2 · T17 侧 × 7）。
+⚠️ **只声称「这 14 条自建变异在默认门禁口径下的实测结果」** —— **不**声称「任何探针都存活 0 条」
+（第四十四轮 **AQ9** · 第四十五轮 **AR6** 点名过同款毛病）。
+
+### CC.4 **诚实边界（如实登记 · 未做 / 未验证）**
+
+- ⚠️ **未 push / 未发布**（只 commit）；`origin/main` 未动。
+- ⚠️ **真实 K-pop 素材未跑**（本棒全是**合成关节序列**）→ 真实素材上的机位标定效果**未验证**。
+- ⚠️ **`stage_rotation` 字段写进素材包 + 组包**仍属 **T18**（本棒只交出数据；模块里**没有**任何写出代码）。
+- ⚠️ **「与源视频左右叠加」的镜像守门 ②**仍属 **T18** —— 本棒的不变式只保证**内部自洽**
+  → **镜像的世界同样自洽** → 两者**不能互相替代**。
+- ⚠️ **`manual_flip` / `manual_point` 仍可顶掉那一帧的守门**（**现行规格允许**）→ 已**如实登记**在红线 §9；
+  本棒**只是**给这条豁免**补上反例** + 把「同帧时以人工覆盖为准」**写死**。
+- ⚠️ **多成员**只落地了「整帧旋转与成员无关」这条约束（**多成员的真实素材未跑**）。
+- ⚠️ **阈值未标定**：本棒**没有**新的数值阈值（旋转是**解析式**，不含阈值）。
+- ⚠️ **AT5 ~ AT6 未清**（审计方定的期限 = **T18 开工前**）—— 本棒**不碰**（避免口径漂移）。
+- ⚠️ **时序平滑未实现**（方案第 ⑦ 步，同属 `transform.py`）—— 沿用上轮登记。
+
+### CC.5 **本棒的动作边界**
+
+本棒**只写**：`services/pipeline/src/pipeline/stage_rotation.py`（**新**）· `services/pipeline/tests/test_stage_rotation.py`（**新**）·
+`services/pipeline/tests/{source_guards,test_facing,test_formation,test_confidence,test_source_guards}.py`（守卫与反例）·
+`实施方案.md`（§5.5.1 第 7 步 · 不变式 ⑧ · §13.14）· `AGENTS.md`（§3.1 · §9 · §12）·
+`后台工具实施计划.md`（头部 · §5.3 ⑩ · 附录 B 的 T17 · 「✅ T17 实施记录」）· `README.md`（状态指针）·
+`AUDIT.md`（§7Z 的**状态列** + 本附录）。
+**未改**：`schema/**` · `packages/material/**` · `fixtures/**` · `scripts/check.mjs` ·
+`services/pipeline/src/pipeline/generated/**` · `uv.lock` · **R1 ~ R21 决策表一行未动**。
+探针与临时脚本全在 `workspace/`（已 gitignore）→ 结束前清理。
+
 
 
