@@ -15,6 +15,11 @@
 
 **三条硬口径**：
 
+0. ⚠️ **本模块是坐标轴映射的「唯一施加点」**（第四十四轮 **AQ2**）：
+   BlazePose → 本项目坐标系的轴映射**只在这里做一次**（`MP_TO_PROJECT_AXIS` + `_map_point`）
+   → 下游（**T14 的 `transform.py`**：归一化 / 接地 / 世界化）**只消费**已转换的坐标，
+   **不再翻轴**。⚠️ 再翻一次 = `y` 回「向下」、`z` 回「远离相机」→ **画面上下颠倒 + 深度反向**
+   （左右看着仍对）→ **不报错**。
 1. **坐标轴映射只有一处**（`MP_TO_PROJECT_AXIS`）：BlazePose `worldLandmarks` 是
    「原点 = 髋部中点、`+Y` = **向下**、`+Z` = **远离相机**、`+X` = 图像右方向」；
    本项目是「`+Y` = 向上、`+Z` = 朝向镜头、`+X` = 图像右方向
@@ -172,9 +177,16 @@ NECK_RATIO: Final[float] = 0.35
 #: 上方向（`+Y`）—— 朝向公式里的 `up`。
 _UP: Final[Vec3] = (0.0, 1.0, 0.0)
 
-#: 判定「派生关节的来源缺失」时用的**缺失阈值**：`presence <= 0` 即视为该 landmark
-#: **不在画面里**（MP 的 presence 语义：landmark 是否落在场景范围内）。
-_MISSING_PRESENCE: Final[float] = 0.0
+#: 关节**可信**的阈值（第四十四轮 **AQ1** 写死）：`presence` **或** `visibility` **低于**它
+#: 即视为该 landmark **缺失 / 不可用**。
+#:
+#: ⚠️ **为什么不是 `presence == 0`**（真实 MediaPipe 输出实测）：**不在画面里**的踝关节给的是
+#: `presence = 3.0e-07 > 0`（**正数**）→ 按 `== 0` 判 → 在真实数据上**触发 0/4**
+#: → **幻觉脚点被当成真脚** → 接地与身高归一化被污染（`scale = 1.6896` → 落地身高 **2.87 m**）
+#: → **不报错**（`scale` 会写进 `.bin`）。
+#: ⚠️ **0.5 = MediaPipe 的惯例阈值**（写死；改动须走 `AGENTS.md` §11）：太高 → 把「勉强可见」的
+#: 真脚点也砍掉 → 接地漂移；太低 → 幻觉点混进来。
+_MIN_TRUSTED_CONFIDENCE: Final[float] = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,7 +271,7 @@ def _joint_index(name: str) -> int:
 
 
 def _confidence(visibility: float | None, presence: float | None) -> float | None:
-    """把「可见度 / 存在度」合成**逐关节置信度**（取更保守的那个）。
+    """把「可见度 / 存在度」合成**逐关节置信度**（取更保守的那个 = `min`）。
 
     ⚠️ **不用 0 冒充**：两个来源都没有 → `None`（不是 0）。
 
@@ -297,15 +309,20 @@ def _map_point(landmark: MpLandmark) -> Vec3:
 
 
 def _is_missing(landmark: MpLandmark) -> bool:
-    """该 landmark 本帧是否**缺失**（不在画面里）。
+    """该 landmark 本帧是否**缺失 / 不可信**（第四十四轮 **AQ1** 的判据）。
 
-    ⚠️ 判据只用 `presence`：MP 的 `presence` 就是「landmark 是否落在场景范围内」；
-    `visibility` 描述的是「被遮挡程度」，**不构成缺失**。
+    **判据**：`presence` **或** `visibility` **< 0.5** → 缺失。
+    ⚠️ **不是 `presence == 0`** —— 真实输出里不在画面里的踝关节给的是 `3.0e-07 > 0`
+    （详见 `_MIN_TRUSTED_CONFIDENCE` 的注释）。
+    ⚠️ 模型**没给**这两个信号（`None`）→ **不判缺失**（无从判断 → 保留坐标）。
 
     :param landmark: MP landmark
     :returns: 缺失时为 `True`
     """
-    return landmark.presence is not None and landmark.presence <= _MISSING_PRESENCE
+    for value in (landmark.presence, landmark.visibility):
+        if value is not None and value < _MIN_TRUSTED_CONFIDENCE:
+            return True
+    return False
 
 
 def _read_direct(landmark: MpLandmark) -> JointReading:

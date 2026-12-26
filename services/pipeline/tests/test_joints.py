@@ -21,6 +21,7 @@ import struct
 from pathlib import Path
 
 import pytest
+from pipeline import joints
 from pipeline.joints import (
     DERIVED_JOINTS,
     DERIVED_ORDER,
@@ -304,9 +305,9 @@ def test_facing_rejects_a_degenerate_shoulder_vector() -> None:
 def test_confidence_is_the_more_conservative_of_visibility_and_presence() -> None:
     """置信度 = min(可见度, 存在度)。"""
     landmarks = list(mp_landmarks_from_project())
-    landmarks[11] = MpLandmark(x=0.18, y=-0.45, z=0.0, visibility=0.95, presence=0.40)
+    landmarks[11] = MpLandmark(x=0.18, y=-0.45, z=0.0, visibility=0.95, presence=0.60)
     frame = map_frame(landmarks)
-    assert frame.confidence_of("l_shoulder") == pytest.approx(0.40)
+    assert frame.confidence_of("l_shoulder") == pytest.approx(0.60)
 
 
 def test_confidence_is_none_when_the_model_provides_nothing() -> None:
@@ -340,9 +341,40 @@ def test_derived_joint_inherits_a_missing_source() -> None:
 def test_derived_confidence_is_the_weakest_source() -> None:
     """派生关节的置信度 = **来源的最小值**。"""
     landmarks = list(mp_landmarks_from_project())
-    landmarks[23] = MpLandmark(x=0.10, y=0.02, z=0.0, visibility=0.95, presence=0.30)
+    landmarks[23] = MpLandmark(x=0.10, y=0.02, z=0.0, visibility=0.55, presence=0.70)
     frame = map_frame(landmarks)
-    assert frame.confidence_of("hips") == pytest.approx(0.30)
+    assert frame.confidence_of("hips") == pytest.approx(0.55)
+
+
+def test_low_confidence_landmarks_are_treated_as_missing() -> None:
+    """**低置信 = 缺失**（第四十四轮 **AQ1**）：`presence` 或 `visibility` **< 0.5** →
+    `position = None`。
+
+    ⚠️ **不是 `presence == 0`** —— 真实输出里**不在画面里**的踝关节给的是
+    `**3.0e-07 > 0`** → 按 `== 0` 判 → 在真实数据上**触发 0/4** →
+    **幻觉脚点被当成真脚** → 接地与 `scale` 被污染（**不报错**）。
+    """
+    landmarks = list(mp_landmarks_from_project())
+    landmarks[27] = MpLandmark(x=0.12, y=0.28, z=0.0, visibility=0.90, presence=3.0e-07)
+    landmarks[28] = MpLandmark(x=-0.11, y=0.28, z=-0.01, visibility=0.90, presence=2.9e-07)
+    landmarks[31] = MpLandmark(x=0.12, y=0.30, z=0.12, visibility=0.90, presence=9.5e-07)
+    frame = map_frame(landmarks)
+    for name in ("l_ankle", "r_ankle", "l_toe"):
+        assert frame.position_of(name) is None, name
+        assert frame.confidence_of(name) is None, name
+
+
+def test_low_visibility_also_makes_a_joint_missing() -> None:
+    """**可见度过低同样算缺失**（判据是 `presence` **或** `visibility`）。"""
+    landmarks = list(mp_landmarks_from_project())
+    landmarks[15] = MpLandmark(x=0.26, y=0.10, z=-0.08, visibility=0.31, presence=0.95)
+    frame = map_frame(landmarks)
+    assert frame.position_of("l_wrist") is None
+
+
+def test_the_trust_threshold_is_written_down() -> None:
+    """**阈值写死 = 0.5**（MediaPipe 的惯例值）—— 改动它必须让上面的用例变红。"""
+    assert joints._MIN_TRUSTED_CONFIDENCE == 0.5
 
 
 def test_landmark_count_is_the_blazepose_contract() -> None:
