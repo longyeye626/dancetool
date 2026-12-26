@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import struct
 import wave
+from collections.abc import Sequence
 from pathlib import Path
 
 #: 合成音频的采样率（Hz）—— 与 `pipeline.audio.AUDIO_SAMPLE_RATE` 一致。
@@ -22,6 +23,8 @@ SAMPLE_RATE: int = 16000
 CLICK_WIDTH: int = 200
 #: click 的衰减常数（采样点）。
 CLICK_DECAY: int = 40
+#: 普通 click 的幅度。
+CLICK_AMPLITUDE: float = 0.8
 
 
 def _pcm(value: float) -> bytes:
@@ -41,6 +44,8 @@ def write_click_wav(
     seconds: float = 8.0,
     sample_rate: int = SAMPLE_RATE,
     offset: float = 0.0,
+    delays: dict[int, float] | None = None,
+    accent_times: Sequence[float] | None = None,
 ) -> Path:
     """写一条 **click 轨**（等间隔脉冲）—— 合成音乐的最小可用形态。
 
@@ -49,18 +54,42 @@ def write_click_wav(
     :param seconds: 总时长（秒）
     :param sample_rate: 采样率（Hz）
     :param offset: 第一个 click 的时刻（秒）
+    :param delays: **按拍序号**给出的 click 延后量（秒）—— 用来造「起音偏离拍点」的样本
+    :param accent_times: 额外的**更响**起音的**绝对时刻**（秒）—— 用来造「某一拍的起音
+        不在拍上」的样本（普通的 click 仍在原位）
     :returns: 输出路径
     """
     period = 60.0 / float(bpm)
     total = int(seconds * sample_rate)
+    delay_map = dict(delays or {})
+    accent_list = [float(item) for item in (accent_times or [])]
+    click_times: list[float] = []
+    amplitudes: list[float] = []
+    beat_index = 0
+    while offset + beat_index * period < seconds:
+        click_times.append(offset + beat_index * period + float(delay_map.get(beat_index, 0.0)))
+        amplitudes.append(CLICK_AMPLITUDE)
+        beat_index += 1
+    # 额外的重音：**普通 click 仍在原位**，重音落在给定的绝对时刻（更响）。
+    for position in accent_list:
+        if 0.0 <= position < seconds:
+            click_times.append(position)
+            amplitudes.append(1.0)
+    order = sorted(range(len(click_times)), key=lambda item: click_times[item])
+    click_times = [click_times[item] for item in order]
+    amplitudes = [amplitudes[item] for item in order]
     payload = bytearray()
-    next_click = float(offset)
-    for index in range(total):
-        moment = index / sample_rate
-        while next_click <= moment:
-            next_click += period
-        phase = (moment - (next_click - period)) * sample_rate
-        value = 0.8 * math.exp(-phase / CLICK_DECAY) if phase < CLICK_WIDTH else 0.0
+    next_click = 0
+    for sample in range(total):
+        moment = sample / sample_rate
+        while next_click < len(click_times) and click_times[next_click] <= moment:
+            next_click += 1
+        if next_click == 0:
+            payload += _pcm(0.0)
+            continue
+        phase = (moment - click_times[next_click - 1]) * sample_rate
+        amplitude = amplitudes[next_click - 1]
+        value = amplitude * math.exp(-phase / CLICK_DECAY) if phase < CLICK_WIDTH else 0.0
         payload += _pcm(value)
     with wave.open(str(path), "wb") as handle:
         handle.setnchannels(1)
