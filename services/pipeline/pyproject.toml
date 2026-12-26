@@ -4,7 +4,13 @@ version = "0.1.0"
 description = "DanceTool 管线库：导入 / 节拍 / 姿态 / 坐标 / 朝向 / 走位 / 候选 / 组装 / 导出"
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    # PyAV：纯视频解码（BSD 类，**不含任何模型权重**）
+    "av>=12",
     "librosa>=0.11",
+    # MediaPipe：姿态估计（**Apache-2.0**；权重 .task 只落本机缓存，不进仓库 / 不进包）
+    "mediapipe>=1.5,<2",
+    # numpy：本模块直接 import（BSD-3-Clause；也是 mediapipe 的依赖）
+    "numpy>=1.26",
     "pydantic>=2.14",
 ]
 
