@@ -42,25 +42,31 @@ FIXED_NOW = datetime(2026, 12, 27, 8, 0, 0, tzinfo=UTC)
 @pytest.mark.parametrize(
     ("source_fps", "expected"),
     [
-        (49.9, 49.9),  # < 50 → 原样
-        (49.99, 49.99),
-        (50.0, 60.0),  # ≥ 50 → 60
-        (50.0001, 60.0),
-        (59.94, 60.0),
-        (60.0, 60.0),
-        (120.0, 60.0),
-        (25.0, 25.0),  # 25 → 原样
-        (30.0, 30.0),  # 30 → 原样
-        (29.97, 29.97),  # 25 ~ 50 的空档 → 原样
-        (24.0, 24.0),  # < 25 → 原样（不插帧）
-        (24.9, 24.9),
-        (23.976, 23.976),
-        (15.0, 15.0),
+        (24.0, 24),  # < 25 → 最近整数（原样，不插帧）
+        (24.5, 25),  # 四舍五入（**0.5 向上**，不是银行家舍入）
+        (24.9, 25),
+        (23.976, 24),
+        (15.0, 15),
+        (25.0, 25),  # 25 → 原样
+        (25.5, 26),
+        (29.97, 30),  # 25 ~ 50 的空档 → 最近整数
+        (30.0, 30),  # 30 → 原样
+        (40.0, 40),  # 空档（整数源仍然原样）
+        (48.0, 48),  # 空档（整数源仍然原样）
+        (49.9, 50),
+        (49.99, 50),
+        (50.0, 60),  # ≥ 50 → 60
+        (50.0001, 60),
+        (59.94, 60),
+        (60.0, 60),
+        (120.0, 60),
     ],
 )
-def test_target_fps_table(source_fps: float, expected: float) -> None:
-    """**§5.5.0 的帧率映射表**（边界逐条打表）。"""
-    assert resolve_target_fps(source_fps) == expected
+def test_target_fps_table(source_fps: float, expected: int) -> None:
+    """**§5.5.0 的帧率映射表**（边界逐条打表；**目标帧率全是整数** —— 审计 AM2）。"""
+    result = resolve_target_fps(source_fps)
+    assert result == expected
+    assert isinstance(result, int)
 
 
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
@@ -68,6 +74,85 @@ def test_target_fps_rejects_invalid(bad: float) -> None:
     """非法帧率 → **报错**（不是静默取 0）。"""
     with pytest.raises(ValueError):
         resolve_target_fps(bad)
+
+
+def test_target_fps_is_always_an_integer_in_schema_range() -> None:
+    """**契约断言**（审计 AM2 · P2）：任何合法源帧率 → **整数**且落在 schema 的 `1 ~ 240` 内。
+
+    ⚠️ 这是**跨层契约的地基**：`choreo.fps` 在 schema 里是
+    `{"type": "integer", "minimum": 1, "maximum": 240}` → 产出非整数 = **整包被拒**。
+    """
+    samples = [
+        1.0,
+        1.4,
+        12.5,
+        23.976,
+        24.0,
+        24.9,
+        25.0,
+        29.97,
+        30.0,
+        40.0,
+        48.0,
+        49.9,
+        50.0,
+        50.0001,
+        59.94,
+        60.0,
+        120.0,
+        240.0,
+    ]
+    for source_fps in samples:
+        target = resolve_target_fps(source_fps)
+        assert isinstance(target, int), f"源 {source_fps} → 目标不是整数：{target!r}"
+        assert 1 <= target <= 240, f"源 {source_fps} → 目标越界：{target}"
+
+
+def test_target_fps_rounding_is_half_up_not_bankers() -> None:
+    """**取整口径写死**：0.5 **向上**（不是 Python 的银行家舍入）。
+
+    ⚠️ 银行家舍入（`round(0.5) == 0`）会让「源 24.5 → 24」——
+    与另一处实现不一致 → **跨机器不可复现**。
+    """
+    assert resolve_target_fps(24.5) == 25
+    assert resolve_target_fps(25.5) == 26
+    assert resolve_target_fps(0.5) == 1
+
+
+def test_ingest_metadata_target_fps_is_an_integer(tmp_path: Path) -> None:
+    """`ingest.json` 的 `target_fps` **必须是整数**（审计 **AM2 · P2**）。
+
+    ⚠️ 非整数的 `choreo.fps` → **ajv 与 Pydantic 都会当场拒包** → 包根本进不了库。
+    """
+    workspace = Workspace(tmp_path)
+    workspace.ensure_layout()
+    workspace.ensure_job("job_001")
+    origin = tmp_path / "外部原片.mp4"
+    origin.write_bytes(b"fake-video")
+    fake_ffmpeg = tmp_path / "fake-ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+    calls: list[list[str]] = []
+
+    result = ingest(
+        workspace=workspace,
+        job_id="job_001",
+        source=SourceSpec.local(origin),
+        source_fps=29.97,
+        stage_rotation=0.0,
+        ffmpeg=fake_ffmpeg,
+        runner=_fake_runner(calls),
+        now=FIXED_NOW,
+    )
+
+    assert result.metadata.target_fps == 30
+    assert isinstance(result.metadata.target_fps, int)
+    raw = json.loads(workspace.job_file("job_001", "ingest.json").read_text(encoding="utf-8"))
+    assert raw["target_fps"] == 30
+    assert isinstance(raw["target_fps"], int)
+    # 源帧率**原样记录**（它是元数据，不是包内契约字段）
+    assert raw["source_fps"] == 29.97
+    # 视频也按 30 fps 重采样 → 包与视频同源
+    assert "fps=30" in calls[0][calls[0].index("-vf") + 1]
 
 
 # ------------------------------------------------------- stage_rotation 档位
@@ -163,16 +248,21 @@ def test_transcode_argv_keeps_original_fps(tmp_path: Path) -> None:
     assert "scale=-2:720,fps=30" in argv
 
 
-def test_transcode_argv_formats_fractional_fps_without_losing_digits(tmp_path: Path) -> None:
-    """29.97 这类帧率**不能**被四舍五入成 30（会把时间轴整体拉偏）。"""
+def test_transcode_argv_always_carries_an_integer_fps(tmp_path: Path) -> None:
+    """argv 里的 `fps=` **一定是整数**（审计 AM2：视频由 ffmpeg **重采样**到该帧率）。
+
+    ⚠️ 旧口径（「29.97 原样写进 `fps=`」）会让**代理视频与包内 `choreo.fps` 对不上**
+    （29.97 的视频 + 整数 fps 的包 = 时间基漂移）→ 现在两边**同源**。
+    """
     argv = build_transcode_argv(
         ffmpeg="ffmpeg",
         source=tmp_path / "source.mp4",
         target=tmp_path / "proxy.mp4",
-        target_fps=29.97,
+        target_fps=resolve_target_fps(29.97),
     )
 
-    assert "scale=-2:720,fps=29.97" in argv
+    assert "scale=-2:720,fps=30" in argv
+    assert "fps=29.97" not in " ".join(argv)
 
 
 # ------------------------------------------------------- ffmpeg 缺失 → 抛错

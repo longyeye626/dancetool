@@ -5,17 +5,21 @@
 
 **本模块的四条可测口径**：
 
-1. **帧率策略**（方案 §5.5.0；**纯函数** `resolve_target_fps`）：
+1. **帧率策略**（方案 §5.5.0；**纯函数** `resolve_target_fps`；**产出整数**）：
 
-   | 源视频帧率 | 包内 `choreo.fps` | 说明 |
+   | 源视频帧率 | 包内 `choreo.fps`（**整数**） | 说明 |
    |---|---|---|
    | ≥ 50 fps | 60 | K-pop 快速脚步必须保留 |
-   | 25 / 30 fps | 原样 | 不做无意义的转帧 |
-   | < 25 fps | 原样 | 不插帧 |
+   | 25 ≤ fps < 50 | 最近整数（29.97 → 30 / 40 → 40） | 只取整，**不改档** |
+   | fps < 25 | 最近整数（23.976 → 24 / 24.9 → 25） | 不插帧 |
 
-   ⚠️ **25 ~ 50 fps 的空档**（29.97 / 40 / 48 等）→ **一律原样**：
+   ⚠️ **目标帧率必须是整数**（审计 **AM2 · P2**）：`choreo.fps` 是**整数契约**
+   （schema：`{"type": "integer"}`；Pydantic：`int`）→ 源帧率非整数时**取整**。
+   **取整不产生漂移**：转码由 ffmpeg 的 `fps=` 滤镜**重采样**到目标帧率 →
+   **代理视频本身就是该帧率**，包与视频**同源**（**不是**「拉伸时间轴」）。
+   ⚠️ **25 ~ 50 fps 的空档**（29.97 / 40 / 48 等）→ **归「原样」档**：
    §5.5.0 只在「≥ 50」一档规定了改动，其余各档都是「原样」；
-   把空档也判成「原样」是**唯一不引入无意义转帧**的读法（代价：包内 fps 可能不是整数）。
+   把空档也判成「原样」是**唯一不引入无意义转帧**的读法（**只取整、不改档**）。
 
 2. **机位选择 = `stage_rotation`**（`AGENTS.md` §3.1）：取值 = **镜头相对舞台前方的方位角**
    （俯视逆时针为正）。⚠️ 档位名一律写「**舞者左侧 / 舞者右侧**」——
@@ -58,6 +62,8 @@ from pipeline.store import (
 )
 
 __all__ = [
+    "HIGH_FPS_TARGET",
+    "HIGH_FPS_THRESHOLD",
     "STAGE_ROTATION_PRESETS",
     "FfmpegNotFoundError",
     "IngestMetadata",
@@ -86,8 +92,8 @@ TARGET_HEIGHT: Final[int] = 720
 TARGET_CRF: Final[str] = "18"
 #: 源帧率 ≥ 此值 → 包内 60 fps（方案 §5.5.0）。
 HIGH_FPS_THRESHOLD: Final[float] = 50.0
-#: 高帧率源统一转成的包内帧率（方案 §5.5.0）。
-HIGH_FPS_TARGET: Final[float] = 60.0
+#: 高帧率源统一转成的包内帧率（方案 §5.5.0；**整数** —— `choreo.fps` 是整数契约）。
+HIGH_FPS_TARGET: Final[int] = 60
 
 
 class FfmpegNotFoundError(RuntimeError):
@@ -176,19 +182,27 @@ def resolve_stage_rotation(preset: str | None = None, custom_radians: float | No
     return normalize_angle(custom_radians)
 
 
-def resolve_target_fps(source_fps: float) -> float:
-    """源帧率 → 包内帧率（方案 §5.5.0；**纯函数**）。
+def resolve_target_fps(source_fps: float) -> int:
+    """源帧率 → 包内帧率（方案 §5.5.0；**纯函数**；**产出整数**）。
 
-    | 源视频帧率 | 包内 `choreo.fps` |
+    | 源视频帧率 | 包内 `choreo.fps`（**整数**） |
     |---|---|
     | ≥ 50 fps | 60 |
-    | 25 / 30 fps | 原样 |
-    | < 25 fps | 原样（不插帧） |
+    | 25 ≤ fps < 50 | 最近整数（29.97 → 30 / 40 → 40 / 48 → 48） |
+    | fps < 25 | 最近整数（23.976 → 24 / 24.9 → 25） |
 
-    ⚠️ **25 ~ 50 fps 的空档一律「原样」**（见模块 docstring 的理由）。
+    ⚠️ **目标帧率必须是整数**（审计 AM2 · P2）：`choreo.fps` 是**整数契约**
+    （schema：`{"type": "integer", "minimum": 1, "maximum": 240}`；
+    生成的 Pydantic 模型同样要求 `int`）→ 源帧率非整数时**取整**（四舍五入到最近整数）。
+    **取整不产生漂移**：转码由 ffmpeg 的 `fps=` 滤镜**重采样**到目标帧率 →
+    **代理视频本身就是该帧率**，包与视频**同源**（**不是**「拉伸时间轴」）。
+
+    ⚠️ **25 ~ 50 fps 的空档**（29.97 / 40 / 48…）**归「原样」档**：
+    方案 §5.5.0 只在「≥ 50」一档规定了改动（→ 60），其余各档都是「原样」
+    → 把空档也判成「原样」是**唯一不引入无意义转帧**的读法（只取整、不改档）。
 
     :param source_fps: 源帧率（fps）
-    :returns: 包内帧率（fps）
+    :returns: 包内帧率（**整数**，fps）
     :raises ValueError: 帧率非正数 / 非有限数时
     """
     value = float(source_fps)
@@ -196,18 +210,29 @@ def resolve_target_fps(source_fps: float) -> float:
         raise ValueError(f"源帧率必须是正数：{source_fps!r}")
     if value >= HIGH_FPS_THRESHOLD:
         return HIGH_FPS_TARGET
-    return value
+    return _round_to_int(value)
 
 
-def _format_fps(value: float) -> str:
-    """把帧率格式化成 ffmpeg 能吃的字符串（整数不带小数点）。
+def _round_to_int(value: float) -> int:
+    """四舍五入到**最近整数**（**0.5 向上**，不用 Python 的「银行家舍入」）。
 
-    :param value: 帧率
+    ⚠️ **为什么不用 `round()`**：Python 的 `round()` 是**银行家舍入**
+    （`round(0.5) == 0`、`round(1.5) == 2`）→ 同一个「四舍五入」在两处实现会**差一档**
+    → 「源 24.5 → 24 / 25」这种边界在不同机器上不一致 → **跨机器不可复现**。
+
+    :param value: 待取整的数（**必须已是正有限数**）
+    :returns: 最近整数
+    """
+    return math.floor(value + 0.5)
+
+
+def _format_fps(value: int) -> str:
+    """把帧率格式化成 ffmpeg 能吃的字符串（**整数**，不带小数点）。
+
+    :param value: 帧率（整数 fps）
     :returns: 字符串
     """
-    if value == int(value):
-        return str(int(value))
-    return repr(value)
+    return str(int(value))
 
 
 def build_transcode_argv(
@@ -215,7 +240,7 @@ def build_transcode_argv(
     ffmpeg: Path | str,
     source: Path,
     target: Path,
-    target_fps: float,
+    target_fps: int,
 ) -> list[str]:
     """构造转码命令（**纯函数**：只返回 argv，不执行）。
 
@@ -225,7 +250,7 @@ def build_transcode_argv(
     :param ffmpeg: ffmpeg 可执行文件路径
     :param source: 源片路径
     :param target: 输出路径（`proxy.mp4`）
-    :param target_fps: 目标帧率（fps）
+    :param target_fps: 目标帧率（**整数** fps —— 方案 §5.5.0）
     :returns: argv 列表（可直接交给 `subprocess`）
     """
     return [
@@ -445,7 +470,7 @@ def transcode_to_proxy(
     ffmpeg: Path | str | None = None,
     timeout: float | None = None,
     runner: Callable[[list[str]], str] | None = None,
-) -> tuple[Path, float]:
+) -> tuple[Path, int]:
     """统一转码：H.264 + 720p + 帧率按 §5.5.0 → `jobs/<job_id>/proxy.mp4`。
 
     :param workspace: 工作区
@@ -455,7 +480,7 @@ def transcode_to_proxy(
     :param ffmpeg: ffmpeg 路径（**可配置 / 可发现**；`None` → 自动发现）
     :param timeout: ffmpeg 超时秒数（可选）
     :param runner: ffmpeg 执行器（**可注入**；`None` → `run_ffmpeg`）—— 单测据此**不依赖真 ffmpeg**
-    :returns: `(代理视频路径, 目标帧率)`
+    :returns: `(代理视频路径, 目标帧率（**整数** fps）)`
     :raises FfmpegNotFoundError: ffmpeg 找不到时
     :raises TranscodeError: 转码失败时
     """
@@ -479,8 +504,8 @@ class IngestMetadata:
     :param source_kind: `url` / `local`
     :param source_url: 源 URL（`local` 时为 `None`）
     :param source_path: 源本地路径（`url` 时为 `None`）
-    :param source_fps: 源帧率（fps）
-    :param target_fps: 包内帧率（fps）
+    :param source_fps: 源帧率（fps，**原样记录**，可以是 29.97 这类非整数）
+    :param target_fps: 包内帧率（**整数** fps —— 方案 §5.5.0 / 审计 AM2）
     :param stage_rotation: 机位角（弧度，俯视逆时针为正）
     :param stage_rotation_preset: 机位档位标识（自定义角度时为 `None`）
     :param acquired_at: 获取日期（ISO 8601，UTC）
@@ -494,7 +519,7 @@ class IngestMetadata:
     source_url: str | None
     source_path: str | None
     source_fps: float
-    target_fps: float
+    target_fps: int
     stage_rotation: float
     stage_rotation_preset: str | None
     acquired_at: str
@@ -513,7 +538,7 @@ class IngestMetadata:
             "source_url": self.source_url,
             "source_path": self.source_path,
             "source_fps": self.source_fps,
-            "target_fps": self.target_fps,
+            "target_fps": int(self.target_fps),
             "stage_rotation": self.stage_rotation,
             "stage_rotation_preset": self.stage_rotation_preset,
             "acquired_at": self.acquired_at,
