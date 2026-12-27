@@ -12,6 +12,7 @@ import pytest
 from conftest import make_worker, recording_handlers, seed_job
 from tool_api import db, repository
 from tool_worker.cli import build_parser
+from tool_worker.contracts import JobContext
 from tool_worker.stages import EXPORT_STEPS, INFERENCE_STEPS, QUEUE_STEPS
 
 
@@ -203,3 +204,119 @@ def test_a_job_in_a_stage_outside_the_queue_is_failed_loudly(
     assert job["status"] == "failed"
     assert job["error"] is not None
     assert any("不在 export 轨的处理范围内" in str(log["message"]) for log in logs)
+
+
+# ── T21：机位角从**素材行**一路传到阶段上下文 ──────────────────────────────
+
+
+def _seed_material_with_camera_angle(
+    db_path: Path,
+    material_id: str,
+    stage_rotation: float,
+) -> None:
+    """建一条素材（带**机位角**）。
+
+    :param db_path: 库文件
+    :param material_id: 素材 id
+    :param stage_rotation: 机位角（弧度）
+    """
+    with db.session(db_path) as conn:
+        conn.execute(
+            "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
+            " license_evidence, reviewer, reviewed_at, source_captured_at, stage_rotation,"
+            " created_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                material_id,
+                material_id.split("__")[0],
+                material_id.split("__")[1],
+                f"materials/{material_id}",
+                "https://example.com/source",
+                "owned",
+                "license/authorization.eml",
+                "tester",
+                "2026-12-27T12:00:00+00:00",
+                "2026-12-27T12:00:00+00:00",
+                stage_rotation,
+                "2026-12-27T12:00:00+00:00",
+            ),
+        )
+
+
+def test_the_stage_context_carries_the_camera_angle_of_the_linked_material(
+    db_path: Path,
+    workspace: object,
+    clock: object,
+) -> None:
+    """**机位角从素材行传到阶段上下文**（方案 §5.4 · **T21**）。
+
+    ⚠️ **为什么这条承重**：机位角**只**落在 `materials.stage_rotation`（素材级字段）
+    → 作业顺着 `material_id` 读它 → **导入时选的那一档真的被用上**。
+
+    ⚠️ **反例**：worker 继续拿 **0** 顶替（T20 的旧写法）→ 用户选的机位被**静默忽略**
+    → 8 点方位整体错位且**不报错** → 本用例**红**。
+    """
+    material_id = "cam_song__fancam__edit01"
+    _seed_material_with_camera_angle(db_path, material_id, 1.5707963267948966)
+    seed_job(db_path, job_id="job_cam", queue="inference", material_id=material_id)
+
+    seen: list[float] = []
+
+    def capture(context: JobContext) -> None:
+        seen.append(context.stage_rotation)
+
+    worker = make_worker(
+        db_path=db_path,
+        workspace=workspace,  # type: ignore[arg-type]
+        clock=clock,  # type: ignore[arg-type]
+        queue="inference",
+        handlers={
+            "ingest": capture,
+            "beats": capture,
+            "pose": capture,
+            "candidates": capture,
+            "export": capture,
+        },
+    )
+    worker.run_once()
+
+    assert seen, "处理器一个都没跑（用例没测到东西）"
+    for value in seen:
+        assert value == pytest.approx(1.5707963267948966), (
+            "阶段上下文必须带着**素材行上的机位角**（不是 0）"
+        )
+
+
+def test_a_job_without_a_linked_material_uses_the_front_camera_angle(
+    db_path: Path,
+    workspace: object,
+    clock: object,
+) -> None:
+    """**没有关联素材 → 机位角 = 0**（镜头正对舞台前方）→ **不许猜**。
+
+    ⚠️ **反例**：没有素材时随便取一个角 → 导入物机会被**静默旋转**
+    → 8 点方位错位且**不报错** → 本用例**红**。
+    """
+    seed_job(db_path, job_id="job_nocam", queue="inference")
+    seen: list[float] = []
+
+    def capture(context: JobContext) -> None:
+        seen.append(context.stage_rotation)
+
+    worker = make_worker(
+        db_path=db_path,
+        workspace=workspace,  # type: ignore[arg-type]
+        clock=clock,  # type: ignore[arg-type]
+        queue="inference",
+        handlers={
+            "ingest": capture,
+            "beats": capture,
+            "pose": capture,
+            "candidates": capture,
+            "export": capture,
+        },
+    )
+    worker.run_once()
+
+    assert seen, "处理器一个都没跑（用例没测到东西）"
+    for value in seen:
+        assert value == 0.0, "没有关联素材时机位角必须是 0（镜头正对舞台前方）"

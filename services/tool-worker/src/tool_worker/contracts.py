@@ -50,6 +50,7 @@ class JobContext:
     :param workspace: 工作区（产物落 `jobs/<job_id>/`）
     :param job_dir: 作业目录
     :param now: 当前时间戳（**由调用方注入** → 处理器里不许读系统时间）
+    :param stage_rotation: **机位角**（弧度 · 来自**素材行** · 方案 §5.4）
     """
 
     job: Mapping[str, Any]
@@ -60,6 +61,7 @@ class JobContext:
     workspace: Workspace
     job_dir: Path
     now: str
+    stage_rotation: float = 0.0
 
 
 #: **阶段处理器**的签名：吃一个上下文，**要么把产物做出来，要么抛错**。

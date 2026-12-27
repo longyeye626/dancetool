@@ -68,6 +68,7 @@ def seed_job(
     queue: str = "inference",
     stage: str = "imported",
     now: str = NOW,
+    material_id: str | None = None,
 ) -> None:
     """建一条作业。
 
@@ -76,6 +77,7 @@ def seed_job(
     :param queue: 队列
     :param stage: 起始 stage
     :param now: 创建时间戳
+    :param material_id: 关联的素材 id（**导入 / 导出**作业带上它）
     """
     with db.session(db_path) as conn:
         create_job(
@@ -87,6 +89,7 @@ def seed_job(
             queue=queue,
             out_dir=f"jobs/{job_id}",
             stage=stage,
+            material_id=material_id,
             now=now,
         )
 

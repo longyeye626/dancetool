@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS materials (
     id TEXT PRIMARY KEY,
     song TEXT NOT NULL,
+    -- ⚠️ **艺人**（素材包 `song.artist` · 可选）：导入弹窗采集 → 组包时进包。
+    artist TEXT,
     version_type TEXT NOT NULL,
     status TEXT NOT NULL CHECK (
         {_in_clause("status", ("draft", "reviewed", "exported", "published", "taken_down"))}

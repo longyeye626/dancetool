@@ -343,16 +343,21 @@ def test_the_plan_and_the_code_agree_on_every_value_domain(tmp_path: Path) -> No
 AGENTS_PATH: Path = REPO_ROOT / "AGENTS.md"
 SCHEME_PATH: Path = REPO_ROOT / "实施方案.md"
 
-#: `AGENTS.md` §5 规则 4 的**六项**（中文标签 → 库里的列名）。
-#: 📌 **映射表是「中文标签 ↔ 列名」的对照** —— 红线写的是中文，计划 / 代码写的是列名。
-RED_LINE_REVIEW_FIELDS: dict[str, str] = {
-    "来源 URL": "source_url",
-    "获取日期": "source_captured_at",
-    "授权凭证位置": "license_evidence",
-    "审核人": "reviewer",
-    "审核日期": "reviewed_at",
-    "版本类型": "version_type",
-}
+
+def _red_line_review_field_map() -> dict[str, str]:
+    """**红线六项**的中文标签 → 库里的列名（标签的**唯一出处** = 代码层那一份）。
+
+    ⚠️ **为什么不再抄一份**：标签已经在 `tool_api.stages.REVIEW_FIELD_LABELS`
+    → 前端按接口返回渲染 → 抄一份 = 两处各说各话（审计 **BH2** 的同一族病灶）。
+
+    ⚠️ **本守卫仍然有效**：它查的是「**红线原文里**有没有这些标签」
+    → 标签一旦被改成一个红线里没有的词 → **立刻红**。
+
+    :returns: 中文标签 → 列名
+    """
+    from tool_api.stages import REVIEW_FIELD_LABELS
+
+    return {label: name for name, label in REVIEW_FIELD_LABELS.items() if name != "license"}
 
 
 def _red_line_review_fields() -> list[str]:
@@ -367,7 +372,7 @@ def _red_line_review_fields() -> list[str]:
     )
     assert line is not None, "AGENTS.md §5 规则 4 的那一行不见了"
     fields: list[str] = []
-    for label, column in RED_LINE_REVIEW_FIELDS.items():
+    for label, column in _red_line_review_field_map().items():
         assert label in line, f"AGENTS.md §5 规则 4 里没有「{label}」这一项"
         fields.append(column)
     return fields

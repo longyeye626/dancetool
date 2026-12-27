@@ -18,6 +18,9 @@ TWO_PI: float = 6.283185307179586
 __all__ = [
     "BatchTakedown",
     "Health",
+    "ImportFieldOut",
+    "ImportRequest",
+    "ImportResult",
     "JobClearErrorRequest",
     "JobCreate",
     "JobOut",
@@ -31,6 +34,7 @@ __all__ = [
     "RequestUpdate",
     "SettingOut",
     "SettingPut",
+    "StageRotationPresetOut",
     "TakedownResult",
 ]
 
@@ -172,6 +176,9 @@ class MaterialRegister(BaseModel):
     source_captured_at: str = Field(min_length=1)
     # ⚠️ **取值域 = ±2π**（审计 **BA9**）：它是**机位角** → 施加错 = **8 点方位系统性错位且不报错**。
     stage_rotation: float = Field(default=0.0, ge=-TWO_PI, le=TWO_PI)
+    # ⚠️ **艺人**（素材包 `song.artist` · **可选**）：导入弹窗采集它 → 落这一列
+    # → 组包时进 `song.artist`（**不许**只在浏览器里待着 · 方案 §5.4）。
+    artist: str = ""
 
 
 class MaterialOut(BaseModel):
@@ -190,8 +197,58 @@ class MaterialOut(BaseModel):
     source_kind: str | None = None
     source_captured_at: str
     stage_rotation: float
+    artist: str | None = None
     created_at: str
     published_at: str | None = None
+
+
+class ImportRequest(BaseModel):
+    """**导入**的请求体（**一次导入 = 登记素材 + 建一条作业** · **T21**）。
+
+    ⚠️ **为什么素材那一半是嵌套的**：素材登记的字段**就是** `MaterialRegister`
+    → **不另抄一份**（抄一份 = 两处各说各话）→ 登记层与导入层**同一套必填口径**。
+
+    ⚠️ **来源记录与机位在这一刻就必须齐**（方案 §5.4）：它们**落在素材行上**
+    → 不许「先记在浏览器里，等登记时再手填一遍」。
+    """
+
+    source_kind: SourceKindName
+    source: str = Field(min_length=1)
+    material: MaterialRegister
+    queue: QueueName = "inference"
+    title: str = ""
+
+
+class ImportResult(BaseModel):
+    """**导入**的结果（一条作业 + 一条素材）。"""
+
+    job: JobOut
+    material: MaterialOut
+
+
+class ImportFieldOut(BaseModel):
+    """**必填来源字段**的一项（前端**按它渲染** · **不自带清单**）。
+
+    ⚠️ **唯一真相源 = `tool_api.stages.REVIEW_FIELDS`** → 前端拿到什么就渲染什么
+    → 后端加一项必填 → 前端**自动**多一个输入框（不靠人去同步两处）。
+    """
+
+    name: str
+    label: str
+    kind: Literal["text", "file"]
+    required: bool
+
+
+class StageRotationPresetOut(BaseModel):
+    """**机位档位**的一项（唯一真相源 = `pipeline.ingest.STAGE_ROTATION_PRESETS`）。
+
+    ⚠️ **措辞只许「舞者左侧 / 舞者右侧」**（`AGENTS.md` §3.1）
+    → 写成「舞台左侧 / 舞台右侧」= 观众视角 → 8 点方位整体差 180° 且**不报错**。
+    """
+
+    key: str
+    label: str
+    radians: float
 
 
 class MaterialStatusUpdate(BaseModel):

@@ -31,6 +31,7 @@ import base64
 import binascii
 import sqlite3
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 from pipeline.store import (
@@ -43,6 +44,7 @@ from pipeline.store import (
 
 from .stages import (
     CLEAR_ERROR_SOURCES,
+    EXPORTABLE_MATERIAL_STATUSES,
     JOB_LOG_LEVELS,
     JOB_STATUSES,
     QUEUES,
@@ -62,13 +64,17 @@ __all__ = [
     "CONFLICT_REASON_STATUS_CONFLICT",
     "CONFLICT_REASON_WRITE_CONFLICT",
     "DuplicateMaterialError",
+    "ImportMaterial",
     "JobConflictError",
     "JobNotFoundError",
     "JobStatusTransitionError",
     "MaterialNotFoundError",
+    "MaterialStateConflictError",
     "ReviewFieldMissingError",
     "claim_next_job",
     "clear_job_error",
+    "create_export_job",
+    "create_import",
     "create_job",
     "create_request",
     "get_job",
@@ -184,6 +190,10 @@ class DuplicateMaterialError(RuntimeError):
     """素材 id 已存在（登记不允许覆盖既有记录）。"""
 
 
+class MaterialStateConflictError(RuntimeError):
+    """**素材的状态位**不允许做这件事（如：没审核过就导出）。"""
+
+
 class ReviewFieldMissingError(ValueError):
     """**审核字段缺失** → **拒绝登记**（不是警告）。"""
 
@@ -208,6 +218,7 @@ def create_job(
     out_dir: str,
     now: str,
     stage: str = "imported",
+    material_id: str | None = None,
 ) -> dict[str, Any]:
     """建一条作业（**入队即 `queued`** · 起始 stage 可指定）。
 
@@ -227,6 +238,7 @@ def create_job(
     :param out_dir: 作业输出目录（**工作区相对路径**）
     :param now: 创建时间戳（**由调用方注入**）
     :param stage: 起始 stage（**默认** `imported`）
+    :param material_id: 关联的素材 id（**导入 / 导出**作业带上它 → 作业侧能读到机位）
     :returns: 作业行
     :raises ValueError: `queue` 或 `stage` 不合法时
     """
@@ -237,8 +249,8 @@ def create_job(
     conn.execute(
         "INSERT INTO jobs (id, title, source_kind, source, queue, status, stage, progress,"
         " error, out_dir, material_id, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, NULL, ?, NULL, ?, ?)",
-        (job_id, title, source_kind, source, queue, stage, out_dir, now, now),
+        " VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, NULL, ?, ?, ?, ?)",
+        (job_id, title, source_kind, source, queue, stage, out_dir, material_id, now, now),
     )
     job = get_job(conn, job_id)
     assert job is not None
@@ -847,6 +859,7 @@ def register_material(
     now: str,
     source_kind: str | None = None,
     stage_rotation: float = 0.0,
+    artist: str = "",
 ) -> dict[str, Any]:
     """**登记素材**（**审核字段必填** + **凭证落盘**）。
 
@@ -872,6 +885,7 @@ def register_material(
     :param now: 创建时间戳（**由调用方注入**）
     :param source_kind: 来源类型
     :param stage_rotation: 镜头相对舞台前方的方位角（弧度）
+    :param artist: 艺人（素材包 `song.artist` · **可选**）
     :returns: 素材行
     :raises InvalidIdentifierError: 素材 id 不合法时
     :raises ReviewFieldMissingError: 审核字段缺失 / 许可未知时
@@ -916,13 +930,14 @@ def register_material(
     relative_evidence = f"license/{license_evidence_filename}"
     material_path = f"materials/{material_id}"
     conn.execute(
-        "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
-        " license_evidence, reviewer, reviewed_at, source_kind, source_captured_at,"
+        "INSERT INTO materials (id, song, artist, version_type, status, path, source_url,"
+        " license, license_evidence, reviewer, reviewed_at, source_kind, source_captured_at,"
         " stage_rotation, created_at, published_at)"
-        " VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        " VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         (
             material_id,
             song,
+            artist,
             version_type,
             material_path,
             source_url,
@@ -939,6 +954,151 @@ def register_material(
     material = get_material(conn, material_id)
     assert material is not None
     return material
+
+
+@dataclass(frozen=True)
+class ImportMaterial:
+    """**导入**时那条素材的登记信息（一次导入里「素材那一半」）。
+
+    ⚠️ **为什么单独一个类型**：素材登记的字段有十来个 → 打包成一个类型
+    → 仓储层与 API 层**同一份字段** → 不必再抄一份参数表（抄一份 = 两处各说各话）。
+    """
+
+    material_id: str
+    song: str
+    version_type: str
+    source_url: str
+    license: str
+    license_evidence_filename: str
+    license_evidence_base64: str
+    reviewer: str
+    reviewed_at: str
+    source_captured_at: str
+    source_kind: str | None = None
+    stage_rotation: float = 0.0
+    artist: str = ""
+
+
+def create_import(
+    conn: sqlite3.Connection,
+    *,
+    workspace: Workspace,
+    job_id: str,
+    source_kind: str,
+    source: str,
+    title: str,
+    queue: str,
+    material: ImportMaterial,
+    now: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """**一次导入 = 登记素材 + 建一条作业**（**一个事务** · **T21** · 方案 §5.4）。
+
+    ⚠️ **为什么必须是一次**：素材登记与作业创建**要么都成立、要么都不成立**
+    → 否则会出现「素材登记了、作业没建」（孤儿）或「作业建了、素材没登记」
+    （作业跑到一半才发现来源记录不在）→ **两处各说各话**。
+
+    ⚠️ **来源记录与机位落在素材行上**（不是作业行）：它们**是素材级字段**
+    → 作业顺着 `material_id` 就能读到 → **一处落点**（方案 §5.4）。
+
+    ⚠️ **原子性 = 一个事务**（`BEGIN IMMEDIATE` … `COMMIT`；异常 → `ROLLBACK`）
+    → 与 `claim_next_job` **同款写法**。
+    ⚠️ **凭证文件可能已经落盘**（登记层先写文件再写行）→ 事务回滚后**文件仍在**
+    → 但**库状态干净**（没有半条素材）→ 下次导入会**覆盖**同一个文件（幂等）。
+
+    :param conn: 数据库连接
+    :param workspace: 工作区
+    :param job_id: 作业 id
+    :param source_kind: 来源类型（`url` / `local`）
+    :param source: 来源（URL 或本地路径）
+    :param title: 作业标题
+    :param queue: 队列（`inference` / `export`）
+    :param material: 素材那一半（登记信息）
+    :param now: 创建时间戳（**由调用方注入**）
+    :returns: (作业行, 素材行)
+    :raises InvalidIdentifierError: 素材 id 不合法时
+    :raises ReviewFieldMissingError: 审核字段缺失 / 许可未知时
+    :raises DuplicateMaterialError: 素材已存在时
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        material_row = register_material(
+            conn,
+            workspace=workspace,
+            material_id=material.material_id,
+            song=material.song,
+            artist=material.artist,
+            version_type=material.version_type,
+            source_url=material.source_url,
+            license=material.license,
+            license_evidence_filename=material.license_evidence_filename,
+            license_evidence_base64=material.license_evidence_base64,
+            reviewer=material.reviewer,
+            reviewed_at=material.reviewed_at,
+            source_captured_at=material.source_captured_at,
+            source_kind=material.source_kind,
+            stage_rotation=material.stage_rotation,
+            now=now,
+        )
+        job_row = create_job(
+            conn,
+            job_id=job_id,
+            title=title,
+            source_kind=source_kind,
+            source=source,
+            queue=queue,
+            out_dir=f"jobs/{job_id}",
+            material_id=str(material_row["id"]),
+            now=now,
+        )
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return job_row, material_row
+
+
+def create_export_job(
+    conn: sqlite3.Connection,
+    *,
+    job_id: str,
+    material_id: str,
+    now: str,
+) -> dict[str, Any]:
+    """**为一条素材建导出作业**（`queue='export'` · `stage='reviewed'` · **T21**）。
+
+    ⚠️ **为什么导出的作业从 `reviewed` 起**：它的素材**已经过人工审核**
+    （方案 §5.4）→ 导出 worker 直接接在 `reviewed → exported` 这一格上。
+    ⚠️ **前提 = 素材必须已过人工审核**（`status='reviewed'`）
+    → 没审核过就导出 = **导出未经审核的数据** → **当场拒**（409）。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :param material_id: 素材 id
+    :param now: 创建时间戳（**由调用方注入**）
+    :returns: 作业行
+    :raises MaterialNotFoundError: 素材不存在时
+    :raises MaterialStateConflictError: 素材**没过人工审核**时
+    """
+    material = get_material(conn, material_id)
+    if material is None:
+        raise MaterialNotFoundError(f"素材不存在：{material_id}")
+    if str(material["status"]) not in EXPORTABLE_MATERIAL_STATUSES:
+        raise MaterialStateConflictError(
+            f"素材 {material_id} 的状态是 {material['status']!r} → 不许导出"
+            f"（只许 {EXPORTABLE_MATERIAL_STATUSES} · 导出的是**已过人工审核**的数据）"
+        )
+    return create_job(
+        conn,
+        job_id=job_id,
+        title=str(material["song"]),
+        source_kind="local",
+        source=f"materials/{material_id}",
+        queue="export",
+        out_dir=f"jobs/{job_id}",
+        stage="reviewed",
+        material_id=material_id,
+        now=now,
+    )
 
 
 def get_material(conn: sqlite3.Connection, material_id: str) -> dict[str, Any] | None:

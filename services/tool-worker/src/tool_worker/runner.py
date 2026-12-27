@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -197,11 +198,17 @@ class Worker:
             f"领到了作业（租约世代 = {lease_epoch} · 从 {stage!r} 继续）",
         )
         with db.session(self._db_path) as conn:
+            stage_rotation = self._material_stage_rotation(conn, job)
             for offset, step in enumerate(steps[index:], start=index):
                 handler = self._handlers.get(step.handler)
                 if handler is None:
                     return self._fail(job, f"没有处理器：{step.handler!r}")
-                context = self._context(job, stage=step.stage, lease_epoch=lease_epoch)
+                context = self._context(
+                    job,
+                    stage=step.stage,
+                    lease_epoch=lease_epoch,
+                    stage_rotation=stage_rotation,
+                )
                 self._log(job_id, step.stage, "info", f"开始阶段 {step.stage!r}")
                 try:
                     handler(context)
@@ -270,18 +277,46 @@ class Worker:
             return JobOutcome(job_id, "lost_lease", stage, str(exc))
         return JobOutcome(job_id, "failed", stage, message)
 
+    def _material_stage_rotation(
+        self,
+        conn: sqlite3.Connection,
+        job: Mapping[str, Any],
+    ) -> float:
+        """这条作业的**机位角**（来自**素材行** · 方案 §5.4 · **T21**）。
+
+        ⚠️ **为什么不在作业行上**：机位角是**素材级**字段（`AGENTS.md` §3.1）
+        → 它的**唯一**落点是 `materials.stage_rotation` → 作业顺着 `material_id` 读它
+        → **一处落点**（不是两处各说各话）。
+
+        ⚠️ **没有关联素材**（别的入口建的作业 / 老作业）→ **0**（镜头正对舞台前方）
+        → **不许猜**。
+
+        :param conn: 数据库连接
+        :param job: 作业行
+        :returns: 机位角（弧度）
+        """
+        material_id = job.get("material_id")
+        if not material_id:
+            return 0.0
+        material = repository.get_material(conn, str(material_id))
+        if material is None:
+            return 0.0
+        return float(material["stage_rotation"])
+
     def _context(
         self,
         job: Mapping[str, Any],
         *,
         stage: str,
         lease_epoch: int,
+        stage_rotation: float = 0.0,
     ) -> JobContext:
         """组装一个阶段处理的上下文。
 
         :param job: 作业行
         :param stage: 这一格的起点 stage
         :param lease_epoch: 租约世代号
+        :param stage_rotation: 机位角（弧度 · 来自素材行）
         :returns: 上下文
         """
         job_id = str(job["id"])
@@ -296,6 +331,7 @@ class Worker:
             workspace=self._workspace,
             job_dir=job_dir,
             now=self._now(),
+            stage_rotation=stage_rotation,
         )
 
     def _now(self) -> str:

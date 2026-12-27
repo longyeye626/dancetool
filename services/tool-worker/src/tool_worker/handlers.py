@@ -139,8 +139,10 @@ def handle_ingest(context: JobContext) -> None:
     ⚠️ **原片处置由管线守**（`pipeline.store.dispose_original` · 审计 **AM3**）：
     「**先写日志再删**」→ 删除动作**留痕**。
 
-    ⚠️ **机位角**：`stage_rotation` 是**素材级**字段（落在 `materials` 表 · 登记入口属
-    **T21**）→ **作业表里没有它** → 本棒用 **0**（= 镜头正对舞台前方）→ **登记为未做项**。
+    ⚠️ **机位角**：`stage_rotation` 是**素材级**字段（落在 `materials` 表 · 方案 §5.4）
+    → 它由**作业关联的素材行**带来（`context.stage_rotation` · **T21** 落地）
+    → 导入时选的那一档**真的被用上**（不再拿 0 顶替）。
+    ⚠️ **没有关联素材** → **0**（镜头正对舞台前方）→ **不许猜**。
 
     :param context: 阶段上下文
     :raises StageInputMissingError: 源片探测不到帧率 / 音频抽不出来时
@@ -170,7 +172,7 @@ def handle_ingest(context: JobContext) -> None:
             job_id=context.job_id,
             source=source,
             source_fps=source_fps,
-            stage_rotation=0.0,
+            stage_rotation=context.stage_rotation,
             # ⚠️ **处置口径不传** → 走 `ingest()` 的默认（`DELETE` = **原片用完即删**，
             # `AGENTS.md` §5 规则 6）→ **显式传 `None` 会把处置记录写成空的**。
         )

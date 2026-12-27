@@ -25,6 +25,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from pipeline.ingest import STAGE_ROTATION_PRESETS
 from pipeline.store import InvalidIdentifierError, NonAsciiFilenameError, Workspace
 
 from . import db, repository
@@ -33,6 +34,9 @@ from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
     BatchTakedown,
     Health,
+    ImportFieldOut,
+    ImportRequest,
+    ImportResult,
     JobClearErrorRequest,
     JobCreate,
     JobOut,
@@ -46,9 +50,17 @@ from .models import (
     RequestUpdate,
     SettingOut,
     SettingPut,
+    StageRotationPresetOut,
     TakedownResult,
 )
-from .stages import JobStatusTransitionError, StageTransitionError, UnknownLicenseError
+from .stages import (
+    REVIEW_FIELD_KINDS,
+    REVIEW_FIELD_LABELS,
+    REVIEW_FIELDS,
+    JobStatusTransitionError,
+    StageTransitionError,
+    UnknownLicenseError,
+)
 
 __all__ = ["API_VERSION", "create_app", "run"]
 
@@ -92,6 +104,9 @@ def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, repository.JobNotFoundError | repository.MaterialNotFoundError):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, repository.DuplicateMaterialError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, repository.MaterialStateConflictError):
+        # ⚠️ **素材的状态位不允许做这件事**（如：没审核过就导出）→ **409**。
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, repository.ReviewFieldMissingError):
         return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
@@ -182,6 +197,82 @@ def create_app(
                 )
         except Exception as exc:
             raise _http_error(exc) from exc
+
+    @app.post("/api/imports", response_model=ImportResult, status_code=status.HTTP_201_CREATED)
+    def create_import(body: ImportRequest, request: Request) -> dict[str, Any]:
+        """**导入**（**一次登记素材 + 建一条作业** · **一个事务** · 方案 §5.4）。
+
+        ⚠️ **为什么必须是一次**：不许出现「素材登记了、作业没建」的孤儿
+        → 素材登记与作业创建**要么都成立、要么都不成立**。
+        """
+        current_settings = _settings(request)
+        workspace = Workspace(root=current_settings.workspace_root)
+        moment_dt = _clock(request).now()
+        moment = iso_timestamp(moment_dt)
+        # ⚠️ **短随机**（实施计划 §6.1 · 审计 **BA3**）：**不许**用进程内自增计数器
+        # → 服务**重启**后同秒再建作业会**撞主键** → **HTTP 500**。
+        random_part = secrets.token_hex(3)
+        job_id = f"job_{moment_dt.astimezone(UTC):%Y%m%dT%H%M%SZ}_{random_part}"
+        material = body.material
+        try:
+            with db.session(current_settings.db_path) as conn:
+                job_row, material_row = repository.create_import(
+                    conn,
+                    workspace=workspace,
+                    job_id=job_id,
+                    source_kind=body.source_kind,
+                    source=body.source,
+                    title=body.title or material.song,
+                    queue=body.queue,
+                    material=repository.ImportMaterial(
+                        material_id=material.id,
+                        song=material.song,
+                        artist=material.artist,
+                        version_type=material.version_type,
+                        source_url=material.source_url,
+                        license=material.license,
+                        license_evidence_filename=material.license_evidence_filename,
+                        license_evidence_base64=material.license_evidence_base64,
+                        reviewer=material.reviewer,
+                        reviewed_at=material.reviewed_at,
+                        source_captured_at=material.source_captured_at,
+                        source_kind=body.source_kind,
+                        stage_rotation=material.stage_rotation,
+                    ),
+                    now=moment,
+                )
+            return {"job": job_row, "material": material_row}
+        except Exception as exc:
+            raise _http_error(exc) from exc
+
+    @app.get("/api/import-fields", response_model=list[ImportFieldOut])
+    def list_import_fields() -> list[dict[str, Any]]:
+        """**必填来源字段清单**（**唯一真相源 = `stages.REVIEW_FIELDS`**）。
+
+        ⚠️ **前端按它渲染**（**不自带清单**）→ 后端加一项必填 → 前端**自动**多一个输入框
+        → 「两处各说各话」**不可能**（审计 **BH2** 的同一族病灶）。
+        """
+        return [
+            {
+                "name": name,
+                "label": REVIEW_FIELD_LABELS[name],
+                "kind": REVIEW_FIELD_KINDS.get(name, "text"),
+                "required": True,
+            }
+            for name in REVIEW_FIELDS
+        ]
+
+    @app.get("/api/stage-rotation-presets", response_model=list[StageRotationPresetOut])
+    def list_stage_rotation_presets() -> list[dict[str, Any]]:
+        """**机位四档**（**唯一真相源 = `pipeline.ingest.STAGE_ROTATION_PRESETS`**）。
+
+        ⚠️ **档位名的措辞是红线**（`AGENTS.md` §3.1）：一律「**舞者**左侧 / 舞者**右侧**」
+        → 写成「舞台左侧 / 舞台右侧」= 观众视角 → 8 点方位整体差 180° 且**不报错**。
+        """
+        return [
+            {"key": preset.key, "label": preset.label, "radians": preset.radians}
+            for preset in STAGE_ROTATION_PRESETS
+        ]
 
     @app.get("/api/jobs", response_model=list[JobOut])
     def list_jobs(
@@ -301,6 +392,34 @@ def create_app(
                     source_kind=body.source_kind,
                     source_captured_at=body.source_captured_at,
                     stage_rotation=body.stage_rotation,
+                )
+        except Exception as exc:
+            raise _http_error(exc) from exc
+
+    @app.post(
+        "/api/materials/{material_id}/export",
+        response_model=JobOut,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_export_job(material_id: str, request: Request) -> dict[str, Any]:
+        """**为一条素材建导出作业**（`queue='export'` · `stage='reviewed'`）。
+
+        ⚠️ **导出的作业由谁创建** = **这里**（方案 §5.4 · 实施计划 §6.3）。
+        ⚠️ **前提**：素材**必须已过人工审核** → 否则 **409**。
+        ⚠️ **导出轨的处理器仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕（不谎报完成）。
+        """
+        current_settings = _settings(request)
+        moment_dt = _clock(request).now()
+        moment = iso_timestamp(moment_dt)
+        random_part = secrets.token_hex(3)
+        job_id = f"job_{moment_dt.astimezone(UTC):%Y%m%dT%H%M%SZ}_{random_part}"
+        try:
+            with db.session(current_settings.db_path) as conn:
+                return repository.create_export_job(
+                    conn,
+                    job_id=job_id,
+                    material_id=material_id,
+                    now=moment,
                 )
         except Exception as exc:
             raise _http_error(exc) from exc

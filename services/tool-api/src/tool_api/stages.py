@@ -32,6 +32,7 @@ from typing import Any, Final
 
 __all__ = [
     "CLEAR_ERROR_SOURCES",
+    "EXPORTABLE_MATERIAL_STATUSES",
     "JOB_LOG_LEVELS",
     "JOB_STATUSES",
     "JOB_STATUS_TRANSITIONS",
@@ -39,6 +40,8 @@ __all__ = [
     "QUEUES",
     "REQUEUE_SOURCES",
     "REVIEW_FIELDS",
+    "REVIEW_FIELD_KINDS",
+    "REVIEW_FIELD_LABELS",
     "STAGES",
     "JobStatusTransitionError",
     "StageTransitionError",
@@ -106,6 +109,37 @@ REVIEW_FIELDS: Final[tuple[str, ...]] = (
     "version_type",
     "license",
 )
+
+
+#: **审核字段的中文标签**（前端显示用）。
+#:
+#: 📌 **为什么与 `REVIEW_FIELDS` 放在一起**：标签与字段名**必须一一对应**
+#: → 放一处 → 由 `GET /api/import-fields` 暴露给前端 → **前端不自带清单**
+#: → 「两处各说各话」**不可能**（审计 **BH2** 的同一族病灶：把措辞锁进断言 → 打磨即红）。
+REVIEW_FIELD_LABELS: Final[dict[str, str]] = {
+    "source_url": "来源 URL",
+    "source_captured_at": "获取日期",
+    "license_evidence": "授权凭证位置",
+    "reviewer": "审核人",
+    "reviewed_at": "审核日期",
+    "version_type": "版本类型",
+    "license": "许可",
+}
+
+#: **审核字段的录入方式**（`text` = 文本框 · `file` = 文件）。
+#:
+#: ⚠️ **为什么只有它是文件**：素材包里**只记**凭证的**相对路径**
+#: （`license/<文件名>` · `AGENTS.md` §5 规则 4）→ 实体由**登记层**落盘
+#: → 前端交的是**文件本体**（不是路径文本）。
+REVIEW_FIELD_KINDS: Final[dict[str, str]] = {
+    "license_evidence": "file",
+}
+
+#: **允许导出（建导出作业）的素材状态**（**已过人工审核** · 方案 §5.4）。
+#:
+#: ⚠️ **为什么不在「导入」那一刻就允许导出**：导入登记的是**来源记录**
+#: → 素材的**内容**还没被审核 → 导出未经审核的数据 = 白干。
+EXPORTABLE_MATERIAL_STATUSES: Final[tuple[str, ...]] = ("reviewed", "exported")
 
 #: `jobs.stage` 的取值机（**有序**；索引 = 阶段序号）。
 STAGES: Final[tuple[str, ...]] = (
