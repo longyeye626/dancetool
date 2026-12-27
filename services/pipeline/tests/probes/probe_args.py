@@ -18,6 +18,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -71,6 +72,63 @@ def assert_no_experimental_node_flags(args: Sequence[str]) -> None:
         raise AssertionError(f"跨层探针不许用实验性 node 标志：{list(bad)}")
 
 
+@dataclass(frozen=True, slots=True)
+class ProbeResult:
+    """一次探针执行的结果（**退出码 + 标准输出 + 标准错误**）。
+
+    ⚠️ **为什么要有它**：有些用例要**看**结果（哪怕退出码非 0 也是**结论**，
+    例如「镜像守门 ② 判红」本身就是**要断言的东西**）→ 不能用 `run_probe`
+    （它对非 0 退出码**抛错**）。
+
+    :param exit_code: 退出码
+    :param stdout: 标准输出（UTF-8 文本）
+    :param stderr: 标准错误（UTF-8 文本）
+    """
+
+    exit_code: int
+    stdout: str
+    stderr: str
+
+
+def run_probe_result(
+    args: Sequence[str],
+    *,
+    extra_args: Sequence[str] = (),
+    stdin: bytes | None = None,
+) -> ProbeResult:
+    """跑一次探针并**返回结果**（**不因退出码非 0 而抛错**）。
+
+    ⚠️ **它与 `run_probe` 同属「唯一允许起 node 的地方」**（入口级守卫的豁免对象）
+      → 别的用例要跑 node，**必须**走这两个入口之一（不许自己起）。
+
+    :param args: node 参数（**不含** `node` 本身）
+    :param extra_args: 追加的参数
+    :param stdin: 标准输入（**可选**）
+    :returns: 执行结果
+    :raises AssertionError: 参数里出现实验性标志时
+    :raises RuntimeError: node 不可用时
+    """
+    assert_no_experimental_node_flags(args)
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError(
+            "跨层探针需要 node —— **没有 node 就无法验这条断言**"
+            "（门禁本身也依赖 node，故此处判**失败**而不是静默跳过）"
+        )
+    completed = subprocess.run(
+        [node, *args, *extra_args],
+        cwd=REPO_ROOT,
+        input=stdin,
+        capture_output=True,
+        check=False,
+    )
+    return ProbeResult(
+        exit_code=completed.returncode,
+        stdout=completed.stdout.decode("utf-8", "replace"),
+        stderr=completed.stderr.decode("utf-8", "replace"),
+    )
+
+
 def run_probe(
     args: Sequence[str],
     *,
@@ -89,26 +147,10 @@ def run_probe(
     :raises AssertionError: 参数里出现实验性标志时
     :raises RuntimeError: node 不可用 / 探针执行失败时
     """
-    assert_no_experimental_node_flags(args)
-    node = shutil.which("node")
-    if node is None:
-        raise RuntimeError(
-            "跨层探针需要 node —— **没有 node 就无法验这条断言**"
-            "（门禁本身也依赖 node，故此处判**失败**而不是静默跳过）"
-        )
-    completed = subprocess.run(
-        [node, *args, *extra_args],
-        cwd=REPO_ROOT,
-        input=stdin,
-        capture_output=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(
-            f"跨层探针执行失败（退出码 {completed.returncode}）："
-            f"{completed.stderr.decode('utf-8', 'replace')}"
-        )
-    return completed.stdout.decode("utf-8")
+    result = run_probe_result(args, extra_args=extra_args, stdin=stdin)
+    if result.exit_code != 0:
+        raise RuntimeError(f"跨层探针执行失败（退出码 {result.exit_code}）：{result.stderr}")
+    return result.stdout
 
 
 __all__ = [
@@ -118,7 +160,9 @@ __all__ = [
     "PROBES_DIR",
     "REGISTER_HOOKS",
     "REPO_ROOT",
+    "ProbeResult",
     "assert_no_experimental_node_flags",
     "experimental_node_flags",
     "run_probe",
+    "run_probe_result",
 ]
