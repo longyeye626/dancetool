@@ -97,6 +97,10 @@ def _http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, StageTransitionError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, repository.JobConflictError):
+        # ⚠️ **并发冲突也要有语义**（审计 **BC1** · P2）：「拿旧 status 回写」被拒
+        # → **409**（**不是** 500 · **不是**静默覆盖）。
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, sqlite3.IntegrityError):
         # ⚠️ **同类冲突要有语义**（审计 **BA3**）：id 撞了 → **409**，**不是** 500。
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))

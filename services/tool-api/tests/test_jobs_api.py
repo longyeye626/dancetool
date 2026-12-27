@@ -6,6 +6,11 @@
 ⚠️ **并发下同样成立**（审计 **BA4** · TOCTOU）：并发回写**不许**把 stage 写回旧值
 （→ **比较并交换**：`UPDATE … WHERE id = ? AND stage = ?` + 检查受影响行数）。
 本文件的两个并发用例用**可复现的读写交错**（不靠运气）→ 顺序错 → **必红**。
+
+⚠️ **「只写调用方明确提供的列」**（审计 **BC1** · P2）：旧写法把**陈旧读值**无条件写回
+→ 并发下 `status` 可从 `running` **倒退**到 `queued` → **同一条作业可被两个 worker 重复领取**
+（**不报错**）→ 本文件的三条用例分别钉住「未提供不改」「陈旧回写被拒」
+「同一条不得被两个 worker 持有」。
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tool_api import Settings, create_app, db, repository
 from tool_api.clock import FixedClock
-from tool_api.repository import create_job, update_job
+from tool_api.repository import claim_next_job, create_job, update_job
 from tool_api.stages import StageTransitionError
 
 #: 固定时间戳（回写只写 `updated_at` → 用它做断言）。
@@ -274,6 +279,144 @@ def test_two_concurrent_stage_writers_leave_exactly_one_winner(
         final = repository.get_job(conn, "job_race")
     assert final is not None
     assert final["stage"] == "decoded"
+
+
+def test_a_write_back_that_omits_a_column_never_changes_it(client: TestClient) -> None:
+    """**「未提供」的列不许被改**（审计 **BC1** · P2 · **API 层**）。
+
+    ⚠️ **反例**：把 `update_job` 改回「读-改-写」的整体覆盖（未提供的列写回**陈旧读值**）
+    → 这里的 `status` 被写回 `queued`、`error` 被擦成 `None` → 本用例**红**。
+    """
+    job = _new_job(client)
+    client.patch(
+        f"/api/jobs/{job['id']}",
+        json={"status": "running", "progress": 0.4, "error": "boom"},
+    )
+    response = client.patch(f"/api/jobs/{job['id']}", json={"progress": 0.6})
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["progress"] == 0.6
+    assert updated["status"] == "running", "没提供 status 却把它改掉了（审计 BC1）"
+    assert updated["error"] == "boom", "没提供 error 却把它擦掉了（审计 BC1）"
+
+
+def test_the_update_writes_only_the_columns_that_were_provided(tmp_path: Path) -> None:
+    """**未提供的列根本不出现在 UPDATE 语句里**（审计 **BC1** · P2 · **库层证据**）。
+
+    ⚠️ **反例**：把 SET 子句改回「三列都写」（`status` / `progress` / `error`）
+    → `status` 与 `error` 重新出现在 SQL 里 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+    statements: list[str] = []
+    with db.session(db_path) as conn:
+        conn.set_trace_callback(statements.append)
+        update_job(conn, "job_race", progress=0.5, now=NOW)
+    updates = [sql for sql in statements if sql.strip().upper().startswith("UPDATE JOBS")]
+    assert len(updates) == 1, f"一次回写应当只发一条 UPDATE：{updates}"
+    sql = updates[0]
+    assert "status" not in sql, f"未提供 status 却写了 status 列：{sql}"
+    assert "error" not in sql, f"未提供 error 却写了 error 列：{sql}"
+    assert "stage" not in sql, f"未提供 stage 却写了 stage 列：{sql}"
+
+
+def test_a_stale_status_write_back_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**拿陈旧 `status` 回写 → 当场被拒**（审计 **BC1** · P2 · **比较并交换**）。
+
+    ⚠️ **反例**：把 `status` 的 WHERE 条件（`AND status = ?`）去掉 → 陈旧回写**成功**
+    → `running` 被写回 `queued` → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    reader = _PausedReader(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def writer() -> None:
+        connection = db.connect(db_path)
+        try:
+            outcome["job"] = update_job(connection, "job_race", status="queued", now=NOW)
+        except Exception as exc:  # 记下来给断言看
+            outcome["error"] = exc
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=writer)
+    reader.pause(thread)
+    thread.start()
+    reader.wait_until_read()
+
+    # 另一个写者把 status 改成 'running'（卡住的写者手里**还是旧值** 'queued'）
+    with db.session(db_path) as conn:
+        update_job(conn, "job_race", status="running", now=NOW)
+
+    reader.release()
+    thread.join(timeout=30)
+    assert not thread.is_alive(), "写者线程没结束"
+
+    assert "error" in outcome, "陈旧 status 回写竟然成功了（比较并交换失效 · 审计 BC1）"
+    assert isinstance(outcome["error"], repository.JobConflictError)
+    with db.session(db_path) as conn:
+        final = repository.get_job(conn, "job_race")
+    assert final is not None
+    assert final["status"] == "running", "status 被写回了旧值（审计 BC1）"
+
+
+def test_a_job_held_by_one_worker_can_never_be_held_by_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**同一条作业不得被两个 worker 同时持有**（审计 **BC1** · P2）。
+
+    ⚠️ **触发条件**：A 把作业置为 `running`（领取）；B（另一个 worker 的回写 / 前端轮询）
+    **只提供 `progress`** → 旧写法把 B **读到旧值**的 `status`（`queued`）写回
+    → `status` 从 `running` **倒退**到 `queued` → `claim_next_job` **又**领到这条作业
+    → **两个 worker 同时处理同一条作业**（**不报错**）。
+
+    ⚠️ **反例**：把 `update_job` 改回「读-改-写」的整体覆盖 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    reader = _PausedReader(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def writer() -> None:
+        connection = db.connect(db_path)
+        try:
+            outcome["job"] = update_job(connection, "job_race", progress=0.5, now=NOW)
+        except Exception as exc:  # 记下来给断言看
+            outcome["error"] = exc
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=writer)
+    reader.pause(thread)
+    thread.start()
+    reader.wait_until_read()
+
+    # A 领取这条作业（`queued` → `running`）—— 卡住的写者手里**还是** 'queued'
+    with db.session(db_path) as conn:
+        claimed = claim_next_job(conn, queue="inference", now=NOW)
+    assert claimed is not None
+    assert claimed["status"] == "running"
+
+    reader.release()
+    thread.join(timeout=30)
+    assert not thread.is_alive(), "写者线程没结束"
+    assert "error" not in outcome, "只提供 progress 的回写不该被拒"
+
+    with db.session(db_path) as conn:
+        final = repository.get_job(conn, "job_race")
+        again = claim_next_job(conn, queue="inference", now=NOW)
+    assert final is not None
+    assert final["status"] == "running", "status 从 running 倒退到了 queued（审计 BC1）"
+    assert final["progress"] == 0.5
+    assert again is None, "同一条作业又被领了一次（两个 worker 同时持有它）"
 
 
 def test_a_restart_in_the_same_second_does_not_collide(
