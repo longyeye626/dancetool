@@ -12753,3 +12753,90 @@ x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = fa
 - **建议落点**：由**实施方**在自己的登记提交里**单独修**（把那 2 枚替换成「一」），并在提交说明里写明「**修的是更早一轮留下的乱码**」；审计方在**下一轮**复核时确认 `U+FFFD 计数 == 0`。
 
 ---
+## 7AG 实施方**闭环台账**（第五十一轮 · 编号段 `AX` · 2026-12-27）
+
+> 📌 **本节由实施方创建**（第五十一轮的实施批次）。审计方的**第五十一轮台账**在 **§7AF**
+> （本节**不覆盖**它 —— 审计方的原文**一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测 | 状态 |
+|---|---|---|---|---|---|
+| **AX1** | **P2** | 按 §11 规则 1 **先改唯一真相源**（`实施方案.md` §5.5 ⑪ 把「段落」拆成「**歌曲段落**（v1 不产出候选）」与「**朝向分段**」）+ §1.4 / §3.2 旁加一句 + `candidates.py` 改名 `facing_block`（`reason` 同步）+ 同批同步计划 / README | **第 1 步（规格）**：`实施方案.md` §5.5 ⑪ + §1.4 + §3.2 字段表 + §3.2「读侧不保证」注 + §12 术语表 + §13.17；**第 2 步（红线）不触发**（红线与 §3 数据契约**零变化**）；**第 3 步（代码）**：`candidates.py` 的类别 `section` → `facing_block`、`reason` → `facing_block_change`、`detect_section_candidates` → `detect_facing_block_candidates`；**同批同步**：计划 §5.3 ⑪ / §10.1 / 附录 B + README | 6 条用例；变异 **AXM-13 ~ 16** → **红** | ✅ **已清** |
+| **AX2** | **P3** | 计划 §5.3 ⑪ 的「8 拍边界」与实现对齐（= **每个 8 拍组的起点**；「与动作能量突变处对齐」留待 T18-B2）+ 补登记 | **规格先行**：`实施方案.md` §5.5 ⑪ 补一条「**8 拍边界** = 每个 8 拍组的**起点**（拍网格是权威，R11）；「与动作能量突变处对齐」**v1 不做**（缺数据源）→ 留待 T18-B2」→ 再同步计划 §5.3 ⑪ / §10.1 + `AUDIT.md` 附录 II.5 | 1 条用例；变异 **AXM-17 / 18** → **红** | ✅ **已清** |
+| **AX3** | **P3** | 「探针不许用实验性标志」的断言**覆盖两条探针** + 源码级守卫 | 抽成**共用入口** `tests/probes/probe_args.py`（`CORE_READ_PROBE_ARGS` / `CAMERA_POSE_PROBE_ARGS` / `run_probe` —— **先断言再执行**）+ **源码级守卫** `tests/test_probe_flags.py`（扫 `services/` · `scripts/` · `packages/` 的**所有**源码 → **新增第三条探针也自动被守**；入口级判据**连 subprocess 别名一起收**） | 5 条用例；变异 **AXM-07 / 19** → **红** | ✅ **已清** |
+| **AX4** | **P3** | M-C1 的登记口径改精确（「从未在全套里存活」） | 计划「AW1 ~ AW3 + T18-B1 实施记录」+ `AUDIT.md` 附录 II.3 的 M-C1 注记**同批改写**（并补一条**文档级反例**守着这句话） | 1 条用例；变异 **AXM-20** → **红** | ✅ **已清** |
+| **AX5** | **P3** | 候选确定性源码守卫改 **AST 级** | `test_candidates.py` 的守卫改用 `ast.parse` 扫 `ast.Import` / `ast.ImportFrom` 的**模块名根**（`random` / `time` / `datetime` / `os` / `uuid` / `secrets` / `numpy`）；docstring 的**承诺范围**与实现**一致** | 1 条用例；变异 **AXM-24**（`from random import randint`）→ **红** | ✅ **已清** |
+| **AX6** | **P3** | 附录 B 的完成标记 `[ ] T18-B1` / `[ ] T18-A` → `[x]` | 计划 附录 B 两处勾选修正（并补一条**文档级反例**） | 1 条用例；变异 **AXM-21** → **红** | ✅ **已清** |
+
+---
+
+## 附录 KK：**第五十一轮 · 实施方执行记录**（AX1 ~ AX6 整改批 · 2026-12-27）
+
+> **本附录是实施方自己的实测留痕** —— 探针与临时脚本全在 `workspace/`（已 gitignore）。
+> ⚠️ **第五十一轮原文（审计方的 §0.69 / §7AF / 附录 JJ）一字未改**；本附录只登记**实施方自己的动作**。
+
+### KK.1 AX1 的关键裁决：「歌曲段落」最终怎么落地
+
+- **落地方式 = 从候选清单里删掉，并如实登记「**v1 不产出歌曲段落候选（缺数据源）**」**
+  —— **不是**「名义上是段落、实为朝向分段」（审计明令不许保留的那种实现）。
+- **理由**：v1 的节拍管线**没有**动作能量曲线（`beats.py` 的能量包络**未对外暴露**）→
+  「动作能量聚类」**没有数据源** → **不许假装有** → 该能力留待 **T18-B2**。
+- **`facing_block` 的新口径**：**「朝向分段」** = 逐帧朝向的 **8 点方位扇区**变了的那一帧
+  → **不是** `annotations.sections[]` 的段落边界（读侧**不校验** `sections`
+  → 错的段落边界**静默**进包）→ **不许**当段落边界用。
+
+### KK.2 规格 / 计划 / 代码 / 测试的**四方逐条比对**（逐条核对，**无一处各说各话**）
+
+| 候选类别 | 规格（`实施方案.md` §5.5 ⑪） | 计划（§5.3 ⑪ / §10.1） | 代码（`pipeline/candidates.py`） | 测试（`tests/test_candidates.py`） |
+|---|---|---|---|---|
+| `eight_count` | 「**8 拍边界**」= 每个 8 拍组的**起点**（拍网格权威，R11） | 同口径（§5.3 ⑪ 第一条 + §10.1 的行） | `CANDIDATE_EIGHT_COUNT` + `detect_eight_count_candidates` | `test_the_eight_count_candidates_sit_on_the_group_starts` |
+| `facing_block` | 「**朝向分段**」= 8 点方位扇区变化 | 同口径（§5.3 ⑪ + §10.1 的行） | `CANDIDATE_FACING_BLOCK` + `detect_facing_block_candidates` | `test_a_facing_block_candidate_appears_when_the_facing_sector_changes` |
+| `formation_change` | 「**队形变化点**」= 与上一个锚点位移 ≥ 0.5 m | 同口径 | `CANDIDATE_FORMATION_CHANGE` + `detect_formation_change_candidates` | `test_the_formation_change_candidates_use_the_written_threshold` |
+| `low_confidence` | 「**低置信度段**」= 异常帧 ∪ 低可信帧 → 合并成区间 | 同口径 | `CANDIDATE_LOW_CONFIDENCE` + `detect_low_confidence_candidates` | `test_the_low_confidence_candidates_merge_contiguous_frames` |
+| **歌曲段落** | 「**v1 不产出候选**」（缺数据源 → T18-B2） | 「**v1 不产出歌曲段落候选**」 | **无此类**（实现里**没有** `section` 类别） | `test_the_facing_block_candidate_is_never_a_song_section` |
+
+- **跨文档一致性由三条断言钉住**（不是靠人读）：
+  `test_the_spec_lists_the_same_candidate_kinds_as_the_implementation`（规格 ⇄ 实现）·
+  `test_the_execution_plan_lists_the_same_candidate_kinds_as_the_implementation`（计划 ⇄ 实现）·
+  `test_the_candidates_module_itself_declares_that_song_sections_are_not_produced`（代码 docstring ⇄ 口径）。
+
+### KK.3 自建变异矩阵（**11 条有效变异 → 11 红 / 0 存活**；口径 = 默认门禁 `uv run pytest -q`）
+
+| # | 变异 | 结果 | 抓它的守卫 |
+|---|---|---|---|
+| AXM-13 | 候选类别改回 `section` | 🔴 红（2 条） | AX1（类别名 / 规格清单） |
+| AXM-14 | 模块 docstring 丢掉「歌曲段落 v1 不产出」 | 🔴 红 | AX1（代码这一方的口径） |
+| AXM-15 | 计划 §10.1 的「朝向分段」行改回「段落」 | 🔴 红 | AX1（计划表格不许有裸「段落」行） |
+| AXM-16 | 规格里的候选类别清单去掉 `facing_block` | 🔴 红 | AX1（规格 ⇄ 实现清单） |
+| AXM-17 | 计划 §5.3 ⑪ 改回「与动作能量突变处对齐，取折中」 | 🔴 红 | AX2（同一句里必须登记 v1 不做） |
+| AXM-18 | 计划 §10.1 的 8 拍边界行加回「+ 动作能量突变」 | 🔴 红 | AX2（§10.1 不许承诺悬空信号） |
+| AXM-19 | 相机探针加回 `--experimental-strip-types`（= **审计方的 AXM-07**，原先**存活**） | 🔴 红（4 条） | AX3（共用入口 + 源码级 + 入口级 + 运行时级） |
+| AXM-20 | 相机探针**绕开共用入口**、自己起一份 node 参数（用 `import subprocess as sp` 藏别名） | 🔴 红 | AX3（入口级守卫连别名一起收） |
+| AXM-21 | M-C1 的登记口径改回「曾「存活」」且不写更正 | 🔴 红 | AX4（文档级反例） |
+| AXM-22 | 候选模块加 `from random import randint`（= **审计方的 AXM-24**，原先**存活**） | 🔴 红 | AX5（AST 级守卫） |
+| AXM-23 | 附录 B 的 `[x] T18-B1` 改回 `[ ]` | 🔴 红 | AX6（文档级反例） |
+
+> 📌 **口径说明**：本矩阵的每一条都跑**全套** `uv run pytest -q`（**不设**任何 env 跳过）→
+> 「存活 0 条」**只在这个口径下成立**；本表**不**声称「任何口径下都存活 0 条」。
+
+### KK.4 门禁与契约零变化（本批实测）
+
+- 门禁：`ruff format --check services scripts` **45 files already formatted** · `ruff check services scripts`
+  **All checks passed!** · `pytest -q` **622 passed / 2 skipped**（跳过项均打印原因）·
+  `node scripts/check.mjs` **19 通过 / 2 跳过 / 0 失败**（跳过项均打印原因）。
+- 契约零变化：`git diff --name-status` 对 `schema packages scripts fixtures
+  services/pipeline/src/pipeline/generated uv.lock AGENTS.md` → **空**；`schema_version` 仍为 **1**；
+  fixture PNG 未动；`AGENTS.md` 的 **R1 ~ R21** 决策表未动；`scripts/check.mjs` 未动；**未新增依赖**。
+
+### KK.5 未做 / 未验证（如实登记）
+
+- **T18-B2 尚未开工**：**镜像守门 ② 真实视频叠加**（门禁 ⑫）+ **俯视队形图叠加**（⑥-c）
+  → 需要 **真实源视频** + **MediaPipe 权重**（本仓**两者皆无**）。
+- **真实 K-pop 素材未跑**（本棒全用**合成**关节序列；MediaPipe 集成测试需
+  `DANCETOOL_RUN_MEDIAPIPE_TESTS=1` + 模型文件）。
+- **point part 候选未做**；**歌曲段落候选 v1 不产出**（缺数据源 → T18-B2）。
+- **「8 拍边界」与动作能量突变处对齐 v1 不做**（缺数据源 → T18-B2）。
+- **⑥-b / ⑥-c 未验证**（**不许**用内部自洽断言冒充「以源视频为参照」的守门）。
+- **只 commit、未 push**（推送与发布由项目作者做）。
+- ⚠️ **审计方在附录 JJ.4 建议本棒顺手修的两枚 U+FFFD 乱码（第 378 行 · 更早一轮留下）**
+  —— **本棒未改**（那是**审计方的原文**，且不在 AX1 ~ AX6 的范围内；留给下一棒或审计方裁决）。
