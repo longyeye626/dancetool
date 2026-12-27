@@ -352,6 +352,9 @@ def test_the_error_can_be_cleared_after_a_failure(
             conn,
             "job_w",
             error=None,
+            # ⚠️ **审计 BF1**：清空失败原因**也是**写 `jobs` 行 → 作业已被领用
+            #   → **必须带凭据**（不然任何调用方都能擦掉别人的失败原因 → 界面与事实不符）。
+            expected_lease_epoch=int(claimed["lease_epoch"]),
             now=NOW,
         )
     assert cleared["error"] is None, "失败原因擦不掉（BA5）"

@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import binascii
 import sqlite3
+from collections.abc import Sequence
 from typing import Any, Final
 
 from pipeline.store import (
@@ -115,6 +116,16 @@ class _Unset:
 
 #: 「未提供」的哨兵实例（**唯一的那个**）。
 UNSET: Final[_Unset] = _Unset()
+
+#: **凭据要求的作用域**（审计 **BF1** · P2）：**写这几列都要带「本次领用的凭据」**。
+#:
+#: ⚠️ **必须是「任何写 `jobs` 行的路径」**：曾经只守 `status` / `stage`
+#: → `progress` / `error` **裸奔** → **陈旧持有者能改写别人的作业**
+#: （`error` 尤其危险：它是**失败原因** → 失败原因**擦得掉**
+#: → **界面显示与事实不符** · **不报错**）。
+#: ⚠️ **一列都不写**（只刷 `updated_at`）**也算写这一行** → 同样要凭据。
+#: ⚠️ **改这一份 = 改口径** → 必须**同批**改守门断言（`tests/test_job_lease.py` 的三条）。
+_CREDENTIAL_SCOPE: Final[frozenset[str]] = frozenset({"stage", "status", "progress", "error"})
 
 
 class JobNotFoundError(RuntimeError):
@@ -272,6 +283,17 @@ def update_job(
     | `error` | **不写 error 列**（哨兵 `UNSET`） | 写（**显式 `None` = 清空** · 审计 **BA5**） |
     | `updated_at` | —— | **总是**写（= 本次写入的时刻，**不是**读出来的旧值） |
 
+    ⚠️ **凭据要求的作用域 = 「任何写 `jobs` 行的路径」**（审计 **BF1** · P2）：
+    | 写入了 | 作业**已被领用**时 | 作业**从未被领用**时 |
+    |---|---|---|
+    | `stage` / `status` / `progress` / `error` | **必须**带 `expected_lease_epoch`
+    （否则**当场拒** · 409） | **不要求**（没有持有者） |
+    | 一列都不写（只刷 `updated_at`） | 同上（**也写这一行**） | 不要求 |
+
+    ⚠️ **「已被领用了吗」由**写的那一刻**判**（审计 **BF2** · P2）：
+    判定在 **WHERE 的 `lease_epoch` 条件**里 → 影响 0 行 → **当场拒**；
+    **不许**拿函数自己那一刻的读当前提（那是**窄窗 CAS** · 审计 **BD1** 揭过的坑）。
+
     ⚠️ **比较并交换的落点**（审计 **BA4** / **BC1** / **BD1**）：
     `stage` 与 `status` 是**会被并发改动**的状态列 → 写它们时 WHERE **带旧值条件**
     + **检查受影响行数** → 并发下影响 **0 行**
@@ -296,8 +318,9 @@ def update_job(
     :param progress: 进度（0 ~ 1 · `None` = **不写 progress 列**）
     :param status: 目标状态（`None` = **不写 status 列**）
     :param expected_status: **调用方读到的旧 `status`**（写 `status` 时**必填** · 审计 **BD1**）
-    :param expected_lease_epoch: **本次领用的租约世代号**（写 `status` / `stage` 时**必填**
-      · 审计 **BE2**）——“同一作业永不被两个 worker 同时持有”的**权威**线防
+    :param expected_lease_epoch: **本次领用的租约世代号**（**写 `jobs` 行时必填**
+      · 审计 **BE2** / **BF1**）——“同一作业永不被两个 worker 同时持有”的**权威**线防
+      （**没带** → 作业已被领用时**当场拒** · **409**）
     :param error: 错误信息（**未提供** = 不改 · **显式 \`None\`** = 清空 · 审计 **BA5**）
     :param now: 更新时间戳（**由调用方注入**）
     :returns: 更新后的作业行
@@ -312,6 +335,8 @@ def update_job(
 
     set_clauses: list[str] = []
     set_params: list[Any] = []
+    # ⚠️ **本次写了哪几列**（审计 **BF1** · P2）→ 凭据要求的作用域由它算出来。
+    written_columns: list[str] = []
     where_clauses: list[str] = ["id = ?"]
     where_params: list[Any] = [job_id]
 
@@ -322,6 +347,7 @@ def update_job(
             assert_stage_transition(str(current["stage"]), stage)
         set_clauses.append("stage = ?")
         set_params.append(stage)
+        written_columns.append("stage")
         # ⚠️ **比较并交换**（审计 **BA4**）：WHERE 带**旧 stage** → 并发下影响 0 行 → 当场拒绝。
         where_clauses.append("stage = ?")
         where_params.append(current["stage"])
@@ -346,6 +372,7 @@ def update_job(
         assert_status_transition(expected_status, status)
         set_clauses.append("status = ?")
         set_params.append(status)
+        written_columns.append("status")
         # ⚠️ **比较并交换**（审计 **BC1** / **BD1**）：WHERE 带**调用方的期望旧 status**
         # → 「拿陈旧旧值回写」的写者**影响 0 行** → **当场拒绝**（不许把状态写回旧值）。
         where_clauses.append("status = ?")
@@ -355,10 +382,7 @@ def update_job(
     # 「同一条作业永不被两个 worker 同时持有」**只比 `status` 是不够的** ——
     # 「崩溃恢复 → 重新领取」之后，库里的 `status` 又回到**同一个值**（`running`）
     # → **恢复前**那个持有者（陈旧持有者）拿手里的旧值回写**照样被接受**（BD1 的标题后果仍可达）。
-    # → 写 `status` / `stage` 时**必须**带上「**本次领用的凭据**」（`expected_lease_epoch`）。
-    # ⚠️ **判据 = 「这条作业已经被领用过」**（`lease_epoch > 0`）——
-    #   **从没被领过的作业没有持有者** → 不要求凭据
-    #   （否则「刚建好的作业」连第一次 stage 回写都写不了）。
+    # → 写 `jobs` 行时**必须**带上「**本次领用的凭据**」（`expected_lease_epoch`）。
     # ⚠️ **校验顺序 = 在状态机之后**：先判「这次迁移**语义上**合不合法」
     #   （`JobStatusTransitionError`），再判「你**是不是持有者**」（`JobConflictError`）
     #   → 两类错的**语义**不混（审计 BD1 / BE2 各守一条）。
@@ -367,31 +391,6 @@ def update_job(
             raise ValueError(f"expected_lease_epoch 不合法：{expected_lease_epoch!r}（必须是整数）")
         if expected_lease_epoch < 0:
             raise ValueError(f"expected_lease_epoch 不合法：{expected_lease_epoch!r}（不许为负）")
-    current_epoch = int(current["lease_epoch"])
-    if (
-        (status is not None or stage is not None)
-        and current_epoch > 0
-        and expected_lease_epoch is None
-    ):
-        # ⚠️ **缺凭据 = 你不是持有者 = 并发冲突**（**不是** 400）：
-        # 「这条作业已经被别人领走」→ **409**（审计 BD1「同类冲突要有语义 → 409」）。
-        raise JobConflictError(
-            f"并发冲突：作业 {job_id} 已被领用（lease_epoch = {current_epoch}）"
-            "→ 写 status / stage 必须带 expected_lease_epoch（本次领用的凭据）"
-            "（审计 BE2：只比 status 挡不住「恢复 → 重新领取」之后的陈旧持有者 —— "
-            "「同一作业永不被两个 worker 同时持有」要靠租约世代）"
-        )
-        # ⚠️ **「世代不符」不在这里判**（审计 **BE2** 的要害）：
-        # 这里若拿**函数自己那一刻的读**（`current["lease_epoch"]`）当比较基准
-        # → 那就是**窄窗 CAS**（审计 **BD1** 揭过的那个坑）→ 「读」与「写」之间的间隙里
-        # 世代被换掉 → 本次回写**照样被接受**。
-        # → **比较基准 = 调用方领用时拿到的那个号**（`expected_lease_epoch`），
-        #   **由 WHERE 的 `lease_epoch = ?` 在写的那一刻判**（影响 0 行 → 当场被拒）。
-    if expected_lease_epoch is not None:
-        # ⚠️ **租约世代也进 WHERE**（审计 **BE2**）：比较基准 = **调用方领用时拿到的那个号**
-        # → 陈旧持有者**即使 status 同值**也会**影响 0 行** → 当场被拒。
-        where_clauses.append("lease_epoch = ?")
-        where_params.append(expected_lease_epoch)
 
     if progress is not None:
         # ⚠️ **取值域 = 0..1**（计划 §6.2「进度写库：progress 0..1」）→ 仓储层**当场拒**。
@@ -399,12 +398,35 @@ def update_job(
             raise ValueError(f"progress 越界：{progress!r}（取值域 = 0..1 · 计划 §6.2）")
         set_clauses.append("progress = ?")
         set_params.append(progress)
+        written_columns.append("progress")
 
     if not isinstance(error, _Unset):
         # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）：`error=None` 是**清空**，
         # 「没传 error」才是**不改** → 失败原因**擦得掉**。
         set_clauses.append("error = ?")
         set_params.append(error)
+        written_columns.append("error")
+
+    # ⚠️ **凭据要求的作用域 = 「任何写 `jobs` 行的路径」**（审计 **BF1** · P2）：
+    #   曾经只守 `status` / `stage` → `progress` / `error` **裸奔**
+    #   → **陈旧持有者能改写别人的作业**（`error` = **失败原因** → **擦得掉**
+    #   → **界面显示与事实不符** · **不报错**）。
+    #   → 作用域由 `_CREDENTIAL_SCOPE` **写死**（改它 = 改口径 → 必须同批改守门断言）。
+    # ⚠️ **一列都不写**（只刷 `updated_at`）**也算写这一行** → 同样要凭据
+    #   （否则「非持有者刷新 `updated_at`」能把**崩溃恢复的僵死判据**顶掉）。
+    needs_credential = bool(_CREDENTIAL_SCOPE.intersection(written_columns)) or not written_columns
+    if needs_credential:
+        # ⚠️ **「这条作业已被领用了吗」由「写的那一刻」判**（审计 **BF2** · P2）：
+        #   **不许**拿**函数自己那一刻的读**（`current["lease_epoch"]`）当前提
+        #   → 那就是**窄窗 CAS**（审计 **BD1** 揭过的那个坑）：
+        #   「读」与「写」之间别的 worker 领取了它（世代 +1）→ 前提**仍按旧读值**走
+        #   → 缺凭据那条拒**不触发** → 回写**被接受** → **两个持有者同时推进同一条作业**。
+        #   → 判定交给 **WHERE 的 `lease_epoch` 条件**（影响 0 行 → **当场拒**）：
+        #     · **给了世代** → `lease_epoch = <调用方领到的号>`（比世代 · 审计 BE2）
+        #     · **没给世代** → `lease_epoch = 0`（**只许**「此刻确实未被领用」这一分支
+        #       → 一旦已被领用 → 影响 0 行 → **当场拒**）
+        where_clauses.append("lease_epoch = ?")
+        where_params.append(0 if expected_lease_epoch is None else expected_lease_epoch)
 
     # ⚠️ `updated_at` **总是**写 —— 它记的是**本次写入的时刻**（调用方注入），
     # **不是**读出来的旧值 → 不属于「陈旧写回」那一族。
@@ -424,6 +446,7 @@ def update_job(
             status=status,
             expected_status=expected_status,
             expected_lease_epoch=expected_lease_epoch,
+            written_columns=written_columns,
         )
 
     updated = get_job(conn, job_id)
@@ -440,6 +463,7 @@ def _raise_write_conflict(
     status: str | None,
     expected_status: str | None,
     expected_lease_epoch: int | None = None,
+    written_columns: Sequence[str] = (),
 ) -> None:
     """**回写影响 0 行** → 判定原因并抛错（**不许静默覆盖**）。
 
@@ -457,9 +481,10 @@ def _raise_write_conflict(
     :param status: 本次回写指定的状态（`None` = 未提供）
     :param expected_status: **调用方读到的旧状态**（写 `status` 时必填 · 审计 **BD1**）
     :param expected_lease_epoch: **调用方领用时拿到的租约世代号**（审计 **BE2**）
+    :param written_columns: 本次回写**动了哪几列**（审计 **BF1** · 凭据要求的作用域）
     :raises JobNotFoundError: 作业不存在时
     :raises StageTransitionError: `stage` 已被别的写者改动时
-    :raises JobConflictError: `status` 或**租约世代**已被别的写者改动时
+    :raises JobConflictError: `status` 或**租约世代**已被别的写者改动时 · **缺凭据**时
     """
     latest = get_job(conn, job_id)
     if latest is None:
@@ -471,6 +496,20 @@ def _raise_write_conflict(
             f"（本次期望的旧 lease_epoch = {expected_lease_epoch}，"
             f"库里现在是 {latest['lease_epoch']}）"
             "→ 本次回写被拒（审计 BE2：陈旧持有者的回写必须被拒）"
+        )
+    needs_credential = bool(_CREDENTIAL_SCOPE.intersection(written_columns)) or not written_columns
+    if needs_credential and expected_lease_epoch is None and int(latest["lease_epoch"]) > 0:
+        # ⚠️ **缺凭据 = 你不是持有者 = 并发冲突**（**不是** 400）→ **409**：
+        # 「这条作业已经被别人领走」→ **审计 BD1「同类冲突要有语义 → 409」**。
+        # ⚠️ **这里读的是「写失败之后」的库状态**（诊断用）→ **判定本身在 WHERE 里**
+        #   （审计 **BF2**：前提判定不许用函数现读值兜底）→ 本分支只负责**把原因说清楚**。
+        written = " / ".join(written_columns) or "（只刷 updated_at）"
+        raise JobConflictError(
+            f"并发冲突：作业 {job_id} 已被领用（lease_epoch = {int(latest['lease_epoch'])}）"
+            f"→ 写 {written} 必须带 expected_lease_epoch"
+            "（本次领用的凭据）"
+            "（审计 BE2 / BF1：同一作业永不被两个 worker 同时持有，要靠租约世代；"
+            "BF1：凭据要求覆盖任何写 jobs 行的路径 —— progress / error 也不许裸奔）"
         )
     if stage is not None and latest["stage"] != current["stage"]:
         raise StageTransitionError(
@@ -589,6 +628,14 @@ def requeue_job(
 
     ⚠️ **递增 `lease_epoch`**：终态的持有者**陈旧回写**（若它还活着）**也会被拒**
     （审计 **BE2**）→ 与「崩溃恢复」**同一道防线**。
+
+    ⚠️ **为什么这里**不**要求租约凭据**（审计 **BF1** 的「核对是否需要凭据并给出结论」）：
+    ① 它是**显式入口**——它的**全部目的**就是让**工具前端**把终态作业搬回队列
+    （前端**没有**租约凭据：那条作业的持有者已经结束工作）；
+    ② 它的比较基准 = **调用方读到的旧 `status`**（CAS）→ 别人刚改过状态 → **当场拒**；
+    ③ 它**递增 `lease_epoch`** → **所有陈旧持有者的凭据立刻作废** → 谁也抢不走这条作业。
+    → 三条合起来 = 「不许两个 worker 同时持有它」**照样成立**，
+    而**不要求凭据**才不会把「重试」这个入口**堵死**（那会让失败作业**永远排不上队**）。
 
     ⚠️ **顺带清空 `error`**（审计 **BA5** 口径）：否则重试中的作业仍然显示
     「失败：boom」→ **状态标签与事实不符**。

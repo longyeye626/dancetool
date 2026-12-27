@@ -714,6 +714,12 @@ def test_a_job_held_by_one_worker_can_never_be_held_by_another(
     → **两个 worker 同时处理同一条作业**（**不报错**）。
 
     ⚠️ **反例**：把 `update_job` 改回「读-改-写」的整体覆盖 → 本用例**红**。
+
+    ⚠️ **审计 BF1 之后语义收紧**（2026-12-28）：作业**已被领用**时，
+    **任何写 `jobs` 行的路径**（含只写 `progress`）**都要凭据**
+    → B 那次「只提供 `progress`」的回写**当场被拒**（**409** 语义的 `JobConflictError`）
+    → 比「status 倒退」**更早**一步就把这条作业挡住。
+    → 本用例因此断言「**写被拒**」+「**没被领第二次**」+「**status 没倒退**」。
     """
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
@@ -745,14 +751,17 @@ def test_a_job_held_by_one_worker_can_never_be_held_by_another(
     reader.release()
     thread.join(timeout=30)
     assert not thread.is_alive(), "写者线程没结束"
-    assert "error" not in outcome, "只提供 progress 的回写不该被拒"
+    # ⚠️ **审计 BF1**：作业**已被领用** → 「只提供 progress」的回写**必须被拒**
+    #   （凭据要求覆盖**任何写 jobs 行的路径** → 不许 `progress` / `error` 裸奔）。
+    assert "error" in outcome, "已被领用的作业被无凭据地改了（审计 BF1）"
+    assert isinstance(outcome["error"], repository.JobConflictError)
 
     with db.session(db_path) as conn:
         final = repository.get_job(conn, "job_race")
         again = claim_next_job(conn, queue="inference", now=NOW)
     assert final is not None
     assert final["status"] == "running", "status 从 running 倒退到了 queued（审计 BC1）"
-    assert final["progress"] == 0.5
+    assert float(final["progress"]) == 0.0, "无凭据的写者改动了别人的进度（审计 BF1）"
     assert again is None, "同一条作业又被领了一次（两个 worker 同时持有它）"
 
 

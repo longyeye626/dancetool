@@ -249,6 +249,203 @@ def test_a_job_that_was_never_claimed_needs_no_credential(tmp_path: Path) -> Non
     assert updated["status"] == "running"
 
 
+# ── BF1 / BF2 ──────────────────────────────────────────────────────────────
+#
+# ⚠️ **BF1**：租约凭据的作用域曾经**只对** `status` / `stage` → `progress` / `error`
+# **裸奔** → **陈旧持有者能改写别人的作业**（`error` = **失败原因** → **擦得掉**
+# → **界面显示与事实不符** · **不报错**）。
+# ⚠️ **BF2**：「这条作业已被领用了吗」这个**前提判定**曾经用**函数现读值**
+# → **窄窗 CAS 复发**（审计 BD1 揭过的那个坑）→ 判定必须交给**写的那一刻**。
+
+
+def _claim_then_lose_the_lease(db_path: Path) -> tuple[int, int]:
+    """领一次 → 崩溃恢复 → 再领一次 → 返回（陈旧持有者的世代号 · 当前持有者的世代号）。
+
+    :param db_path: 库文件
+    :returns: （陈旧持有者的世代号 · 当前持有者的世代号）
+    """
+    with db.session(db_path) as conn:
+        claimed_a = claim_next_job(conn, queue="inference", now=NOW)
+    assert claimed_a is not None
+    epoch_a = int(claimed_a["lease_epoch"])
+    with db.session(db_path) as conn:
+        assert recover_stale_jobs(conn, queue="inference", stale_before=LATER, now=LATER) == [
+            "job_lease"
+        ]
+    with db.session(db_path) as conn:
+        claimed_b = claim_next_job(conn, queue="inference", now=LATER)
+    assert claimed_b is not None
+    epoch_b = int(claimed_b["lease_epoch"])
+    assert epoch_b > epoch_a, "重新领取必须换一个世代号"
+    return epoch_a, epoch_b
+
+
+def test_a_stale_holder_cannot_write_the_progress(tmp_path: Path) -> None:
+    """**陈旧持有者写 `progress`** 也必须被拒（审计 **BF1** · P2）。
+
+    ⚠️ **为什么必须守**：凭据要求曾经**只对** `status` / `stage` → `progress` **裸奔**
+    → 陈旧持有者能改写别人的进度 → **界面显示与事实不符**（**不报错**）。
+
+    ⚠️ **反例 ①**：把 `progress` 从 `repository._CREDENTIAL_SCOPE` 里去掉
+    → 「已被领用 → 不许无凭据地写 `progress`」**失效** → 本用例**红**。
+    ⚠️ **反例 ②**：把 WHERE 里的租约条件去掉 → 同上 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+    epoch_a, _epoch_b = _claim_then_lose_the_lease(db_path)
+
+    # ① 陈旧持有者拿着**已经作废的凭据**写 progress → 必须被拒
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", progress=0.9, expected_lease_epoch=epoch_a, now=LATER)
+
+    # ② **完全不带凭据**写 progress → 也必须被拒（BF1：凭据要求覆盖**任何**写 jobs 行的路径）
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", progress=0.9, now=LATER)
+
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert float(after["progress"]) == 0.0, "progress 被陈旧持有者改写了（审计 BF1）"
+
+
+def test_a_stale_holder_cannot_write_the_error(tmp_path: Path) -> None:
+    """**陈旧持有者写 `error`** 也必须被拒（审计 **BF1** · P2）。
+
+    ⚠️ **`error` 尤其危险**：它是**失败原因** → 陈旧持有者能把它**擦掉 / 改写**
+    → **界面显示与事实不符**（**不报错**）→ 这是审计 **BA5** 「失败原因擦不掉」的反面。
+
+    ⚠️ **反例 ①**：把 `error` 从 `repository._CREDENTIAL_SCOPE` 里去掉 → 本用例**红**。
+    ⚠️ **反例 ②**：把 WHERE 里的租约条件去掉 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+    epoch_a, _epoch_b = _claim_then_lose_the_lease(db_path)
+
+    # ① 陈旧持有者拿着**已经作废的凭据**写 error → 必须被拒
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(
+            conn,
+            "job_lease",
+            error="被别人改写",
+            expected_lease_epoch=epoch_a,
+            now=LATER,
+        )
+
+    # ② **完全不带凭据**写 error → 也必须被拒
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", error="被别人改写", now=LATER)
+
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert after["error"] is None, "失败原因被陈旧持有者改写了（审计 BF1）"
+
+
+def test_a_holder_without_the_credential_cannot_advance_the_stage_either(tmp_path: Path) -> None:
+    """**不带凭据**推进 `stage` 也必须被拒（审计 **BF1** · P2）。
+
+    ⚠️ **与「陈旧凭据」那条各守一个分支**：
+    · `test_a_stale_holder_cannot_advance_the_stage_either` 守「**凭据作废**」的分支；
+    · 本条守「**根本没有凭据**」的分支（`stage` 曾经**不在**凭据作用域里）。
+
+    ⚠️ **反例 ①**：把 `stage` 从 `repository._CREDENTIAL_SCOPE` 里去掉 → 本用例**红**。
+    ⚠️ **反例 ②**：把 WHERE 里的租约条件去掉 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+    _epoch_a, _epoch_b = _claim_then_lose_the_lease(db_path)
+
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", stage="decoded", now=LATER)
+
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert after["stage"] == "imported", "stage 被无凭据的写者推进了（审计 BF1）"
+
+
+def test_the_credential_requirement_is_decided_at_write_time_not_by_the_stale_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**「已被领用了吗」由写的那一刻判**（审计 **BF2** · P2 · **窄窗反例**）。
+
+    ⚠️ **窄窗怎么造出来的**（**确定性**，不靠运气）：
+    ① 调用方在**领取之前**读到那一行（`lease_epoch = 0`）；
+    ② **另一个 worker 领取了它**（世代 +1）；
+    ③ 本次回写**仍然拿着那份陈旧读值**当前提 → 若判定用**函数现读值**
+    → 「已被领用吗」的答案**按旧读值**走 → 缺凭据那条拒**不触发**
+    → 回写**被接受** → **两个持有者同时推进同一条作业**（审计 BE2 的标题后果仍可达）。
+
+    ⚠️ **反例 ①**：把「是否已被领用」的判定挪回**函数现读值**
+    （即：WHERE 里不带租约条件、只在 Python 侧判）→ 本用例**红**。
+    ⚠️ **反例 ②**：把 WHERE 里的租约条件去掉 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    # ① 读到「还没被领用」的那一行（**读**发生在领取之前）
+    with db.session(db_path) as conn:
+        stale_snapshot = repository.get_job(conn, "job_lease")
+    assert stale_snapshot is not None
+    assert int(stale_snapshot["lease_epoch"]) == 0
+
+    # ② 另一个 worker 领取了它（世代 +1）
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+
+    # ③ 让 `update_job` 的**第一次读**拿到那份陈旧快照（复现窄窗）
+    real_get_job = repository.get_job
+    calls = {"count": 0}
+
+    def stale_read(conn: object, job_id: str) -> dict[str, object] | None:
+        calls["count"] += 1
+        row = real_get_job(conn, job_id)  # type: ignore[arg-type]
+        if calls["count"] == 1:
+            return dict(stale_snapshot)  # type: ignore[arg-type]
+        return row  # type: ignore[return-value]
+
+    monkeypatch.setattr(repository, "get_job", stale_read)
+
+    # ④ 拿着陈旧前提的回写 → **必须被拒**（判定发生在写的那一刻）
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", stage="decoded", now=LATER)
+
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert after["stage"] == "imported", "窄窗里的陈旧回写被接受了（审计 BF2）"
+    assert int(after["lease_epoch"]) == 1
+
+
+def test_the_api_refuses_a_write_without_the_credential_on_a_claimed_job(client: object) -> None:
+    """**API 层**：作业已被领用时，不带凭据的写 → **409**（审计 **BF1** · P2）。
+
+    ⚠️ **不许退化成 500**（审计 **BD4** 已实测过「删掉映射 → 409 变 500」那条反例）
+    → 本条把 `progress` / `error` 两条**裸奔**的路径**钉在 409 上**。
+
+    ⚠️ **反例**：把 `JobConflictError` → 409 的映射删掉 → 本用例**红**。
+    """
+    job = _api_job(client)
+    job_id = str(job["id"])
+    db_path = client.app.state.settings.db_path  # type: ignore[attr-defined]
+
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+
+    progress = client.patch(f"/api/jobs/{job_id}", json={"progress": 0.9})  # type: ignore[attr-defined]
+    assert progress.status_code == 409, f"缺凭据的 progress 必须是 409，不是 500：{progress.text}"
+    error = client.patch(f"/api/jobs/{job_id}", json={"error": "被别人改写"})  # type: ignore[attr-defined]
+    assert error.status_code == 409, f"缺凭据的 error 必须是 409，不是 500：{error.text}"
+
+    after = client.get(f"/api/jobs/{job_id}").json()  # type: ignore[attr-defined]
+    assert float(after["progress"]) == 0.0, "progress 被无凭据地改了（审计 BF1）"
+    assert after["error"] is None, "失败原因被无凭据地改了（审计 BF1）"
+
+
 # ── BE3 ───────────────────────────────────────────────────────────────────
 
 
