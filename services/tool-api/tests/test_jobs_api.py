@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from tool_api import db, repository
+from tool_api import Settings, create_app, db, repository
+from tool_api.clock import FixedClock
 from tool_api.repository import create_job, update_job
 from tool_api.stages import StageTransitionError
 
@@ -272,3 +274,67 @@ def test_two_concurrent_stage_writers_leave_exactly_one_winner(
         final = repository.get_job(conn, "job_race")
     assert final is not None
     assert final["stage"] == "decoded"
+
+
+def test_a_restart_in_the_same_second_does_not_collide(
+    settings: Settings, fixed_moment: datetime
+) -> None:
+    """**重启后同一秒建作业不撞**（审计 **BA3** · P3）。
+
+    ⚠️ **反例**：把 id 的尾段改回**进程内自增计数器** → 「重启」后同秒建作业
+    → **同一个 id** → 主键冲突 → HTTP 500 → 本用例**红**。
+    """
+    payload = {
+        "source_kind": "url",
+        "source": "https://example.com/clip",
+        "queue": "inference",
+    }
+    first = TestClient(create_app(settings, clock=FixedClock(fixed_moment)))
+    second = TestClient(create_app(settings, clock=FixedClock(fixed_moment)))
+    first_response = first.post("/api/jobs", json=payload)
+    second_response = second.post("/api/jobs", json=payload)
+    assert first_response.status_code == 201, first_response.text
+    assert second_response.status_code == 201, second_response.text
+    assert first_response.json()["id"] != second_response.json()["id"]
+
+
+def test_many_jobs_created_in_the_same_second_get_unique_ids(client: TestClient) -> None:
+    """**同一秒建很多作业 → id 互不相同**（审计 **BA3**）。"""
+    payload = {
+        "source_kind": "url",
+        "source": "https://example.com/clip",
+        "queue": "inference",
+    }
+    ids = {client.post("/api/jobs", json=payload).json()["id"] for _ in range(20)}
+    assert len(ids) == 20, "同秒建的作业 id 撞了"
+
+
+def test_a_duplicate_key_is_reported_as_a_conflict() -> None:
+    """**同类冲突要有语义**（审计 **BA3**）：`sqlite3.IntegrityError` → **409**（**不是** 500）。
+
+    ⚠️ **反例**：把这条映射删掉 → 主键冲突变成 **500** → 调用方拿不到任何可操作信息。
+    """
+    from tool_api.app import _http_error
+
+    error = _http_error(sqlite3.IntegrityError("UNIQUE constraint failed: jobs.id"))
+    assert error.status_code == 409, "同类冲突必须是 409，不是 500"
+
+
+def test_the_error_field_can_be_cleared_explicitly(client: TestClient) -> None:
+    """**`error` 能被显式清空**（审计 **BA5** · P3）。
+
+    ⚠️ **反例**：把「未提供」与「显式 null」混为一谈 → `{"error": null}` **清不掉**
+    → 重试成功后作业仍然显示「失败：boom」→ **状态标签与事实不符** → 本用例**红**。
+    """
+    job = _new_job(client)
+    client.patch(f"/api/jobs/{job['id']}", json={"status": "failed", "error": "boom"})
+    assert client.get(f"/api/jobs/{job['id']}").json()["error"] == "boom"
+
+    cleared = client.patch(f"/api/jobs/{job['id']}", json={"error": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["error"] is None
+
+    # **没写 `error`** → 不许动它（未提供 ≠ 显式 null）
+    client.patch(f"/api/jobs/{job['id']}", json={"error": "boom"})
+    client.patch(f"/api/jobs/{job['id']}", json={"progress": 0.5})
+    assert client.get(f"/api/jobs/{job['id']}").json()["error"] == "boom"

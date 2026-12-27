@@ -53,3 +53,20 @@ def test_the_health_endpoint_reports_the_version(client: TestClient) -> None:
     body = client.get("/api/health").json()
     assert body["status"] == "ok"
     assert body["version"]
+
+
+def test_the_notified_at_field_can_be_cleared_explicitly(client: TestClient) -> None:
+    """**`notified_at` 能被显式清空**（审计 **BA5** · 同类字段）。
+
+    ⚠️ **反例**：把「未提供」与「显式 null」混为一谈 → 本用例**红**。
+    """
+    created = client.post(
+        "/api/requests",
+        json={"song": "sample_song", "requester": "某位舞者", "source_channel": "wechat"},
+    ).json()
+    client.patch(
+        f"/api/requests/{created['id']}", json={"notified_at": "2026-12-27T13:00:00+00:00"}
+    )
+    cleared = client.patch(f"/api/requests/{created['id']}", json={"notified_at": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["notified_at"] is None

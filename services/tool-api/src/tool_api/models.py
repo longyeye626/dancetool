@@ -12,6 +12,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+#: 一整圈（弧度）—— `stage_rotation` 的取值域是 ±2π。
+TWO_PI: float = 6.283185307179586
+
 __all__ = [
     "BatchTakedown",
     "Health",
@@ -100,6 +103,8 @@ class JobProgressUpdate(BaseModel):
     stage: StageName | None = None
     progress: float | None = Field(default=None, ge=0, le=1)
     status: JobStatusName | None = None
+    # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）：路由层用 `model_fields_set` 区分
+    # → `{"error": null}` = **清空**；**没写 `error`** = **不改**。
     error: str | None = None
 
 
@@ -122,7 +127,8 @@ class MaterialRegister(BaseModel):
     reviewed_at: str = Field(min_length=1)
     source_kind: str | None = None
     source_captured_at: str = Field(min_length=1)
-    stage_rotation: float = 0.0
+    # ⚠️ **取值域 = ±2π**（审计 **BA9**）：它是**机位角** → 施加错 = **8 点方位系统性错位且不报错**。
+    stage_rotation: float = Field(default=0.0, ge=-TWO_PI, le=TWO_PI)
 
 
 class MaterialOut(BaseModel):

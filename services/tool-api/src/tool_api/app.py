@@ -17,7 +17,8 @@
 
 from __future__ import annotations
 
-import itertools
+import secrets
+import sqlite3
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,9 @@ def _http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, StageTransitionError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, sqlite3.IntegrityError):
+        # ⚠️ **同类冲突要有语义**（审计 **BA3**）：id 撞了 → **409**，**不是** 500。
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, ValueError):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if isinstance(exc, InvalidIdentifierError | NonAsciiFilenameError):
@@ -130,7 +134,6 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.clock = resolved_clock
-    app.state.job_counter = itertools.count(1)
 
     # ── 健康 ────────────────────────────────────────────────────────────
     @app.get("/api/health", response_model=Health)
@@ -145,8 +148,10 @@ def create_app(
         current_settings = _settings(request)
         moment_dt = _clock(request).now()
         moment = iso_timestamp(moment_dt)
-        sequence = next(request.app.state.job_counter)
-        job_id = f"job_{moment_dt.astimezone(UTC):%Y%m%dT%H%M%SZ}_{sequence:04d}"
+        # ⚠️ **短随机**（实施计划 §6.1 · 审计 **BA3**）：**不许**用进程内自增计数器
+        # → 服务**重启**后同秒再建作业会**撞主键** → `sqlite3.IntegrityError` → **HTTP 500**。
+        random_part = secrets.token_hex(3)
+        job_id = f"job_{moment_dt.astimezone(UTC):%Y%m%dT%H%M%SZ}_{random_part}"
         try:
             with db.session(current_settings.db_path) as conn:
                 return repository.create_job(
@@ -198,7 +203,8 @@ def create_app(
                     stage=body.stage,
                     progress=body.progress,
                     status=body.status,
-                    error=body.error,
+                    # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）→ 显式 null = **清空**。
+                    error=(body.error if "error" in body.model_fields_set else repository.UNSET),
                     now=_now(request),
                 )
         except Exception as exc:
@@ -318,8 +324,17 @@ def create_app(
                     conn,
                     request_id,
                     status=body.status,
-                    material_id=body.material_id,
-                    notified_at=body.notified_at,
+                    # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5** · 同类字段）。
+                    material_id=(
+                        body.material_id
+                        if "material_id" in body.model_fields_set
+                        else repository.UNSET
+                    ),
+                    notified_at=(
+                        body.notified_at
+                        if "notified_at" in body.model_fields_set
+                        else repository.UNSET
+                    ),
                 )
         except Exception as exc:
             raise _http_error(exc) from exc

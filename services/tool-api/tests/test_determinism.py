@@ -61,4 +61,5 @@ def test_the_creation_timestamp_comes_from_the_injected_clock(
     job = response.json()
     assert job["created_at"] == "2026-12-27T12:00:00+00:00"
     assert job["updated_at"] == "2026-12-27T12:00:00+00:00"
-    assert re.fullmatch(r"job_\d{8}T\d{6}Z_\d{4}", str(job["id"]))
+    # ⚠️ **尾段是「短随机」**（实施计划 §6.1 · 审计 **BA3**）→ **重启不撞**。
+    assert re.fullmatch(r"job_\d{8}T\d{6}Z_[0-9a-f]{6}", str(job["id"]))

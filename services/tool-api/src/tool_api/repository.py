@@ -8,16 +8,21 @@
 
 ```sql
 UPDATE jobs SET status='running', updated_at=?
- WHERE id = (SELECT id FROM jobs WHERE status='queued' AND queue=? ORDER BY created_at LIMIT 1)
+ WHERE id = (SELECT id FROM jobs WHERE status='queued' AND queue=?
+             ORDER BY created_at, rowid LIMIT 1)
  RETURNING id;
 ```
 
 ⚠️ **为什么必须是「一条 UPDATE … RETURNING」而不是「先 SELECT 再 UPDATE」**：
 后者是**竞态**（两个 worker 都 SELECT 到同一条 → 都去 UPDATE → 同一条被领两次）
 → 必须**一条语句**完成「选中 + 占住」。
-⚠️ **还必须 `BEGIN IMMEDIATE`**：SQLite 的写锁是在**第一条写语句**才拿的
-→ 若不先拿写锁，子查询的读与别的连接的写**交错** → 仍可能两人领到同一条。
-→ **先 `BEGIN IMMEDIATE`（拿写锁）→ 再执行那条 UPDATE** → 读与写都在写锁内 → 不会交错。
+⚠️ **`BEGIN IMMEDIATE` 是「额外的加锁保险」，不是原子性的必要条件**（审计 **BA7** · P3）：
+**单语句**（一条 `UPDATE … RETURNING`）本身就是原子的 → 去掉 `BEGIN IMMEDIATE` **仍然是原子的**
+（审计方实测：去掉后变异**存活** → 「**必须**先 `BEGIN IMMEDIATE`」那句**措辞过强**）。
+→ 本实现**照用**它（读与写都在写锁内 → 更稳），但**不依赖**它 → 文档不许写成「必须」。
+⚠️ **领取顺序 = FIFO**（`ORDER BY created_at, rowid`）：`created_at` 只到**秒**
+→ 同秒内的次序靠 **`rowid`**（SQLite 的**单调插入序**）→ **不许**用 `id` 当次序
+（`id` 的尾段是**短随机** · 审计 **BA3** / **BA8** → 按 id 排 = 同秒内**随机**）。
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from __future__ import annotations
 import base64
 import binascii
 import sqlite3
-from typing import Any
+from typing import Any, Final
 
 from pipeline.store import (
     InvalidIdentifierError,
@@ -76,6 +81,34 @@ REVIEW_FIELDS: tuple[str, ...] = (
     "reviewer",
     "reviewed_at",
 )
+
+
+class _Unset:
+    """**「未提供」的哨兵**（区分「未提供」与「显式 null」 · 审计 **BA5**）。
+
+    ⚠️ **为什么需要**：\`None\` 同时表示「不修改」与「清空」→ **失败原因永远擦不掉**
+    （重试成功后作业仍然显示「失败：boom」→ **状态标签与事实不符**）。
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        """哨兵的 repr。
+
+        :returns: 文本
+        """
+        return "UNSET"
+
+    def __bool__(self) -> bool:
+        """恒为假（像 \`None\` 一样「什么都不是」）。
+
+        :returns: \`False\`
+        """
+        return False
+
+
+#: 「未提供」的哨兵实例（**唯一的那个**）。
+UNSET: Final[_Unset] = _Unset()
 
 
 class JobNotFoundError(RuntimeError):
@@ -174,8 +207,10 @@ def list_jobs(
         params.append(queue)
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     params.append(limit)
+    # ⚠️ **次序 = FIFO**（审计 **BA8**）：同秒内按 `rowid`（**单调插入序**），
+    # **不按 `id`**（`id` 尾段是短随机 → 按 id 排 = 同秒内随机）。
     rows = conn.execute(
-        f"SELECT * FROM jobs{where} ORDER BY created_at, id LIMIT ?",
+        f"SELECT * FROM jobs{where} ORDER BY created_at, rowid LIMIT ?",
         params,
     ).fetchall()
     return [dict(row) for row in rows]
@@ -188,7 +223,7 @@ def update_job(
     stage: str | None = None,
     progress: float | None = None,
     status: str | None = None,
-    error: str | None = None,
+    error: _Unset | str | None = UNSET,
     now: str,
 ) -> dict[str, Any]:
     """回写作业的**状态与进度**（**stage 机在这里生效**）。
@@ -207,7 +242,7 @@ def update_job(
     :param stage: 目标 stage（`None` = **不写 stage 列**）
     :param progress: 进度（0 ~ 1）
     :param status: 目标状态
-    :param error: 错误信息
+    :param error: 错误信息（**未提供** = 不改 · **显式 \`None\`** = 清空 · 审计 **BA5**）
     :param now: 更新时间戳（**由调用方注入**）
     :returns: 更新后的作业行
     :raises JobNotFoundError: 作业不存在时
@@ -218,7 +253,9 @@ def update_job(
         raise JobNotFoundError(f"作业不存在：{job_id}")
     next_progress = current["progress"] if progress is None else progress
     next_status = current["status"] if status is None else status
-    next_error = current["error"] if error is None else error
+    # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）：`error=None` 是**清空**，
+    # 「没传 error」才是**不改** → 失败原因**擦得掉**。
+    next_error = current["error"] if isinstance(error, _Unset) else error
     if stage is None:
         # ⚠️ **stage 未指定 → 根本不写 stage 列**（审计 **BA4** · TOCTOU）：
         # 旧写法把「读到的旧 stage」一起写回去 → 并发下**别的写者刚推进的 stage 被写回旧值**
@@ -261,9 +298,12 @@ def claim_next_job(
 ) -> dict[str, Any] | None:
     """**原子**领取一条该队列的作业（`queued` → `running`）。
 
-    ⚠️ **必须先 `BEGIN IMMEDIATE`**（拿写锁）→ 否则「读子查询」与别的连接的写**交错**
-    → 两个 worker 可能领到**同一条**（见模块 docstring）。
-    ⚠️ **不许**改写成「先 SELECT 再 UPDATE」—— 那是竞态。
+    ⚠️ **原子性的关键是「一条 `UPDATE … RETURNING`」**（**不许**改写成「先 SELECT 再 UPDATE」
+    —— 那是竞态 · 审计方实测会红）。
+    ⚠️ **`BEGIN IMMEDIATE` 是额外的加锁保险**（**不是**原子性的必要条件 · 审计 **BA7**）：
+    单语句本身就是原子的 → 本实现照用它（读与写都在写锁内），但**不依赖**它。
+    ⚠️ **领取顺序 = FIFO**：`ORDER BY created_at, rowid`（同秒内按**插入序**；
+    **不许**用 `id` 当次序 —— `id` 尾段是短随机 · 审计 **BA8**）。
 
     :param conn: 数据库连接
     :param queue: 要领的队列（`inference` / `export`）
@@ -277,7 +317,7 @@ def claim_next_job(
         row = conn.execute(
             "UPDATE jobs SET status = 'running', updated_at = ?"
             " WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND queue = ?"
-            "             ORDER BY created_at, id LIMIT 1)"
+            "             ORDER BY created_at, rowid LIMIT 1)"
             " RETURNING id, title, source_kind, source, queue, status, stage, progress, error,"
             "           out_dir, material_id, created_at, updated_at",
             (now, queue),
@@ -573,24 +613,25 @@ def update_request(
     request_id: int,
     *,
     status: str | None = None,
-    material_id: str | None = None,
-    notified_at: str | None = None,
+    material_id: _Unset | str | None = UNSET,
+    notified_at: _Unset | str | None = UNSET,
 ) -> dict[str, Any]:
     """更新一条需求。
 
     :param conn: 数据库连接
     :param request_id: 需求 id
     :param status: 目标状态
-    :param material_id: 关联素材
-    :param notified_at: 通知时间
+    :param material_id: 关联素材（**未提供** = 不改 · **显式 `None`** = 清空 · 审计 **BA5**）
+    :param notified_at: 通知时间（**未提供** = 不改 · **显式 `None`** = 清空 · 审计 **BA5**）
     :returns: 更新后的需求行
     """
     row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
     if row is None:
         raise MaterialNotFoundError(f"需求不存在：{request_id}")
     next_status = row["status"] if status is None else status
-    next_material = row["material_id"] if material_id is None else material_id
-    next_notified = row["notified_at"] if notified_at is None else notified_at
+    # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5** · 同类字段）。
+    next_material = row["material_id"] if isinstance(material_id, _Unset) else material_id
+    next_notified = row["notified_at"] if isinstance(notified_at, _Unset) else notified_at
     conn.execute(
         "UPDATE requests SET status = ?, material_id = ?, notified_at = ? WHERE id = ?",
         (next_status, next_material, next_notified, request_id),

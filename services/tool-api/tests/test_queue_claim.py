@@ -163,3 +163,39 @@ def test_the_database_refuses_an_illegal_stage_value(tmp_path: Path) -> None:
             " 'teleported', 'jobs/job_bad', ?, ?)",
             (NOW, NOW),
         )
+
+
+def test_the_claim_takes_the_oldest_job_first_within_the_same_second(tmp_path: Path) -> None:
+    """**同秒内按插入序领取**（FIFO · 审计 **BA8** · P3）。
+
+    ⚠️ **反例**：把 `ORDER BY created_at, rowid` 改成 `ORDER BY created_at, id`
+    → 同秒内按 **id 的字典序** → **先创建的反而后被领** → 队列入队顺序乱 → 本用例**红**。
+    ⚠️ **为什么 id 的字典序不可用**：`id` 的尾段是**短随机**（审计 **BA3**）→ 同秒内本就随机。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    with db.session(db_path) as conn:
+        create_job(
+            conn,
+            job_id="job_z_first",
+            title="先创建",
+            source_kind="url",
+            source="https://example.com/clip",
+            queue="inference",
+            out_dir="jobs/job_z_first",
+            now=NOW,
+        )
+        create_job(
+            conn,
+            job_id="job_a_second",
+            title="后创建",
+            source_kind="url",
+            source="https://example.com/clip",
+            queue="inference",
+            out_dir="jobs/job_a_second",
+            now=NOW,
+        )
+    with db.session(db_path) as conn:
+        claimed = claim_next_job(conn, queue="inference", now=NOW)
+    assert claimed is not None
+    assert claimed["id"] == "job_z_first", "同秒内不是 FIFO（按 id 的字典序排了）"
