@@ -13891,3 +13891,495 @@ RESULT: PASS
 - ⚠️ **本棒的变异口径受限**：只覆盖「守门的前提被改弱」之外的常见改法 —— 与历轮同样的口径限制
   （审计 NN.4 对上一轮的自报给过同类口径提醒）。
 
+# DanceTool 审计报告（第五十四轮 · 2026-12-27 · **BA1 ~ BA9** · **「AZ1 ~ AZ7 + T19 批次」的实施审计**）
+
+> 📌 **被审对象**：**AZ1 ~ AZ7 整改批 + T19（工具端 API）**（4 个提交：`1313964`（AZ1 ~ AZ7 整改批）· `30f887b`（T19 库层）· `25bbdde`（T19 路由层）· `a8bc3ab`（登记）），**基线 = `153808c`**（第五十三轮审计报告）。
+> HEAD = `a8bc3ab` · 分支 `feat/t16-formation` · **只 commit、未 push**（`origin/main` 仍停在更早的提交）。
+> 审计方**不采信**实施方的任何自检数字 —— 门禁、pytest、契约零变化、逐提交二分、**变异矩阵**、**判据本身**全部**自己重跑 / 自己造**。
+> 探针全在 `workspace/audit_ba/`（已 gitignore，交付前清理）。
+> **本轮只写本文件**（`AUDIT.md`）+ **计划头部指针一句**（指向本轮结论与新章节）；**未改**任何实现代码 / 规格正文 / 计划正文**其余部分** / README / AGENTS.md / schema / packages / fixtures / scripts。
+> **编号段 `BA`** —— 审计方**先全仓扫描**确认 `\bBA\d*\b` **命中 0 处**（`git ls-files` 的全部受版本控制的 `.md / .py / .ts / .mjs / .json`）→ **未撞号** ✅。
+> 新章节编号：**`§0.72`**（全仓 **0 命中** ✅）/ **`§7AL`**（**0 命中** ✅）/ **附录 `PP`**（**0 命中** ✅）；实施方已用的 **`§7AK` / 附录 `O1`** **不冲突**。
+
+## 0.72.1 一句话结论 + **施工指令**
+
+**🚧 有条件通过 —— 可以进 T20**；但 **BA4（stage 回写的并发 TOCTOU）是 T20 的开工前置**：T20 就是「起 worker 进程」，**并发从这一棒开始真实存在** → 现在不堵，T20 一开工就踩。
+另开 **3 条 P2**（**BA1 / BA2 / BA4**）+ **6 条 P3**（**BA3 / BA5 / BA6 / BA7 / BA8 / BA9**），**没有 P0 / P1**。
+
+**这一批是真的做完了**（逐条实测，不是读文档）：
+
+- **AZ1 ~ AZ7 七条 P3 逐条真闭环** —— 审计方**自建** 8 条 AZ 变异（**不复用**实施方的脚本）→ **8/8 变红**，每条 AZ 都有**真能触发它的反例**；
+- **T19 本体 15 条口径逐条实测** —— **12 条真闭环**（每条都有真能触发它的反例，且反例**确实变红**）；
+- **实施方自报的「16 条变异 → 15 红 / 1 存活」** —— 审计方**独立复现**，**逐条一致**；那条存活的 **T19-5a**（只拆仓储层的审核字段检查）经审计方复核后**认定实施方的解释成立**：那是**双层防御拆掉一层**，不变量没破（**审计方自己把两层同拆 → 红**）；
+- **契约零变化** —— 审计方**自己跑** `git diff --name-status 153808c a8bc3ab -- schema packages/material/src packages/material/fixtures uv.lock AGENTS.md pyproject.toml package.json pnpm-lock.yaml services/pipeline/src/pipeline/generated` → **只有 `packages/material/fixtures/__snapshots__/README.md` 的 1 行**（AZ5 的阈值指针）；
+- **逐提交可二分** —— 审计方**主仓 detached checkout** 逐个跑 → **628 / 638 / 646 / 678 / 678 passed**（各 3 skipped），工作树**每个提交都干净**，导入来源**都落在仓内** → 与自报**逐字一致**。
+
+**为什么还有 9 条**（一句话）：**这一批的「实现」大体改对了，但有几处「守门的那条断言自己」没有被反例钉住** —— 审计方把守卫**自己的前提**改弱（把取值机的 CHECK 删掉 / 把 `source_captured_at` 永远写成空 / 把 `error` 改成可清空 / 把领取排序改掉），**全套 40 例一声不响**。这是**「登记了 ≠ 会被验」**的同族，**不是**复发。
+**另有两处是「实现层的洞」**（**BA1** 批量下架非原子 / **BA2** 缺「获取日期」仍可登记）—— 这两处**照着实现就会出错、且不报错**。
+
+## 0.72.2 门禁 —— 审计方**自己重跑**（与实施方自报**逐字比对**）
+
+| 命令 | 审计方实测输出 | 与自报 |
+|---|---|---|
+| `node scripts/check.mjs` | **20 通过 / 2 跳过 / 0 失败**（exit 0） | ✅ **逐字一致** |
+| `uv run pytest -q` | **678 passed / 3 skipped / 5 warnings**（21.44 s） | ✅ **逐字一致** |
+| `uv run pytest -q -rs` | **3 条 skip 均打印原因**（ffmpeg 集成 / MediaPipe 集成 / 真实素材镜像守门） | ✅ |
+| `uv run ruff format --check services scripts` | **65 files already formatted** | ✅ |
+| `uv run ruff check services scripts` | **All checks passed!** | ✅ |
+| `pnpm -F tool-web test` | **2 文件 / 10 例通过** | ✅ |
+| `pnpm -F @material/material test` | **15 文件 / 306 例通过** | ✅ |
+
+**门禁假绿检查（审计方自跑）**：
+
+| 检查项 | 审计方实测 | 判定 |
+|---|---|---|
+| `--passWithNoTests` 残留 | 全仓命中**只出现在历史文档的整改记录里**（`实施方案.md:3829` / `后台工具实施计划.md:1258,1681,1737,4434…`）；**任何 `package.json` / `scripts/check.mjs` 里都没有** | ✅ 无残留 |
+| 跳过项是否印原因 | 2 条跳过**都印了原因**（跨宿主 parity = 产品端 `web/package.json` 不存在；线上渲染器校验 = 产品端未实现 + `CDN_BASE_URL` 未配置） | ✅ 不是静默跳过 |
+| 登记表 vs 实际步数 | 门禁清单完整性自检（**实读**计划 §12.1）= **16 道**（常开 14 / 条件启用 2 / **待落地 0**）；汇总 **20 通过 / 2 跳过** 与基线 `153808c` 的步数一致 | ✅ 既有步骤未被静默跳过 / 删除 |
+| 门禁 ⑫ 层 1 的数字 | 0.3236 / −0.2108 / −0.5344 / 0.5675 | ✅ 与自报**逐字一致** |
+
+## 0.72.3 契约零变化 / 红线未动（审计方**逐行 / 逐字节**核对）
+
+| 受保护面 | 审计方实测 |
+|---|---|
+| `schema/material.schema.json` | **空** ✅（`schema_version` 仍 **1**） |
+| `packages/material/src/**` | **空** ✅ |
+| `packages/material/fixtures/**` | **仅 `__snapshots__/README.md` 1 行**（AZ5 的阈值指针：`scripts/check.mjs` → `scripts/gate-thresholds.mjs`） |
+| fixtures 二进制 / PNG | **空** ✅ |
+| `services/pipeline/src/pipeline/generated/**` | **空** ✅ |
+| `uv.lock` / `pyproject.toml` / `package.json` / `pnpm-lock.yaml` | **空** ✅（**未新增依赖**） |
+| `AGENTS.md`（R1 ~ R21 决策表） | **空** ✅ |
+| 全量改动 | **33 文件 / +3450 / −82**（`services/tool-api/**` 为新建） |
+
+**那 1 行改动是否可接受？—— 可接受，且不影响门禁 ①**：
+
+1. 它是**基线说明文档**的一行标题（`**唯一出处** = …`）→ **不是数据契约、不是二进制、不是共享层源码** → 「契约零变化」的口径**不破**；
+2. 门禁 ① 对这个 README 的守卫是「**文件必须存在** + **必须含 `画家序` / `可见地面范围` 两个关键词**」（`tool-web/scripts/visual/compare.ts:28` / `:38` / `:292-301`）→ 该改动**没碰那两处** → **门禁 ① 不受影响**；
+3. 它是 **AZ5 的必要改动** —— `test_thresholds_pointers.py::test_no_pointer_still_points_at_the_old_location` 会把旧指针判红 → **实施方不改它就红** → 属于「被反例逼出来的」改动 ✅。
+
+## 0.72.4 依赖与许可核对（R1 / R2）
+
+审计方**自查本机已装包的元数据**（不是凭记忆）：`fastapi` **0.166.0** / `License-Expression: MIT`；`uvicorn` **0.56.0** / BSD-3-Clause；`httpx` **0.29.0** / BSD-3-Clause → 三者**早已登记**（`services/tool-api/pyproject.toml` 与根 `pyproject.toml` 的 dev 组），`uv.lock` **一行未动** → **本棒零新增依赖** ✅。
+**无任何模型权重** → **R1 / R2 无冲突** ✅。
+
+## 0.72.5 T19 本体：15 条口径逐条实测
+
+| # | 口径（实施方登记） | 审计方实测 | 判定 |
+|---|---|---|---|
+| 1 | 四张表（字段**逐条**按 `实施方案.md` §5.4） | `test_schema_contract.py` **从 §5.4 里读**（不抄一份）→ 审计方实测 jobs 10 / materials 12 / requests 7 / settings 2 字段**逐条齐**；且断言「**恰好四张表**」 | ✅ |
+| 2 | **取值机写进库里的 CHECK 约束**（不止靠应用层自觉） | **只有 `jobs.stage` 被测到**（`test_the_database_refuses_an_illegal_stage_value`）；删掉 `materials.status` / `jobs.queue` / `jobs.progress` 的 CHECK → **三条全部存活** | ⚠️ **BA6** |
+| 3 | 两条队列（inference / export） | 变异 T19-1（去掉 `status='queued'`）→ 🔴 红；变异「去掉 `AND queue = ?`」→ 🔴 红（分轨探针） | ✅ |
+| 4 | stage 机：**不许跳级** | 变异 T19-2 → 🔴 红 | ✅ |
+| 5 | stage 机：**不许回退** | API 层有守卫（变异 T19-14 → 🔴 红）；**但并发层可回退** → 探针实测 `final=decoded`（期望 `beats_done`） | ❌ **BA4** |
+| 6 | 原子领取：**一条 `UPDATE … RETURNING`**（不许写成 SELECT-then-UPDATE） | 变异 **T19-8**（改成 docstring 明令禁止的「先 SELECT 再 UPDATE」）→ 🔴 **红**（两个并发探针都抓到） | ✅ |
+| 7 | 领取：先 `BEGIN IMMEDIATE` 拿写锁 | 变异 T19-9（去掉 BEGIN/COMMIT，仍是一条 UPDATE）→ **存活** → 单语句本身即原子，「**必须**」措辞过强 | ⚠️ **BA7**（措辞） |
+| 8 | R16：绑定地址**只允许回环** | 变异 T19-3（`0.0.0.0` 进白名单）→ 🔴 红（2 条：行为 + 源码级扫描） | ✅ |
+| 9 | CORS 只放行工具前端那两个本地源 | `test_the_cors_origins_are_the_two_local_sources_only` 在守 | ✅ |
+| 10 | 不做公网部署 / 多用户 / 账号 | 源码级扫描（password / oauth / jwt / login …）在守 | ✅ |
+| 11 | AN5 生产接线：凭证落盘**真的走** `store.attach_license()` | 变异 T19-4（改落 `jobs/`）→ 🔴 红（2 条：落盘位置 + 「凭证不进 jobs/」） | ✅ |
+| 12 | 审核字段**必填**（5 个） | 变异 T19-5b（pydantic + 仓储**两层同拆**）→ 🔴 红；T19-5a（只拆仓储层）→ **存活**（双层防御，**实施方的解释成立**） | ✅（但见 **BA2**） |
+| 13 | `license == "unknown"` 不许发布 | 变异 T19-6 → 🔴 红 | ✅ |
+| 14 | **批量下架**（`AGENTS.md` §5 规则 5） | 存在性检查有守卫（变异 T19-13「不存在就跳过」→ 🔴 红）；**但整批非原子** → 探针实测「第 1 条已落库、第 2 条报错」 | ⚠️ **BA1** |
+| 15 | 时钟注入 · 业务层不读系统时间 | 变异 T19-7 → 🔴 红（2 条） | ✅ |
+
+**外加一条**：**数据契约零变化** → ✅（见 §0.72.3）。
+
+## 0.72.6 AZ1 ~ AZ7 七条逐条实测（**独立复现**实施方自报的 8 条变异）
+
+| 编号 | 判据分型 | 审计方**独立**造的变异 | 审计方实测 | 实施方自报 | 一致 |
+|---|---|---|---|---|---|
+| **AZ1** | 拒绝型 | ① 前向指针改指已关闭的任务（T18-B3 → T18-B2）② 把承接遗留项的任务号标成 `[x]` | 🔴 🔴 | 🔴 🔴 | ✅ |
+| **AZ2** | 拒绝型 | ① 参照栅格换成「不是从 `.bin` 关节算出来的」曲线 ② 门禁工具端到端自证 | 🔴 🔴 | 🔴 🔴 | ✅ |
+| **AZ3** | 拒绝型 | 把「歌曲段落 v1 不产出候选」那句从 ⑪ 挪到 ⑫ | 🔴 | 🔴 | ✅ |
+| **AZ4** | 拒绝型 | ⑪ 步块内把「不产出」改成「产出」（自相矛盾） | 🔴（3 条红） | 🔴 | ✅ |
+| **AZ5** | 拒绝型 | 阈值指针改回旧位置（`scripts/check.mjs`） | 🔴（2 条红） | 🔴 | ✅ |
+| **AZ6** | 文档留痕 | ——（不是测试；审计方**核对文字**） | 层 1 的能力边界**前后半句都在**（规格 §5.5.1 ⑥ + §9.3「当前状态」段） | 口径登记 | ✅ |
+| **AZ7** | 拒绝型 | 「判据分不开」那条分支被废（`decisive` 恒真） | 🔴（`tool-web` 侧） | 🔴 | ✅ |
+
+**AZ2 的一个细节（审计方补验）**：审计方把参照换成「不是从 `.bin` 关节算出来的曲线」时，**故意只改 oracle 那一侧**（`_profile`）而**不动** `horizontal_profile` 本体 —— 因为两边共用同一个函数时，改函数**改不动**这条守卫（oracle 与重算结果**同时**变 → 仍然自洽 → 绿）。这条**自洽性**正是 AZ2 守门的前提，审计方把它**记在附录 PP** 里，供下一棒别踩。
+
+## 0.72.7 审计方**自建**变异矩阵（**29 条** → **20 红 / 9 存活**）
+
+**纪律**：备份原始字节 → 写入变异 → 跑指定命令 → **备份式还原**（**不用** `git checkout -- .`）→ sha256 **三重校验** → 清 `__pycache__`。
+**锚点唯一性**：每条变异自带「锚点必须恰好命中 1 次」的断言 → 找不到 / 命中多处**立即报错，不许静默空跑**（审计方本轮因此修掉自己脚本里的 3 处锚点缺陷）。
+**还原完整性**：**29/29 条 `restore=True`**（还原后 sha256 与备份、与变异前**逐字节相同**）→ **工作树全程未被污染**（`git status --short --untracked-files=all` 在矩阵跑完后**为空**）。
+
+### A 组 · 复现实施方自报的 AZ 批（8 条）—— **8/8 红** ✅
+
+| 变异 | 结果 | 抓它的守卫 |
+|---|---|---|
+| AZ1-1 前向指针改指已关闭的任务 | 🔴 红 | `test_a_pending_pointer_never_points_at_a_finished_task` |
+| AZ1-2 承接遗留项的任务号标成 `[x]` | 🔴 红 | 同上 |
+| AZ2-1 参照栅格换成非 `.bin` 算出的曲线 | 🔴 红 | `test_the_reference_profile_is_recomputable_from_the_package_joints` |
+| AZ2-2 门禁工具端到端自证 | 🔴 红 | `test_the_gate_reads_the_reference_from_the_reference_file` |
+| AZ3-1 那句从 ⑪ 挪到 ⑫ | 🔴 红 | `test_the_song_section_clause_is_anchored_in_the_spec_and_the_plan_step_eleven` |
+| AZ4-1 块内把「不产出」改成「产出」 | 🔴 红 | `test_neither_side_may_claim_that_song_sections_are_produced`（+2 条） |
+| AZ5-1 阈值指针改回旧位置 | 🔴 红 | `test_no_pointer_still_points_at_the_old_location`（+1 条） |
+| AZ7-1 `decisive` 恒真 | 🔴 红 | `tool-web/test/overlay-criterion.test.ts` |
+
+### B 组 · 复现实施方自报的 T19 批（8 条）—— **7 红 / 1 存活**，与自报**逐条一致** ✅
+
+| 变异 | 审计方实测 | 实施方自报 | 一致 |
+|---|---|---|---|
+| T19-1 领取去掉 `status='queued'` 过滤 | 🔴 红 | 🔴 | ✅ |
+| T19-2 stage 机放开（允许跳级） | 🔴 红 | 🔴 | ✅ |
+| T19-3 绑定地址改成 `0.0.0.0` | 🔴 红 | 🔴 | ✅ |
+| T19-4 凭证不再走 `attach_license`（改落 `jobs/`） | 🔴 红 | 🔴 | ✅ |
+| **T19-5a 只删仓储层的审核字段检查** | 🟢 **存活** | 🟢 存活（双层防御） | ✅ **审计方复核后认定该解释成立** |
+| T19-5b 两层同删（pydantic + 仓储） | 🔴 红 | 🔴 | ✅ |
+| T19-6 许可未知也允许发布 | 🔴 红 | 🔴 | ✅ |
+| T19-7 业务逻辑里直接读系统时间 | 🔴 红 | 🔴 | ✅ |
+
+### C 组 · **审计方自加**（13 条）—— **5 红 / 8 存活**（**新挖出 8 处洞**）
+
+| 变异 | 期望 | 实测 | 含义 |
+|---|---|---|---|
+| **T19-8** ★ 领取改写成「先 SELECT 再 UPDATE」（docstring **明令禁止**的写法） | 🔴 红 | 🔴 **红** | ✅ **核心禁令有牙**（并发探针真能抓住） |
+| T19-9 领取去掉 `BEGIN IMMEDIATE`（仍是一条 UPDATE…RETURNING） | 🟢 存活 | 🟢 **存活** | **BA7**：「必须先 BEGIN IMMEDIATE」**措辞过强**（单语句本身即原子） |
+| T19-10 去掉 `materials.status` 的 CHECK | 🟢 存活 | 🟢 **存活** | **BA6** |
+| T19-11 去掉 `jobs.queue` 的 CHECK | 🟢 存活 | 🟢 **存活** | **BA6** |
+| T19-12 去掉 `jobs.progress` 的 CHECK | 🟢 存活 | 🟢 **存活** | **BA6** |
+| T19-13 批量下架遇到不存在就**跳过** | 🔴 红 | 🔴 **红** | ✅ 404 语义有牙 |
+| T19-14 `update_job` 去掉 stage 机调用 | 🔴 红 | 🔴 **红** | ✅ stage 机在 API 层有第二道 |
+| T19-15 领取排序 `ORDER BY created_at, id` → `ORDER BY id` | 🟢 存活 | 🟢 **存活** | **BA8**：领取顺序**无断言** |
+| T19-16 `error` 改成「可清空」 | 🟢 存活 | 🟢 **存活** | **BA5**：`error` 的清空语义**无断言** |
+| T19-17 `job_id` 去掉进程内自增序号 | 🟢 存活 | 🔴 **红** | ⚠️ **审计方预期写错、实测更乐观**：`job_id` 的**格式**与**同秒不撞**其实有守卫（`test_the_creation_timestamp_comes_from_the_injected_clock` + `test_the_job_list_can_be_filtered_by_status_and_queue`）→ **BA3 的洞不在这里**（在**跨进程重启**，见 BA3） |
+| T19-18 登记时**永远不写** `source_captured_at` | 🟢 存活 | 🟢 **存活** | **BA2**：AGENTS.md §5 规则 4 的「获取日期」**无人守** |
+| **T19-19** ★ `source_captured_at` 改成**必填**（**覆盖探针**） | 🔴 红 | 🔴 **红** | ✅ **反证零覆盖**：现有测试**从不传**该字段 → 改成必填会**立刻**变红 → 该字段**零断言** |
+| T19-20 登记时把 `stage_rotation` 写成 π（180°） | 🟢 存活 | 🟢 **存活** | **BA9**：§6.1 的额外字段**无守卫** |
+
+> **口径说明（必读）**：**「存活」≠ 守门洞**。本矩阵里 **9 条存活**中：
+> **T19-5a** 是**实施方已解释且审计方复核成立**的双层防御（不变量没破）；
+> **T19-9 / T19-10 / T19-11 / T19-12 / T19-15 / T19-16 / T19-18 / T19-20** 这 8 条才是**真洞** —— 它们暴露的是
+> **「登记了 ≠ 会被验」**：实施方**写了**「取值机写进 CHECK 约束」「字段逐条按 §5.4 + §6.1」这类**声明**，但**没有一条断言**在守**声明的那一半**。
+> **T19-19 是反向探针**（**期望红、确实红**）→ 用来**反证**「该字段零覆盖」，不是洞。
+
+## 0.72.8 发现清单（编号段 `BA`）
+
+### **BA1 · P2 · 批量下架**非原子**（整批失败但库里已部分生效）
+
+- **触发条件**：`POST /api/materials/takedown` 的 `ids` 列表里**有一个不存在的 id**（例如批量投诉响应时其中一条已被别的操作删掉）。
+- **观察 / 推断的影响**：接口返回 **404**，但**前面几条已经落库 `taken_down`** → **库状态部分生效、无回滚**；而返回体说的是「一条都没成功」。
+  → **报告与事实不符**（AF3 / Y8 同族：状态标签与事实不符）。
+  → 后果：**批量下架是法务应急动作**（`AGENTS.md` §5 规则 5）→ 一半下架一半没下架，而调用方看到 404 会以为「整批失败、什么都没变」→ **不去重试** → **没下架的那条继续对外可见** → **投诉素材没下架**。
+- **证据**：`services/tool-api/src/tool_api/repository.py:443-461`（`takedown_materials`：**逐条** `get_material` → `UPDATE`，**无事务包裹**）；探针实测输出：
+  `HTTP 状态 = 404 | body = {"detail":"素材不存在：nope__fancam__edit01"}` ·
+  `库里的实际状态 = {'m1__fancam__edit01': 'taken_down', 'm2__fancam__edit01': 'draft'}`
+  → **第 1 条已下架、第 2 条不存在 → 整批报错但无回滚 = True**。
+- **判据**：`AGENTS.md` §5 规则 5「必须支持下架：素材状态位 + **批量下架能力**」；`实施方案.md` §9.3 发布前必检项的**拒绝型**口径（「任一不过就**拒绝发布**（不是警告）」）—— 批量下架同样应当**要么全成功、要么明确报告哪些失败**，且**库状态不许与报告不一致**。
+- **整改落点**：`services/tool-api/src/tool_api/repository.py` 的 `takedown_materials` → ① 用 `BEGIN IMMEDIATE` 事务**包住整批**（要么全改、要么全回滚）；② 失败时**逐条报告哪些 id 失败**（`TakedownResult` 增一个 `failed` 列表，或抛一个带明细的领域异常）；③ `services/tool-api/tests/test_materials_api.py` 补一条**拒绝型**反例：`ids` 里混一个不存在的 → 断言**库里没有任何一条被改成 `taken_down``。
+
+### **BA2 · P2 · 缺「获取日期」仍然登记成功（AGENTS.md §5 规则 4 要求的字段，登记层没守）**
+
+- **触发条件**：`POST /api/materials` 的请求体**不带 `source_captured_at`**。
+- **观察 / 推断的影响**：返回 **201**，登记成功，库里 `source_captured_at = NULL` → **不报错**。
+  → 后果：这条素材**一路做完、导出完**，直到**发布那一刻**才被 `实施方案.md` §9.3 的**必检项 ⑥**拒掉 → **「今天不记，两年后补不上」的正是这一天**；而且**修的时候成本最高**（素材已经做完、导出完）。
+  → 更要紧的是：**契约层要求必填，登记层却允许空** → **两层各说各话、都不报错**（本项目最贵的那类洞）。
+- **证据**：
+  - `services/tool-api/src/tool_api/models.py:124` → `source_captured_at: str | None = None`（**可空**）；
+  - `services/tool-api/src/tool_api/repository.py:258-353`（`register_material` 的审核字段检查**只查 4 个**字段：`source_url / license / reviewer / reviewed_at` —— **不含** `source_captured_at`）；
+  - 探针实测：`**FAIL** | P6 缺 source_captured_at 应当被拒（AGENTS.md §5 规则 4「获取日期」）| status=201`；
+  - 变异 **T19-18**（登记时永远不写 `source_captured_at`）→ 🟢 **存活**；变异 **T19-19**（改成必填）→ 🔴 **红**（反证**零覆盖**）。
+- **判据**：
+  - `AGENTS.md` §5 规则 4「**每条素材必须记录来源**：来源 URL、**获取日期**、授权凭证位置、审核人、审核日期、版本类型」；
+  - `实施方案.md` §9.3 发布前必检项 ⑥「`source.captured_at` 非空 —— 获取日期（AGENTS.md §5.4）」；
+  - **根因在规格层**：`实施方案.md` §5.4 的 `materials` 字段清单（**12 个**）**根本没有 `source_captured_at`** → `test_schema_contract.py` **只核对 §5.4 的字段** → §5.4 不列 → **谁都守不住**。
+- **整改落点**（**四步，缺一不可**）：
+  1. `实施方案.md` §5.4 的 `materials (…)` 字段清单**补 `source_captured_at`**（规格层；按 `AGENTS.md` §11 规则 5，**引用红线 / 数据契约的其他文档同批同步**）；
+  2. `services/tool-api/src/tool_api/models.py` → `MaterialRegister.source_captured_at` 改**必填**（`Field(min_length=1)`）；
+  3. `services/tool-api/src/tool_api/repository.py` → `register_material` 的审核字段清单**加上它**（并复用同一条 `ReviewFieldMissingError` 路径）；
+  4. `services/tool-api/tests/test_materials_api.py` → **逐字段**各来一次的**拒绝型**反例里**加上 `source_captured_at`**。
+  > ⚠️ **不要**顺手把 `source_kind` 也改成必填 —— 它只是实施计划 §6.1 的**额外字段**，`AGENTS.md` §5 规则 4 **没有**要求它；**必填它属于过度收紧**。（审计方探针里那条「P6 缺 source_kind 应当被拒」是**审计方自己按错判据写的**，**判定为非缺陷**，在此澄清。）
+
+### **BA4 · P2 · stage 机的「不许回退」在并发下**可破**（TOCTOU）**
+
+- **触发条件**：两个写者**并发**回写**同一条作业**的 stage（典型场景：推理 worker 与导出 worker 同时回写，或前端轮询与 worker 同时写）。
+- **观察 / 推断的影响**：`update_job` **先 SELECT 读当前 stage、再 UPDATE**，而 UPDATE 的 `WHERE` **只带 `id`、不带 stage 条件** → 并发下**读到旧值的那个写者**会把**旧的 stage 写回去** → **stage 回退**。
+  → 后果：**状态标签与事实不符**（`stages.py` 自己的 docstring 就写着「回退 = 状态标签与事实不符（审计 AF3 / Y8 同族）」→ **它认了这个风险，却没堵**）→ 「崩溃后从哪继续」判错 → 可能**重复做已完成的阶段**、或**跳过未做的阶段** → **不报错**。
+- **证据**：
+  - `services/tool-api/src/tool_api/repository.py:176-218`（`update_job`）→ `:203` `current = get_job(conn, job_id)`（**SELECT**）→ `:213-215` `UPDATE jobs SET stage = ?, … WHERE id = ?`（**WHERE 不带 stage 条件**）；
+  - 探针实测：`**FAIL** | P7 stage 机在并发下不得被写回退（TOCTOU） | final=decoded（期望 beats_done；读到旧值后写回 → 回退）`；
+  - 变异 **T19-14**（把 `assert_stage_transition` 调用删掉）→ 🔴 **红** → 说明**单线程路径**有守卫，**缺的正是并发路径**。
+- **判据**：`stages.py` 模块 docstring「**stage 机（不许跳级 / 不许回退）**…… 跳级 = 假装做完没做的事；回退 = 状态标签与事实不符（审计 **AF3 / Y8** 同族）→ 两者都**拒绝**（抛错，不静默改写）」。
+- **整改落点**：
+  1. `repository.update_job` → UPDATE 的 `WHERE` **加上 stage 条件**（`WHERE id = ? AND stage = ?`），并检查 `rowcount`：**0 行** → 抛 `StageTransitionError`（**并发冲突**）；
+     或者用 `BEGIN IMMEDIATE` 把「读 + 写」**包进同一个事务**（与 `claim_next_job` 同款）；
+  2. `services/tool-api/tests/test_jobs_api.py` 补一条**并发反例**：两个线程同时回写 → **断言最终 stage 不许回退**；
+  3. `db.py` / `stages.py` 的 docstring 把这条**并发口径**写明（「stage 机在**单次调用内**不许回退；**并发**下的保护靠 `UPDATE … WHERE stage = ?`」）。
+- **为什么它是 T20 的开工前置**：**T20 = 起 worker 进程**（两个队列各一个）→ 并发**从这一棒开始真实存在** → 现在不堵，T20 一开工就会有真实的并发回写。
+
+### **BA3 · P3 · `job_id` 用**进程内自增计数器** → 服务重启后同一秒内建作业会撞主键（500）**
+
+- **触发条件**：服务**重启**后，在**同一秒**内再建一条作业（计数器归零 → 与重启前那条同秒作业**同一个 id**）。
+- **观察 / 推断的影响**：`sqlite3.IntegrityError: UNIQUE constraint failed: jobs.id` → `_http_error` **不捕获** `sqlite3.IntegrityError` → 直接冒泡 → **HTTP 500**（**报错**，所以不判 P2；但它是**服务端 500**、不是 409 / 422 的语义错误，调用方拿不到任何可操作信息）。
+- **证据**：
+  - `services/tool-api/src/tool_api/app.py:133` `app.state.job_counter = itertools.count(1)` → `:148-149` `sequence = next(request.app.state.job_counter)` · `job_id = f"job_{…:%Y%m%dT%H%M%SZ}_{sequence:04d}"`；
+  - `后台工具实施计划.md:3831` → `id TEXT PRIMARY KEY, -- job_<时间戳>_<短随机>` → **计划要求「短随机」**，实现用的是**进程内计数器**；
+  - 探针实测：`第一次创建 = 201 job_20261227T120000Z_0001` · `重启后创建 = 500 | Internal Server Error`；
+  - 变异 **T19-17**（去掉序号）→ 🔴 红 → 说明 `job_id` 的**格式**与**同秒不撞**其实**有**守卫 → **洞只在跨进程重启**（探针已证）。
+- **整改落点**：`app.py` → `job_id` 的序号段换成**短随机**（如 `secrets.token_hex(3)`，与计划 §6.1 的口径对齐）**或**把计数器换成**跨进程唯一**的东西；并把 `_http_error` 补上 `sqlite3.IntegrityError` → **409**（**同类冲突要有语义**）。改的时候**连带**看 **BA8**（领取顺序的断言）。
+
+### **BA5 · P3 · `error` 字段**无法清空**（`None` 同时表示「不修改」与「清空」）**
+
+- **触发条件**：`PATCH /api/jobs/{id}` 带 `{"error": null}`。
+- **观察 / 推断的影响**：字段**保持原值**（`'boom'`）→ **失败原因永远擦不掉** → 重试成功后作业**仍然显示「失败：boom」**（**状态标签与事实不符**，但**不产出错数据** → P3）。
+- **证据**：`models.py:103` `error: str | None = None` + `repository.py:211` `next_error = current["error"] if error is None else error`；探针实测 `**FAIL** | P11 error 字段应能被显式清空（JSON null） | 'boom'`；变异 **T19-16**（改成可清空）→ 🟢 **存活**（**无测试要求**）。
+- **整改落点**：`models.py` → 用**「未提供」与「显式 null」可区分**的写法（如 `error: str | None = Field(default=..., json_schema_extra=…)` + pydantic 的 `model_fields_set` 判断，或改用 `UNSET` 哨兵）；`repository.update_job` 同理；补一条反例。
+
+### **BA6 · P3 · 取值机的 CHECK 约束**只有 1/4 被证明**（「登记了 ≠ 会被验」）**
+
+- **触发条件**：删掉 `materials.status` / `jobs.queue` / `jobs.progress` 的 CHECK 约束。
+- **观察 / 推断的影响**：**三条全部存活**（`services/tool-api/tests/` **40 passed**）→ 唯一被守住的是 `jobs.stage`。
+- **证据**：变异 **T19-10 / T19-11 / T19-12** → 🟢 存活；`db.py:16` 的 docstring「⚠️ **取值机写进库里的 CHECK 约束** → **不可能**存进非法值（不止靠应用层自觉）」；`db.py:61/62/65/66/78/99`（6 处 CHECK）。
+- **影响**：**应用层**的取值机（pydantic `Literal` + `stages.py`）**仍然在守** → 正常路径不会写进非法值；风险在于**绕过应用层写库**的路径（运维脚本 / 未来的 worker 直连 / 数据迁移）→ 那时**非法值进得去**，且**不报错**。
+- **整改落点**：`services/tool-api/tests/test_queue_claim.py`（或新开一条 `test_value_domains.py`）→ **每张表的每个受控列各来一条**「直接 `INSERT` 非法值 → 必须 `sqlite3.IntegrityError`」的反例（**6 条**）。成本极低（每条 3 行）。
+
+### **BA7 · P3 · 「**必须**先 `BEGIN IMMEDIATE`」的措辞**过强**（不变式未破）**
+
+- **触发条件**：删掉 `BEGIN IMMEDIATE` / `COMMIT`（仍保留那**一条** `UPDATE … RETURNING`）。
+- **观察 / 推断的影响**：🟢 **存活** → **单语句本身即原子** → 「必须先 `BEGIN IMMEDIATE`（拿写锁）」这条**不是**原子性的必要条件。
+- **证据**：变异 **T19-9** → 存活；`repository.py:222-256` 的 docstring 与模块 docstring 都把 `BEGIN IMMEDIATE` 写成「**必须**」。
+- **重要对照**：**核心禁令是有牙的** —— 变异 **T19-8**（改成「先 SELECT 再 UPDATE」）→ 🔴 **红** → 「必须是一条 `UPDATE … RETURNING`」这条**真被守着** ✅。
+- **整改落点**：`repository.py` 的两处 docstring 改成「**一条 `UPDATE … RETURNING` 才是原子的关键**（**不许**改成先 SELECT 再 UPDATE —— 那是竞态，审计方实测会红）；`BEGIN IMMEDIATE` 是**额外的加锁保险**（单语句下可省，但本实现**不依赖**它）」。
+
+### **BA8 · P3 · 领取顺序（FIFO）**无断言**（与 BA3 的整改强耦合）**
+
+- **触发条件**：把领取的 `ORDER BY created_at, id` 改成 `ORDER BY id`。
+- **观察 / 推断的影响**：🟢 **存活** → **没有任何东西**在守「先创建的先被领」。
+- **证据**：变异 **T19-15** → 存活；`repository.py` 的 `claim_next_job` 里 `ORDER BY created_at, id LIMIT 1`。
+- **为什么今天看起来没事**：`job_id` 带**递增序号** → 同一秒内 `ORDER BY id` 与 `ORDER BY created_at, id` **恰好等价** → **这个洞被 BA3 的实现**顺手**盖住**了。
+  → **一旦按 BA3 改成「短随机」** → 同秒内的顺序就变成**随机** → **先创建的作业可能后被领** → 队列入队顺序乱。
+- **整改落点**：**与 BA3 同批** → ① `job_id` 改短随机；② `claim_next_job` 的排序**显式**用 `ORDER BY created_at, id`（**且 id 必须仍能当次序 tie-breaker** → 若 id 变随机，则 tie-breaker 要另设**单调列**，例如 `rowid`）；③ 补一条断言：**同秒创建的两条作业，先创建的先被领**。
+
+### **BA9 · P3 · 实施计划 §6.1 的**额外字段**无契约守卫**
+
+- **触发条件**：把 `materials.stage_rotation` 写成 π（180°）；或让 `source_captured_at` 永远写空。
+- **观察 / 推断的影响**：🟢 **全部存活** → §6.1 的额外字段**没有任何断言**在守。
+- **证据**：变异 **T19-20** / **T19-18** → 存活；`test_schema_contract.py` **只**逐条核对 `实施方案.md` §5.4 的字段（**12 / 10 / 7 / 2**）→ §6.1 的额外字段（`jobs.title` / `jobs.source_kind` / `jobs.material_id` / `materials.source_kind` / `materials.source_captured_at` / `materials.stage_rotation` / `requests.id`）**不在核对范围内**。
+- **影响**：`stage_rotation` 是**机位角**（`AGENTS.md` §3.1 明确：施加错 = **8 点方位系统性错位且不报错**）→ 它被写坏**没有任何东西会红**。
+- **整改落点**：① `test_schema_contract.py` 增一条：**把 §6.1 的额外字段清单也读进来**（**从计划 §6.1 里读**，不抄一份）→ 与 §5.4 一样「规格改了立刻变红」；② 至少给 `stage_rotation` 补一条**取值域**断言（如 `abs(v) <= 2π`）与一条**默认值**断言。
+
+## 0.72.9 判据核对表（含「实施方登记是否属实」）
+
+| # | 判据 | 审计方实测 | 判定 |
+|---|---|---|---|
+| A1 | T19 = 工具端 API（FastAPI · 四张表 · stage 机 · 原子领取 · R16 · AN5 接线 · 批量下架 · 时钟注入） | 15 条口径逐条实测（§0.72.5） | ✅ **12 条闭环 / 2 条有洞 / 1 条措辞** |
+| A2 | AZ1 ~ AZ7 七条 P3 已清 | 8 条独立变异 **8/8 红** | ✅ |
+| A3 | 契约零变化（`schema_version` 仍 1） | 受保护面 diff **空**（除基线 README 的 1 行） | ✅ |
+| A4 | 红线未动（R1 ~ R21） | `AGENTS.md` diff **空** | ✅ |
+| A5 | 未新增依赖 / R1 · R2 无冲突 | `uv.lock` diff **空**；三包元数据自查 | ✅ |
+| A6 | 门禁 20 通过 / 2 跳过 / 0 失败；跳过印原因；无 `--passWithNoTests` | 审计方**自己跑**，逐字一致 | ✅ |
+| A7 | 逐提交可二分（628 / 638 / 646 / 678 / 678） | 审计方**主仓 detached checkout** 重跑，**逐字一致**、树干净、导入在仓内 | ✅ |
+| A8 | 登记「T20 ~ T25 一条未开工」 | 计划附录 B 里 T20 ~ T25 **全未勾选** ✅ | ✅ 属实 |
+| A9 | 登记「并发只到**领取原子性**这一层」 | 属实，但**漏了**：**stage 回写这一层有洞**（BA4）→ 这条登记**低估了范围**，审计方在此**补正** | ⚠️ 需补正 |
+| A10 | 登记「未起服务（没真起过 uvicorn）」 | 属实（审计方也**没有**起过 → 见 §0.72.10） | ✅ 属实 |
+| A11 | 登记「真实素材未跑 → 门禁 ⑫ 层 2 仍未验证」 | 属实（层 2 的 skip 原因**已打印**） | ✅ 属实 |
+| A12 | 登记「⑥-c 未做（依赖 `drawFormation` · T25 未实现）」 | 属实 | ✅ 属实 |
+| A13 | 登记「只 commit、未 push」 | `origin/main` 未变 ✅ | ✅ 属实 |
+| A14 | 登记「`packages/material/fixtures/__snapshots__/README.md` 的一行指针按 AZ5 改了」 | 审计方逐字节核对：**就这 1 行**，且**不影响门禁 ①**（§0.72.3） | ✅ 属实 |
+| A15 | `AUDIT.md` 历史原文未被覆盖 | 归一化行尾后与 `153808c` 比：**0 处删除 / 0 处修改**，只有 **2 处插入**（§7AK +23 行 / 附录 O1 +132 行） | ✅ |
+
+## 0.72.10 本轮**未验证项**（如实登记，不装作审过）
+
+| 项 | 为什么没验 | 影响 |
+|---|---|---|
+| **服务真起（uvicorn）** | 审计方**没有起过 uvicorn**（只跑了路由层与数据层）；且 R16 要求只监听回环，起服务会占端口 | `run()` 的**真实绑定**未验（但 `config.assert_loopback_host` + `Settings.__post_init__` **有源码级守卫**，且 `0.0.0.0` 变异**确实变红**） |
+| **两个 worker 进程真并发** | T20 才开始做；本仓无 worker | 领取原子性只在**连接级并发**验证过（8 线程探针），**进程级**未验 |
+| **真实素材（门禁 ⑫ 层 2）** | 本仓无真实源视频、无 MediaPipe 权重 | **数据侧手性至今无人守**（实施方已在规格里如实登记，**口径诚实** ✅） |
+| **端到端的素材登记 → 导出 → 发布** | T2x 才开始 | **§9.3 的 10 条必检项**里与**登记**相关的 ⑥（`source.captured_at` 非空）**至今没有生产者** → 即 **BA2** |
+| **媒体 / 图像类** | 与本棒无关 | —— |
+| `job_logs` / `job_files` 两张表 | **本棒未建**（测试断言「恰好四张表」，注明属后续棒） | ⚠️ 但**计划 §5.2 / §7.4 / §10.2 引用了它们** → **前向指针指向尚未开工的棒**（**与 AZ1 同族**）→ 建议在**附录 B** 给它们**登记任务号**，别让下一棒照着计划去找一张不存在的表 |
+
+## 0.72.11 给实施方的**最小动作清单**
+
+| 优先级 | 编号 | 做什么 | 落在哪 | 限期 |
+|---|---|---|---|---|
+| **开工前置** | **BA4** | `update_job` 的 UPDATE 加 `AND stage = ?` + 检查 `rowcount`（或用 `BEGIN IMMEDIATE` 包住「读 + 写」）→ 并发回退 = 抛错 | `services/tool-api/src/tool_api/repository.py:176-218` · 补测 `services/tool-api/tests/test_jobs_api.py` | **T20 开工前** |
+| **P2** | **BA2** | ① `实施方案.md` §5.4 的 `materials` 字段清单**补 `source_captured_at`**；② `models.py` 改必填；③ `repository.register_material` 的审核字段清单加上它；④ 补**拒绝型**反例 | `实施方案.md` · `models.py:124` · `repository.py:258-353` · `test_materials_api.py` | **T20 批内** |
+| **P2** | **BA1** | 批量下架**整批进事务**；失败时**逐条报告哪些 id 失败**；补「混一个不存在的 → 库里一条都不许改」的反例 | `repository.py:443-461` · `test_materials_api.py` | **T20 批内** |
+| **P3** | **BA3 + BA8** | `job_id` 改**短随机**（计划 §6.1 的口径）；`ORDER BY` 的 tie-breaker 改成**单调列**（`rowid` 或新增列）；补「同秒两条 → 先创建的先被领」的断言；`_http_error` 补 `sqlite3.IntegrityError` → 409 | `app.py:133/148-149` · `repository.py` 的 `claim_next_job` · `test_queue_claim.py` | 随后续棒 |
+| **P3** | **BA5** | `error`（以及 `notified_at` 等同类字段）改成「**未提供 ≠ 显式 null**」；补反例 | `models.py:103` · `repository.py:211` | 随后续棒 |
+| **P3** | **BA6** | 给**每个受控列**补一条「直接 INSERT 非法值 → 必须 IntegrityError」的反例（**6 条**） | `services/tool-api/tests/test_queue_claim.py` 或新开 `test_value_domains.py` | 随后续棒 |
+| **P3** | **BA7** | 把「**必须**先 `BEGIN IMMEDIATE`」的措辞改成「一条 `UPDATE … RETURNING` 才是关键」（实测：去掉 BEGIN 仍原子） | `repository.py` 的两处 docstring | 随后续棒 |
+| **P3** | **BA9** | `test_schema_contract.py` 把**计划 §6.1 的额外字段**也读进来核对；给 `stage_rotation` 补取值域 / 默认值断言 | `services/tool-api/tests/test_schema_contract.py` | 随后续棒 |
+| **登记** | —— | 在计划 §5.3 的状态段把「并发只到**领取原子性**这一层」**补正**为「**stage 回写的并发层未守**（见 BA4）」；并给 `job_logs` / `job_files` **登记任务号** | `后台工具实施计划.md` | T20 批内 |
+| **记录** | —— | 实施方执行记录填进 `AUDIT.md` **附录 PP.1**（本文件末尾留了空位） | `AUDIT.md` | — |
+
+## 0.72.12 落点表（本轮发现的落点汇总）
+
+| 编号 | 分级 | 落点（文件 · 节） | 判据来源 |
+|---|---|---|---|
+| **BA1** | P2 | `services/tool-api/src/tool_api/repository.py:443-461`（`takedown_materials`）· `services/tool-api/tests/test_materials_api.py` | `AGENTS.md` §5 规则 5 · `实施方案.md` §9.3（拒绝型口径） |
+| **BA2** | P2 | `实施方案.md` §5.4（`materials` 字段清单）· `services/tool-api/src/tool_api/models.py:124` · `services/tool-api/src/tool_api/repository.py:258-353` · `services/tool-api/tests/test_materials_api.py` | `AGENTS.md` §5 规则 4 · `实施方案.md` §9.3 必检项 ⑥ |
+| **BA3** | P3 | `services/tool-api/src/tool_api/app.py:133/148-149` · `services/tool-api/src/tool_api/app.py` 的 `_http_error` | `后台工具实施计划.md:3831`（`job_<时间戳>_<短随机>`） |
+| **BA4** | P2 | `services/tool-api/src/tool_api/repository.py:176-218`（`update_job`）· `services/tool-api/tests/test_jobs_api.py` | `stages.py` 模块 docstring（AF3 / Y8 同族） |
+| **BA5** | P3 | `services/tool-api/src/tool_api/models.py:103` · `services/tool-api/src/tool_api/repository.py:211` | API 语义（拒绝型 / 清空语义） |
+| **BA6** | P3 | `services/tool-api/src/tool_api/db.py:16/61/62/65/66/78/99` · `services/tool-api/tests/test_queue_claim.py` | `db.py` docstring 自陈「不止靠应用层自觉」 |
+| **BA7** | P3 | `services/tool-api/src/tool_api/repository.py` 的模块 docstring 与 `claim_next_job` docstring | 同上（措辞 / 留痕） |
+| **BA8** | P3 | `services/tool-api/src/tool_api/repository.py` 的 `claim_next_job`（`ORDER BY`）· `services/tool-api/tests/test_queue_claim.py` | 计划 §6.2（队列语义） |
+| **BA9** | P3 | `services/tool-api/tests/test_schema_contract.py` · `后台工具实施计划.md` §6.1 | 计划 §6.1（额外字段）· `AGENTS.md` §3.1（`stage_rotation`） |
+
+## 7AL 本轮**未清项台账**（第五十四轮 · 编号段 `BA` · 2026-12-27）
+
+| 编号 | 分级 | 一句话 | 触发条件 | 影响 | 限期 | 状态 |
+|---|---|---|---|---|---|---|
+| **BA1** | **P2** | 批量下架**非原子**（整批失败但库里已部分生效） | `ids` 里混一个不存在的 id | **报告与事实不符** → 调用方以为「整批没生效」→ **没下架的那条继续对外可见** | T20 批内 | ⬜ **待实施方清** |
+| **BA2** | **P2** | 缺「获取日期」仍然登记成功（201） | `POST /api/materials` 不带 `source_captured_at` | 登记成功**不报错** → 直到**发布**才被 §9.3 ⑥ 拒 → 「今天不记，两年后补不上」 | T20 批内 | ⬜ **待实施方清** |
+| **BA3** | P3 | `job_id` 用进程内计数器 → 重启后同秒建作业撞主键（500） | 服务重启 + 同秒再建作业 | **HTTP 500**（非语义错误） | 随后续棒 | ⬜ **待实施方清** |
+| **BA4** | **P2** | stage 机的「不许回退」在**并发**下可破（TOCTOU） | 两个写者并发回写同一作业的 stage | **状态标签与事实不符** → 「从哪继续」判错 | **T20 开工前** | ⬜ **待实施方清** |
+| **BA5** | P3 | `error` 字段**无法清空** | `PATCH` 带 `{"error": null}` | 失败原因永远擦不掉 | 随后续棒 | ⬜ **待实施方清** |
+| **BA6** | P3 | 取值机的 CHECK 约束**只有 1/4 被证明** | 删掉 CHECK | 绕过应用层写库时非法值进得去 | 随后续棒 | ⬜ **待实施方清** |
+| **BA7** | P3 | 「**必须**先 `BEGIN IMMEDIATE`」措辞过强 | —— | 不变式未破（措辞 / 留痕） | 随后续棒 | ⬜ **待实施方清** |
+| **BA8** | P3 | 领取顺序（FIFO）无断言 | 把 `ORDER BY created_at, id` 改成 `ORDER BY id` | **与 BA3 同批改**（否则同秒顺序随机） | 随后续棒 | ⬜ **待实施方清** |
+| **BA9** | P3 | 计划 §6.1 的**额外字段**无契约守卫 | 把 `stage_rotation` 写成 π | **8 点方位系统性错位且不报错** | 随后续棒 | ⬜ **待实施方清** |
+
+> **本轮对实施方的整批评价**：**AZ1 ~ AZ7 七条 P3 逐条真闭环**（审计方**独立**造的 8 条变异 **8/8 红**）；**T19 本体**的「值机 / stage 机 / 原子领取 / R16 / AN5 接线 / 时钟注入 / 许可未知不许发布 / 契约零变化」**逐条有牙**（每条都有**真能触发它的反例**，且反例**确实变红**）；**实施方自报的 16 条变异，审计方独立复现后逐条一致**（含那条存活的 T19-5a —— **解释成立**）。
+> **本轮新开的 9 条**里，**3 条 P2**（BA1 / BA2 / BA4）是**实现层的洞**（**照着实现就会出错、且不报错**），**6 条 P3** 是**「登记了 ≠ 会被验」**的同族（把守卫自己的前提改弱 → 全套一声不响）。
+
+## 附录 PP：**第五十四轮 · 审计方实测台账**（AZ1 ~ AZ7 + T19 批次 · 2026-12-27）
+
+### PP.1 审计方**自建**的工具与纪律
+
+| 工具 | 位置 | 作用 | 纪律 |
+|---|---|---|---|
+| `probe_t19.py` / `probe_t19b.py` / `probe_t19c.py` / `probe_ba.py` | `workspace/audit_ba/`（已 gitignore） | **自建探针**（不复用实施方的测试助手） | 探针**不复用**实施方的断言；断言**自己**写 |
+| `mut_run.py`（变异矩阵 harness） | 同上 | **备份原始字节 → 写入 → 跑 → 备份式还原 → sha256 三重校验 → 清 `__pycache__`** | **不用** `git checkout -- .`（会抹掉未提交的反例）；每条变异自带**锚点唯一性断言** |
+| `bisect.ps1` | 同上 | 逐提交可二分（**主仓 detached checkout**） | 每个提交跑完**断言工作树干净** + **断言导入来源落在仓内**；**不用 junction** 补 `node_modules` |
+| `audit_bytes.py` / `audit_bytes2.py` | 同上 | `AUDIT.md` 的**字节级**历史比对 | 归一化行尾后与 `153808c` / `a8bc3ab` 的 blob 比（`core.autocrlf=true` → 工作树 CRLF 是 git 的转换，不是内容改动） |
+
+**还原完整性**：**29/29 条变异的还原后 sha256 与备份、与变异前逐字节相同**（`restore=True`）→ 变异跑完后 `git status --short --untracked-files=all` **为空** ✅。
+
+### PP.2 变异矩阵全表（29 条 · 判定 29/29 与预期一致；T19-17 一条为**审计方预期写错、实测更乐观**）
+
+| # | 变异 | 期望 | 实测 | 归属 |
+|---|---|---|---|---|
+| 1 | AZ1-1 前向指针改指已关闭的任务（T18-B3 → T18-B2） | RED | 🔴 RED | 复现实施方 |
+| 2 | AZ1-2 承接遗留项的任务号标成 `[x]` | RED | 🔴 RED | 复现实施方 |
+| 3 | AZ2-1 参照栅格换成非 `.bin` 算出的曲线 | RED | 🔴 RED | 复现实施方 |
+| 4 | AZ2-2 门禁工具端到端自证 | RED | 🔴 RED | 复现实施方 |
+| 5 | AZ3-1 那句从 ⑪ 挪到 ⑫ | RED | 🔴 RED | 复现实施方 |
+| 6 | AZ4-1 块内把「不产出」改成「产出」 | RED | 🔴 RED | 复现实施方 |
+| 7 | AZ5-1 阈值指针改回旧位置 | RED | 🔴 RED | 复现实施方 |
+| 8 | AZ7-1 `decisive` 恒真 | RED | 🔴 RED | 复现实施方 |
+| 9 | T19-1 领取去掉 `status='queued'` 过滤 | RED | 🔴 RED | 复现实施方 |
+| 10 | T19-2 stage 机放开（允许跳级） | RED | 🔴 RED | 复现实施方 |
+| 11 | T19-3 绑定地址改成 `0.0.0.0` | RED | 🔴 RED | 复现实施方 |
+| 12 | T19-4 凭证不再走 `attach_license`（改落 `jobs/`） | RED | 🔴 RED | 复现实施方 |
+| 13 | **T19-5a 只删仓储层的审核字段检查** | ALIVE | 🟢 **ALIVE** | 复现实施方（**解释成立**） |
+| 14 | T19-5b 两层同删（pydantic + 仓储） | RED | 🔴 RED | 复现实施方 |
+| 15 | T19-6 许可未知也允许发布 | RED | 🔴 RED | 复现实施方 |
+| 16 | T19-7 业务逻辑里直接读系统时间 | RED | 🔴 RED | 复现实施方 |
+| 17 | **T19-8 ★ 领取改成「先 SELECT 再 UPDATE」** | RED | 🔴 **RED** | **审计方自加**（核心禁令**有牙**） |
+| 18 | T19-9 领取去掉 `BEGIN IMMEDIATE` | ALIVE | 🟢 ALIVE | 审计方自加 → **BA7** |
+| 19 | T19-10 去掉 `materials.status` 的 CHECK | ALIVE | 🟢 ALIVE | 审计方自加 → **BA6** |
+| 20 | T19-11 去掉 `jobs.queue` 的 CHECK | ALIVE | 🟢 ALIVE | 审计方自加 → **BA6** |
+| 21 | T19-12 去掉 `jobs.progress` 的 CHECK | ALIVE | 🟢 ALIVE | 审计方自加 → **BA6** |
+| 22 | T19-13 批量下架遇不存在就跳过 | RED | 🔴 RED | 审计方自加 |
+| 23 | T19-14 `update_job` 去掉 stage 机调用 | RED | 🔴 RED | 审计方自加（单线程路径有牙） |
+| 24 | T19-15 领取排序 `ORDER BY created_at, id` → `ORDER BY id` | ALIVE | 🟢 ALIVE | 审计方自加 → **BA8** |
+| 25 | T19-16 `error` 改成可清空 | ALIVE | 🟢 ALIVE | 审计方自加 → **BA5** |
+| 26 | T19-17 `job_id` 去掉进程内序号 | ALIVE | 🔴 **RED** | 审计方自加（**预期写错**；格式 / 同秒不撞**有**守卫） |
+| 27 | T19-18 登记时永远不写 `source_captured_at` | ALIVE | 🟢 ALIVE | 审计方自加 → **BA2** |
+| 28 | **T19-19 ★ `source_captured_at` 改成必填（覆盖探针）** | RED | 🔴 RED | 审计方自加（**反证零覆盖**） |
+| 29 | T19-20 登记时把 `stage_rotation` 写成 π | ALIVE | 🟢 ALIVE | 审计方自加 → **BA9** |
+
+### PP.3 探针实测原文（审计方**自建**，不复用实施方的断言）
+
+**P1 ~ P5（队列领取 / 四张表字段）** → **全部 PASS**：
+
+| 探针 | 实测 |
+|---|---|
+| P1 一次 claim 只置 **1 条** running | PASS |
+| P2 二次 claim 领**下一条** | PASS |
+| P3 跳级 / 回退 → **409** | PASS |
+| P4 同级**幂等** | PASS |
+| P5 两条轨**互不串** | PASS |
+| P5' **8 线程并发领 3 条** → 无重复、无漏 | PASS |
+| P5'' 领取后**立刻可见** running | PASS |
+| P5''' 四张表字段**逐条**齐（**10 / 12 / 7 / 2**） | PASS |
+| P5'''' **恰好四张表** | PASS |
+
+**P6 ~ P11（审核字段 / 原子性 / 清空语义）** → **3 处 FAIL**（= BA2 / BA4 / BA5）：
+
+```text
+**FAIL** | P6 缺 source_captured_at 应当被拒（AGENTS.md §5 规则 4「获取日期」） | status=201
+PASS   | P6 补齐 source_captured_at/source_kind 后应成功 | status=201
+PASS   | P8 素材登记成功
+PASS   | P8 凭证实体落 materials/<id>/license/
+PASS   | P8 库里只记包内相对路径 | license/authorization.eml
+PASS   | P8 凭证不进 jobs/ | []
+PASS   | P8 凭证只在 license/ 子目录 | ['license']
+**FAIL** | P8 库里只有一个凭证路径列 | ['license', 'license_evidence']   ← **审计方探针自己的断言写错了**
+**FAIL** | P7 stage 机在并发下不得被写回退（TOCTOU） | final=decoded（期望 beats_done）
+**FAIL** | P11 error 字段应能被显式清空（JSON null） | 'boom'
+```
+
+> ⚠️ **「P8 库里只有一个凭证路径列」这一条**：`materials` 表同时有 `license`（**许可类型**）与 `license_evidence`（**凭证路径**）两列 —— `实施方案.md` §5.4 **明确列了这两个字段** → **这是审计方探针的断言写错了，不是实现缺陷**。**在此澄清，避免误伤**。（同理，「P6 缺 `source_kind` 应当被拒」也是审计方按错判据写的 —— `source_kind` 只是计划 §6.1 的**额外字段**，`AGENTS.md` §5 规则 4 **没有**要求它 → **非缺陷**。）
+
+**BA1 / BA3 探针实测原文**：
+
+```text
+=== BA1 · 批量下架的原子性 ===
+  HTTP 状态 = 404 | body = {"detail":"素材不存在：nope__fancam__edit01"}
+  库里的实际状态 = {'m1__fancam__edit01': 'taken_down', 'm2__fancam__edit01': 'draft'}
+  ⇒ 部分生效（第 1 条已下架、第 2 条不存在 → 整批报错但无回滚） = True
+
+=== BA3 · 服务重启后同一秒内再建作业 ===
+  第一次创建 = 201 job_20261227T120000Z_0001
+  重启后创建 = 500 | Internal Server Error
+  ⇒ 计划 §6.1 要求「job_<时间戳>_<短随机>」；实现用进程内自增计数器 → 500 = True
+```
+
+### PP.4 逐提交可二分（审计方**主仓 detached checkout** · 断言导入来自仓内）
+
+| 提交 | 含义 | 审计方实测 `pytest -q` | 工作树 | 导入来源 |
+|---|---|---|---|---|
+| `153808c` | 基线（第五十三轮审计报告） | **628 passed / 3 skipped / 3 warnings**（17.51 s） | 干净 | 仓内 ✅ |
+| `1313964` | AZ1 ~ AZ7 整改批 | **638 passed / 3 skipped / 3 warnings**（17.18 s） | 干净 | 仓内 ✅ |
+| `30f887b` | T19 库层 | **646 passed / 3 skipped / 3 warnings**（18.14 s） | 干净 | 仓内 ✅ |
+| `25bbdde` | T19 路由层 | **678 passed / 3 skipped / 5 warnings**（20.00 s） | 干净 | 仓内 ✅ |
+| `a8bc3ab` | 登记（本棒 HEAD） | **678 passed / 3 skipped / 5 warnings**（19.72 s） | 干净 | 仓内 ✅ |
+
+→ 与实施方自报**逐字一致** ✅；跑完后**已切回 `feat/t16-formation`** ✅。
+
+### PP.5 `AUDIT.md` 历史原文的字节级核对
+
+| 检查 | 结果 |
+|---|---|
+| 与 `a8bc3ab` 的 blob 比（归一化行尾） | **0 处非 equal**（工作树 == HEAD） |
+| 与 `153808c`（第五十三轮基线）的 blob 比 | **只有 2 处 insert**（§7AK **+23 行** / 附录 O1 **+132 行**），**0 处 delete / 0 处 replace** → 第五十 ~ 五十三轮原文**逐字节未变** ✅ |
+| U+FFFD（乱码替换符） | 当前 **2** 枚 / 基线 **2** 枚 → **未增加** ✅ |
+| 行尾 | **审计方追加前**：工作树 **13893** 行**全 CRLF**、**0** 裸 LF；**审计方追加后**：**14385** 行**全 CRLF**、**0** 裸 LF、**U+FFFD 仍 2 枚**、**原文件前缀逐字节未变**（`core.autocrlf=true` → 仓库存 LF / 检出 CRLF，是 git 的转换，**不是内容改动**） |
+
+## 附录 PP.1：实施方执行记录（第五十四轮 · **BA1 ~ BA9** · **待实施方填写**）
+
+> **请实施方在本附录里逐条填**：① 怎么改的（落点）② 守门的那条断言叫什么 ③ **真能触发它的反例**是什么 ④ 实测输出（红 / 绿）⑤ 还没做的部分。
+> **纪律**：**不许**用「已加断言」代替「**加了断言 + 给了反例 + 反例确实变红**」；**不许**把「还原」写成「`git checkout -- .`」（那会抹掉未提交的反例）→ **备份式还原 + sha256 校验**（审计 **AY6** 已定稿）。
+
+| 编号 | 落点（文件 · 行） | 断言 / 反例名 | 反例是否真的变红 | 实测输出 | 状态 |
+|---|---|---|---|---|---|
+| **BA1** | | | | | ⬜ |
+| **BA2** | | | | | ⬜ |
+| **BA3** | | | | | ⬜ |
+| **BA4** | | | | | ⬜ |
+| **BA5** | | | | | ⬜ |
+| **BA6** | | | | | ⬜ |
+| **BA7** | | | | | ⬜ |
+| **BA8** | | | | | ⬜ |
+| **BA9** | | | | | ⬜ |
+
+---
+
+## 本报告结尾 · 施工指令（第五十四轮）
+
+**✅ 通过 —— 可以进 T20**（**AZ1 ~ AZ7 + T19 本体**判通过；契约零变化 ✅ · 门禁 20/2/0 ✅ · 逐提交可二分 ✅ · 实施方自报的 16 条变异审计方独立复现**逐条一致** ✅）。
+
+**但带一个开工前置 + 九条限期整改**：
+
+1. **【开工前置】BA4** —— stage 回写的并发 TOCTOU **必须在 T20 开工前修完**（T20 = 起 worker，并发从这一棒开始真实存在）；
+2. **【P2 · T20 批内】BA2**（缺「获取日期」仍可登记 · 根因在 `实施方案.md` §5.4）+ **BA1**（批量下架非原子）；
+3. **【P3 · 随后续棒】BA3 / BA5 / BA6 / BA7 / BA8 / BA9**；
+4. **【登记】** 计划 §5.3 状态段把「并发只到**领取原子性**这一层」**补正**（BA4）；给 `job_logs` / `job_files` **登记任务号**；
+5. **【记录】** 实施方执行记录填进 **附录 PP.1**。
+
+**下一棒（T20 · `services/tool-worker`）的准入**：**BA4 已修 + 其余未清项已如实登记**即可开工；**不要求**先清完九条（P2 两条留到 T20 批内）。
