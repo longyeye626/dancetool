@@ -21,7 +21,7 @@ import ast
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -40,7 +40,7 @@ from pipeline.formation import (
     root_from_hips,
 )
 from pipeline.generated.material_models import Track as GeneratedTrack
-from pipeline.joints import JointFrame, map_frame
+from pipeline.joints import JOINT_NAMES, JointFrame, map_frame
 from pipeline.transform import to_world
 from source_guards import (
     ROTATION_PATTERN,
@@ -302,6 +302,146 @@ def test_the_root_does_not_multiply_the_scale_again() -> None:
 
 
 # ------------------------------------------------- ⑦ start_index 的全局帧基准
+
+
+def _re_injection_sites(paths: Sequence[Path]) -> list[str]:
+    """找出「把 `root_from_hips` 的产出**回灌**给 `to_world`」的位置（**AST 级**）。
+
+    ⚠️ 两种写法都算**回灌**：
+    ① **直接** `to_world(..., root=root_from_hips(...))`；
+    ② **赋值** `x = root_from_hips(...)` 之后 `to_world(..., root=x)`。
+
+    :param paths: 要扫描的源码文件
+    :returns: 命中位置列表（**空列表** = 没有回灌）
+    """
+    sites: list[str] = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        rebound: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                call = node.value
+                if isinstance(call.func, ast.Name) and call.func.id == "root_from_hips":
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            rebound.add(target.id)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if not (isinstance(node.func, ast.Name) and node.func.id == "to_world"):
+                continue
+            for keyword in node.keywords:
+                if keyword.arg != "root":
+                    continue
+                value = keyword.value
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "root_from_hips"
+                ):
+                    sites.append(f"{path.name}:{node.lineno}（直接回灌）")
+                elif isinstance(value, ast.Name) and value.id in rebound:
+                    sites.append(f"{path.name}:{node.lineno}（赋值后回灌）")
+    return sites
+
+
+def test_the_root_read_back_from_a_world_frame_stays_in_world_coordinates() -> None:
+    """**AT6**：`root_from_hips` 读出的是**世界坐标**（**不再乘一次 `scale`**）。
+
+    ⚠️ **口径**（第四十八轮 **AT6** 裁决）：root **恒为世界坐标**（米）→
+    读出来的水平分量**已经乘过 `scale`** → **不许**再乘一次。
+
+    **若把 `root_from_hips` 改成再乘一次 `scale`**（或改用局部坐标），这条立刻变红。
+    """
+    frame = _frame()
+    scale = 2.0
+    root = (0.5, 0.0, -1.25)
+
+    world = to_world(frame, root=root, hip_height=0.95, scale=scale)
+    local_hips = frame.position_of("hips")
+    assert local_hips is not None
+
+    read_back = root_from_hips(world)
+
+    # 世界坐标 = root + 局部 hips × scale（**已经乘过**）→ 读出来必须是它
+    assert read_back[1] == 0.0
+    assert read_back[0] == pytest.approx(root[0] + local_hips[0] * scale, abs=1e-12)
+    assert read_back[2] == pytest.approx(root[2] + local_hips[2] * scale, abs=1e-12)
+    # 负控制一：再乘一次 scale（错法）→ 必错
+    assert read_back[0] != pytest.approx(root[0] + local_hips[0] * scale * scale, abs=1e-12)
+    # 负控制二：拿缩放前的局部坐标当走位（错法）→ 必错
+    assert read_back[0] != pytest.approx(local_hips[0] * scale, abs=1e-12)
+
+
+def test_feeding_the_read_back_root_back_shifts_the_body_and_is_not_idempotent() -> None:
+    """**AT6 回灌禁令**：把读出来的 root **回灌**给 `to_world` → **偏移叠加、不幂等**。
+
+    ⚠️ `to_world` 的公式是 `world = root + scale × local` → 它的 `root` **必须**已经是
+    世界坐标 → 回灌 = **重复施加权** → 每步偏移 = `scale × 局部 hips 偏移`（**cm 级**）
+    → **连续两次 → 累计位移加倍 → 不幂等**（审计方独立实测：**(+0.017, −0.0085) m**）。
+
+    **若把 `to_world` 改成「幂等」（例如不再叠加）**，这条立刻变红。
+    """
+    frame = _frame()
+    scale = 2.0
+    root = (0.5, 0.0, -1.25)
+    hips_index = JOINT_NAMES.index("hips")
+    local_hips = frame.position_of("hips")
+    assert local_hips is not None
+
+    world = to_world(frame, root=root, hip_height=0.95, scale=scale)
+    read_back = root_from_hips(world)
+    world2 = to_world(frame, root=read_back, hip_height=0.95, scale=scale)
+    read_back2 = root_from_hips(world2)
+    world3 = to_world(frame, root=read_back2, hip_height=0.95, scale=scale)
+
+    hips1 = world[hips_index]
+    hips2 = world2[hips_index]
+    hips3 = world3[hips_index]
+    assert hips1 is not None and hips2 is not None and hips3 is not None
+
+    # ① 每步偏移 = scale × 局部 hips 偏移（手算）
+    step = (hips2[0] - hips1[0], hips2[2] - hips1[2])
+    assert step[0] == pytest.approx(local_hips[0] * scale, abs=1e-12)
+    assert step[1] == pytest.approx(local_hips[2] * scale, abs=1e-12)
+    # ② 偏移量级 = **cm 级**（不是米级 → 队形图上**看不出来**）
+    assert 0.001 < math.hypot(step[0], step[1]) < 0.05
+
+    # ③ 连续两次 → **累计位移加倍** → **不幂等**
+    total = (hips3[0] - hips1[0], hips3[2] - hips1[2])
+    assert total[0] == pytest.approx(2 * step[0], abs=1e-12)
+    assert total[1] == pytest.approx(2 * step[1], abs=1e-12)
+    assert total != pytest.approx(step, abs=1e-12)
+
+
+def test_no_module_feeds_the_read_back_root_back_into_to_world() -> None:
+    """**AT6 回灌禁令（源码级）**：**不许**把 `root_from_hips` 的产出**回灌**给 `to_world`。
+
+    ⚠️ 审计实测（探针 `probe6_at6.py`）：回灌一次偏移 **(+0.017, −0.0085) m**、
+    **回灌两次偏移加倍** → **不幂等** → 走位与骨架**悄悄错开**，**不报错**。
+
+    **若某个模块把 `root_from_hips(...)` 当作 `to_world` 的 `root`**，这条立刻变红。
+    """
+    sites = _re_injection_sites(sorted(SRC_DIR.glob("*.py")))
+    assert sites == [], f"root 不许回灌给 to_world（重复施加权 → 偏移叠加、不幂等）：{sites}"
+
+
+def test_the_re_injection_guard_catches_a_module_that_feeds_the_root_back(tmp_path: Path) -> None:
+    """**AT6 反例**：造一个**会回灌**的模块 → 守卫**必须**红。
+
+    **若把 AST 级守卫去掉**，这条立刻变红。
+    """
+    source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
+    snippet = (
+        "\n\ndef _bad(root_frame):\n"
+        "    return to_world(root_frame, root=root_from_hips(root_frame),"
+        " hip_height=0.95, scale=1.0)\n"
+    )
+    mutated = tmp_path / "formation_mutated.py"
+    mutated.write_text(source + snippet, encoding="utf-8")
+
+    sites = _re_injection_sites([mutated])
+    assert sites, "把 root_from_hips 的产出回灌给 to_world → 守卫必须抓住"
 
 
 def _assert_no_scale_identifier(path: Path) -> None:

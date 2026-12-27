@@ -23,6 +23,10 @@
 5. **scale 自洽**：root 的 x / z 是**世界坐标**（**已经乘过 `scale`**）→ **不许**再乘一次
    `scale`，**不许**拿**缩放前**的局部坐标当走位（走位与骨架**不同尺度** → 队形图里高矮不一
    → **不报错**）。
+   ⚠️ **唯一口径 + 回灌禁令**（第四十八轮 **AT6** 裁决）：**root = 角色在世界坐标里的位置**
+   （走位锚点）· `to_world` 的 `root` **必须**已经是**世界坐标** ·
+   `root_from_hips` 是**读侧**（**不是**走位的生产者）· **不许**把它的产出**回灌**给
+   `to_world`（重复施加权 → 偏移叠加、**不幂等**）。
 6. **`start_index` 的全局帧基准**：与朝向登记**同一套**（`AGENTS.md` §3.3）。
 7. **`stage_rotation` 属 T17** → 本模块**不旋** root（x / z 原样）。
 8. **节拍产物不是走位数据源**：节拍只用于候选标注的时间点。
@@ -188,8 +192,17 @@ def root_from_hips(world_frame: Sequence[WorldJoint]) -> tuple[float, float, flo
     （走位与骨架**不同尺度** → 队形图里高矮不一 → **不报错**）。
     ⚠️ **不许**拿**缩放前**的局部坐标当走位。
 
+    ⚠️ **口径（第四十八轮 AT6 裁决）**：本函数是**读侧** —— 它把**已经世界化**的一帧里
+    `hips` 关节的坐标**投影到地面**；它**不是**走位（root）的**生产者**
+    （走位由**像素代理 / 人工标注**产出，见 `pixel_proxy_root` / `build_root_track`）。
+
+    ⚠️ **回灌禁令**：**不许**把本函数的产出再喂回 `transform.to_world(root=…)` ——
+    `to_world` 的公式是 `world = root + scale × local` → 它的 `root` **必须**已经是
+    **世界坐标** → 回灌 = **重复施加权**：每步偏移 = `scale × 局部 hips 偏移`
+    （**cm 级**）→ **连续两次累计位移加倍 → 不幂等**（`AGENTS.md` §3.1 / §9）。
+
     :param world_frame: 一帧的**世界坐标**关节（顺序 = `JOINT_NAMES`；`None` = 该关节缺失）
-    :returns: `(x, 0.0, z)` —— 髋部在地面上的水平投影
+    :returns: `(x, 0.0, z)` —— 该帧的髋部在地面上的水平投影（**世界坐标**）
     :raises FormationError: 关节数不对 / `hips` 缺失时
     """
     if len(world_frame) != len(JOINT_NAMES):
