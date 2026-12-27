@@ -10,7 +10,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from tool_api import Settings
+from fastapi.testclient import TestClient
+from tool_api import Settings, create_app
+from tool_api.clock import FixedClock
 
 #: 仓库根（源码级守卫扫的就是它底下的 `services/tool-api/src/tool_api/`）。
 REPO_ROOT: Path = Path(__file__).resolve().parents[3]
@@ -29,3 +31,25 @@ def fixed_moment() -> datetime:
 def settings(tmp_path: Path) -> Settings:
     """测试用的工作区（`workspace/` 落在临时目录里 → 不碰真实工作区）。"""
     return Settings(workspace_root=tmp_path / "workspace")
+
+
+@pytest.fixture
+def material_payload() -> dict[str, str]:
+    """一条**完整**的素材登记请求体（审核字段齐全）。"""
+    return {
+        "id": "sample_song__fancam__edit01",
+        "song": "sample_song",
+        "version_type": "fancam",
+        "source_url": "https://example.com/sample-source",
+        "license": "owned",
+        "license_evidence_filename": "authorization.eml",
+        "license_evidence_base64": "QXV0aG9yaXphdGlvbiBlbWw=",
+        "reviewer": "tester",
+        "reviewed_at": "2026-12-27T11:00:00+00:00",
+    }
+
+
+@pytest.fixture
+def client(settings: Settings, fixed_moment: datetime) -> TestClient:
+    """**测试客户端**（固定时钟 + 临时工作区）。"""
+    return TestClient(create_app(settings, clock=FixedClock(fixed_moment)))

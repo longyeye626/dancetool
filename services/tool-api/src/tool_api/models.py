@@ -1,0 +1,208 @@
+"""**请求 / 响应模型**（实施计划 §6.3：「请求/响应模型手写在 `tool_api/models.py`」）。
+
+⚠️ **审核字段必填**（`AGENTS.md` §5.4）→ 这里用**必填字段**表达 →
+**缺任何一个 → FastAPI 直接 422**（**拒绝型**，不是警告）。
+
+⚠️ **取值机用 `Literal` 表达** → 非法值**进不来**（库里的 CHECK 约束是第二道）。
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+__all__ = [
+    "BatchTakedown",
+    "Health",
+    "JobCreate",
+    "JobOut",
+    "JobProgressUpdate",
+    "MaterialOut",
+    "MaterialRegister",
+    "MaterialStatusUpdate",
+    "RequestCreate",
+    "RequestOut",
+    "RequestUpdate",
+    "SettingOut",
+    "SettingPut",
+    "TakedownResult",
+]
+
+#: `jobs.queue` 的取值机（**两条轨**）。
+QueueName = Literal["inference", "export"]
+
+#: `jobs.status` 的取值机。
+JobStatusName = Literal["queued", "running", "done", "failed", "canceled"]
+
+#: `jobs.stage` 的取值机（**有序**）。
+StageName = Literal[
+    "imported",
+    "decoded",
+    "beats_done",
+    "pose_done",
+    "candidates_done",
+    "reviewed",
+    "exported",
+]
+
+#: `materials.status` 的取值机。
+MaterialStatusName = Literal["draft", "reviewed", "exported", "published", "taken_down"]
+
+#: `requests.status` 的取值机。
+RequestStatusName = Literal["open", "planned", "fulfilled", "declined"]
+
+#: `jobs.source_kind` 的取值机。
+SourceKindName = Literal["url", "local"]
+
+
+class Health(BaseModel):
+    """健康检查的响应。"""
+
+    status: str
+    version: str
+
+
+class JobCreate(BaseModel):
+    """**新建作业**的请求体（实施计划 §6.3 的 `POST /api/jobs`）。
+
+    ⚠️ **`stage_rotation` 不在这里**（它是**素材级**字段，实施计划 §6.1 的
+    `materials.stage_rotation`）→ 机位在**素材登记**时写 → 本棒不做导入弹窗（T21）。
+    """
+
+    source_kind: SourceKindName
+    source: str = Field(min_length=1)
+    queue: QueueName = "inference"
+    title: str = ""
+
+
+class JobOut(BaseModel):
+    """作业行（对外形状 = 库里的列）。"""
+
+    id: str
+    title: str
+    source_kind: str
+    source: str
+    queue: str
+    status: str
+    stage: str
+    progress: float
+    error: str | None = None
+    out_dir: str
+    material_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class JobProgressUpdate(BaseModel):
+    """**回写作业状态与进度**的请求体（**stage 机在这里生效**）。"""
+
+    stage: StageName | None = None
+    progress: float | None = Field(default=None, ge=0, le=1)
+    status: JobStatusName | None = None
+    error: str | None = None
+
+
+class MaterialRegister(BaseModel):
+    """**素材登记**的请求体（**审核字段必填** · `AGENTS.md` §5.4）。
+
+    ⚠️ **凭证以 base64 传入** → 服务端**落盘**到
+    `workspace/materials/<id>/license/`（`pipeline.store.attach_license`）
+    → 库里只记**包内相对路径**（`license/<文件名>`）→ **凭证不进包、不进 CDN**。
+    """
+
+    id: str = Field(min_length=1)
+    song: str = Field(min_length=1)
+    version_type: str = Field(min_length=1)
+    source_url: str = Field(min_length=1)
+    license: str = Field(min_length=1)
+    license_evidence_filename: str = Field(min_length=1)
+    license_evidence_base64: str = Field(min_length=1)
+    reviewer: str = Field(min_length=1)
+    reviewed_at: str = Field(min_length=1)
+    source_kind: str | None = None
+    source_captured_at: str | None = None
+    stage_rotation: float = 0.0
+
+
+class MaterialOut(BaseModel):
+    """素材行（对外形状 = 库里的列）。"""
+
+    id: str
+    song: str
+    version_type: str
+    status: str
+    path: str
+    source_url: str
+    license: str
+    license_evidence: str
+    reviewer: str
+    reviewed_at: str
+    source_kind: str | None = None
+    source_captured_at: str | None = None
+    stage_rotation: float
+    created_at: str
+    published_at: str | None = None
+
+
+class MaterialStatusUpdate(BaseModel):
+    """**改素材状态位**的请求体（发布 / 下架）。"""
+
+    status: MaterialStatusName
+
+
+class BatchTakedown(BaseModel):
+    """**批量下架**的请求体（`AGENTS.md` §5 规则 5）。"""
+
+    ids: list[str] = Field(min_length=1)
+
+
+class TakedownResult(BaseModel):
+    """批量下架的结果。"""
+
+    taken_down: list[str]
+    count: int
+
+
+class RequestCreate(BaseModel):
+    """新建需求的请求体（反馈闭环 · 方案 §5.4）。"""
+
+    song: str = Field(min_length=1)
+    requester: str = Field(min_length=1)
+    source_channel: str = Field(min_length=1)
+    status: RequestStatusName = "open"
+    material_id: str | None = None
+
+
+class RequestUpdate(BaseModel):
+    """更新需求的请求体。"""
+
+    status: RequestStatusName | None = None
+    material_id: str | None = None
+    notified_at: str | None = None
+
+
+class RequestOut(BaseModel):
+    """需求行。"""
+
+    id: int
+    song: str
+    requester: str
+    source_channel: str
+    status: str
+    material_id: str | None = None
+    created_at: str
+    notified_at: str | None = None
+
+
+class SettingPut(BaseModel):
+    """写一条设置的请求体。"""
+
+    value: str
+
+
+class SettingOut(BaseModel):
+    """一条设置。"""
+
+    key: str
+    value: str
