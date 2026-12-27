@@ -417,6 +417,10 @@ def assert_only_expected_definitions(path: Path, allowed: frozenset[str], reason
 BEATS_IMPORT_ALLOWLIST: Final[dict[str, str]] = {
     "beats.py": "节拍网格自身",
     "assemble.py": "组包器必须把节拍网格写进包（beats 块 + annotations.cues 的半拍提示点）",
+    "candidates.py": (
+        "候选标注（管线第 ⑪ 步）**只**读节拍产物的**时间点**"
+        "（8 拍边界候选）—— 走位数据**不**来自节拍（来自像素代理 / 人工标注）"
+    ),
 }
 
 

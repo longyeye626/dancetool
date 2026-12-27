@@ -1,0 +1,467 @@
+"""`pipeline/candidates.py` 的单测（阶段 ② · **T18-B1** · 候选标注）。
+
+逐条覆盖**四类候选**（方案 §5.5 管线的第 ⑪ 步）的判据，外加三条**元约束**：
+
+1. **四类候选都产出**（8 拍边界 / 段落 / 队形变化点 / 低置信度段）；
+2. **候选 ≠ 权威值**（每一条都带 `status = "candidate"` · `confirmed = False`）；
+3. **确定性**（同一输入 → **逐字节**相同）· **全局帧基准** · **不进素材包**。
+
+⚠️ 本文件**不依赖 MediaPipe、不联网**（用**合成**输入）。
+⚠️ **期望值是手算的**（不复用生产代码的公式）→ 否则断言会变成「用同一个式子自证」。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+from pipeline.beats import BeatCue, BeatGrid, EightCount
+from pipeline.candidates import (
+    CANDIDATE_EIGHT_COUNT,
+    CANDIDATE_FORMATION_CHANGE,
+    CANDIDATE_LOW_CONFIDENCE,
+    CANDIDATE_SECTION,
+    CANDIDATE_STATUS,
+    Candidate,
+    CandidateError,
+    build_candidates,
+    detect_eight_count_candidates,
+    detect_formation_change_candidates,
+    detect_low_confidence_candidates,
+    detect_section_candidates,
+)
+from pipeline.confidence import ConfidenceIssue, ConfidenceReport
+from pipeline.joints import JOINT_NAMES, JointFrame, JointReading
+
+#: 帧率（合成输入统一用它 → 秒值可手算）。
+FPS: int = 30
+
+#: **schema 的唯一真相源**（候选**不进包** → 断言的依据）。
+SCHEMA_PATH: Path = Path(__file__).resolve().parents[3] / "schema" / "material.schema.json"
+
+#: **源码**（确定性守卫扫它）。
+CANDIDATES_SOURCE: Path = Path(__file__).resolve().parents[1] / "src" / "pipeline" / "candidates.py"
+
+
+def _beat_grid() -> BeatGrid:
+    """造一个节拍网格（**两个** 8 拍组 → 两个 8 拍边界候选）。
+
+    :returns: 节拍网格
+    """
+    return BeatGrid(
+        bpm=120.0,
+        offset=0.0,
+        beats=(0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0),
+        downbeats=(0.0, 2.0, 4.0),
+        eight_counts=(
+            EightCount(index=1, start=0.0, end=1.5, beat_start=0, beat_end=3),
+            EightCount(index=2, start=2.0, end=3.5, beat_start=4, beat_end=7),
+        ),
+        cues=(BeatCue(t=0.25, type="cue", note="半拍"),),
+    )
+
+
+def _joint_frame(*, missing: tuple[str, ...] = (), low: tuple[str, ...] = ()) -> JointFrame:
+    """造一帧 19 个关节的读数（位置随便给 —— 本模块只看**存在性 / 可信度**）。
+
+    :param missing: 判成**缺失**的关节名
+    :param low: 可信度**偏低**的关节名
+    :returns: 一帧
+    """
+    readings: list[JointReading] = []
+    for name in JOINT_NAMES:
+        if name in missing:
+            readings.append(
+                JointReading(
+                    position=None,
+                    confidence=None,
+                    visibility=0.2,
+                    presence=0.2,
+                )
+            )
+            continue
+        confidence = 0.2 if name in low else 0.9
+        readings.append(
+            JointReading(
+                position=(0.0, 0.5, 0.0),
+                confidence=confidence,
+                visibility=confidence,
+                presence=confidence,
+            )
+        )
+    return JointFrame(joints=tuple(readings))
+
+
+def _frames(count: int) -> tuple[JointFrame, ...]:
+    """造若干帧「一切正常」的读数。
+
+    :param count: 帧数
+    :returns: 逐帧读数
+    """
+    return tuple(_joint_frame() for _ in range(count))
+
+
+def _report() -> ConfidenceReport:
+    """造一份自洽性检查的结果（**第 3 ~ 4 帧**髋高突变）。
+
+    :returns: 检查报告
+    """
+    return ConfidenceReport(
+        issues=(
+            ConfidenceIssue(
+                code="hip_height_jump",
+                severity="warning",
+                message="第 4 帧的髋高跳了",
+                frame_indices=(3, 4),
+            ),
+        )
+    )
+
+
+# ------------------------------------------------- ① 四类候选都产出
+
+
+def test_the_four_kinds_of_candidates_are_produced() -> None:
+    """**四类候选都产出**（方案 §5.5 第 ⑪ 步列的四类，一个不许少）。
+
+    ⚠️ **如果只产出了三类**（例如漏了低置信度段），这条立刻变红。
+
+    **若把某一类检测函数删掉**，这条立刻变红。
+    """
+    candidates = build_candidates(
+        beat_grid=_beat_grid(),
+        facings=(0.0, 0.0, math.pi / 2, math.pi / 2),
+        roots=((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.2, 0.0)),
+        confidence_report=_report(),
+        frames=_frames(4),
+        fps=FPS,
+    )
+
+    kinds = {item.kind for item in candidates.candidates}
+    assert kinds == {
+        CANDIDATE_EIGHT_COUNT,
+        CANDIDATE_SECTION,
+        CANDIDATE_FORMATION_CHANGE,
+        CANDIDATE_LOW_CONFIDENCE,
+    }
+
+
+# ------------------------------------------------- ② 候选 ≠ 权威值
+
+
+def test_every_candidate_is_marked_as_an_unconfirmed_candidate() -> None:
+    """**候选 ≠ 权威值**：每一条都带 `status = "candidate"` 且 `confirmed = False`。
+
+    ⚠️ **为什么这条最要紧**：候选标注是「**机器给候选，人只确认**」的产物
+    （方案 §10 风险表）→ 一旦候选被当成**已确认**的值写进包 → 人在毫不知情的情况下
+    被机器的猜测代表 → **教学文案全错且不报错**。
+
+    **若把 `confirmed` 默认改成 `True`**（或把 `status` 改成别的），这条立刻变红。
+    """
+    candidates = build_candidates(
+        beat_grid=_beat_grid(),
+        facings=(0.0, 0.0, math.pi / 2, math.pi / 2),
+        roots=((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.2, 0.0)),
+        confidence_report=_report(),
+        frames=_frames(4),
+        fps=FPS,
+    )
+
+    assert candidates.candidates
+    for item in candidates.candidates:
+        assert item.confirmed is False, f"{item.kind} 被标成了已确认 → 候选冒充权威值"
+        payload = item.to_dict()
+        assert payload["status"] == CANDIDATE_STATUS
+        assert payload["confirmed"] is False
+
+    job = candidates.to_job_dict()
+    assert job["status"] == CANDIDATE_STATUS
+    assert job["count"] == len(candidates.candidates)
+
+
+def test_the_candidates_do_not_enter_the_material_package() -> None:
+    """**候选不进素材包**（**契约零变化**）—— schema 里**没有**候选这个位置。
+
+    ⚠️ **为什么**：素材包的 `annotations` 是 `additionalProperties: false` →
+    要把候选写进包就得**改 schema + 递增 `schema_version`**（`AGENTS.md` §3.4 规则 1）
+    → **本棒不做**；而且更根本的是：**候选是「待确认」的** → 写进包里
+    = **把机器的猜测冒充成权威标注** → 候选落在**作业侧**。
+
+    **若有人给 schema 加了 `annotations.candidates`**，这条立刻变红。
+    """
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    annotations = schema["$defs"]["annotations"]
+    assert "candidates" not in annotations["properties"]
+    assert schema["$defs"]["v1"]["properties"]["schema_version"]["const"] == 1
+
+
+# ------------------------------------------------- ③ 8 拍边界候选
+
+
+def test_the_eight_count_candidates_sit_on_the_group_starts() -> None:
+    """**8 拍边界候选** = 每个 8 拍组的**起点**（时间点来自**节拍网格**）。
+
+    ⚠️ **期望值是手算的**：两组分别从 **0.0 s** 与 **2.0 s** 开始
+    （30 fps → 区间宽度 = 1/30 s）。
+
+    **若把「组起点」改成「组中点」或「组终点」**，这条立刻变红。
+    """
+    candidates = detect_eight_count_candidates(_beat_grid(), fps=FPS)
+
+    assert len(candidates) == 2
+    assert candidates[0].start == pytest.approx(0.0)
+    assert candidates[0].end == pytest.approx(1.0 / FPS)
+    assert candidates[1].start == pytest.approx(2.0)
+    assert candidates[1].detail["index"] == 2
+    assert candidates[1].detail["beat_start"] == 4
+    assert candidates[1].detail["beat_end"] == 7
+
+
+# ------------------------------------------------- ④ 段落候选
+
+
+def test_a_section_candidate_appears_when_the_facing_sector_changes() -> None:
+    """**段落候选**：**8 点扇区**变了 → 那一帧是候选。
+
+    ⚠️ **手算**：朝向 0 rad → 扇区 0（1 点）；朝向 +π/2（面朝 +X）→ 扇区 6（**7 点**）
+    → 第 2 帧扇区变了 → 候选落在 **第 2 帧** = 2/30 s。
+
+    **若把判据改成「角度变化超过 10°」**，这条立刻变红。
+    """
+    candidates = detect_section_candidates(
+        (0.0, 0.0, math.pi / 2, math.pi / 2),
+        fps=FPS,
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].kind == CANDIDATE_SECTION
+    assert candidates[0].start == pytest.approx(2.0 / FPS)
+    assert candidates[0].detail["from_sector"] == 0
+    assert candidates[0].detail["to_sector"] == 6
+    assert candidates[0].detail["from_label"] == "1点"
+    assert candidates[0].detail["to_label"] == "7点"
+
+
+def test_no_section_candidate_appears_while_the_sector_stays_the_same() -> None:
+    """**负控制**：扇区**没变** → **不许**产出段落候选。
+
+    ⚠️ 角度在 1 点扇区内摆了 ±20°（**没跨扇区**）→ **不是**段落边界
+    → 教学要的是**离散方位**（R12）→ 扇区内的抖动不该切段。
+
+    **若把判据改成「角度一变就切段」**，这条立刻变红。
+    """
+    candidates = detect_section_candidates(
+        (0.0, math.radians(20.0), math.radians(-20.0)),
+        fps=FPS,
+    )
+
+    assert candidates == ()
+
+
+def test_a_missing_facing_does_not_create_a_section_candidate() -> None:
+    """**负控制**：朝向**解算不出来**（`None`）的帧**不算**扇区变化。
+
+    ⚠️ 「解算不出来」≠ 「朝向变了」→ 不许拿它切段。
+
+    **若把 `None` 当成「扇区 0」**，这条立刻变红。
+    """
+    candidates = detect_section_candidates(
+        (0.0, None, None, math.pi / 2),
+        fps=FPS,
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].start == pytest.approx(3.0 / FPS)
+
+
+# ------------------------------------------------- ⑤ 队形变化点候选
+
+
+def test_the_formation_change_candidates_use_the_written_threshold() -> None:
+    """**队形变化点候选**：与**上一个锚点**的水平距离 **≥ 阈值** → 该帧是候选。
+
+    ⚠️ **手算**：阈值 = `FORMATION_SHIFT_THRESHOLD_M`（0.5 m）；
+    走位 (0,0) → (0.1,0) → (0.6,0) → (1.2,0)：
+    第 1 帧距锚点 0.1 m（< 0.5 → **不是**候选）、
+    第 2 帧距锚点 0.6 m（≥ 0.5 → 候选，锚点挪到 (0.6, 0)）、
+    第 3 帧距**新锚点** 0.6 m（≥ 0.5 → 又一个候选）。
+
+    **若把阈值写成 0.05 m**，这条立刻变红。
+    """
+    candidates = detect_formation_change_candidates(
+        ((0.0, 0.0), (0.1, 0.0), (0.6, 0.0), (1.2, 0.0)),
+        fps=FPS,
+    )
+
+    assert len(candidates) == 2
+    assert candidates[0].start == pytest.approx(2.0 / FPS)
+    assert candidates[0].detail["shift_m"] == pytest.approx(0.6)
+    assert candidates[1].start == pytest.approx(3.0 / FPS)
+    assert candidates[1].detail["from"] == (0.6, 0.0)
+
+
+def test_a_walk_that_stays_inside_the_threshold_yields_no_candidate() -> None:
+    """**负控制**：走位**一直小于**阈值 → **不许**产出队形变化点。
+
+    ⚠️ 「站姿微动」不是「队形变了」→ 噪声不该变成教学标记。
+
+    **若把阈值写成 0.001 m**，这条立刻变红。
+    """
+    candidates = detect_formation_change_candidates(
+        ((0.0, 0.0), (0.1, 0.0), (0.2, 0.0)),
+        fps=FPS,
+    )
+
+    assert candidates == ()
+
+
+# ------------------------------------------------- ⑥ 低置信度段候选
+
+
+def test_the_low_confidence_candidates_merge_contiguous_frames() -> None:
+    """**低置信度段候选**：连续帧**合并成一段**（不是一帧一条）。
+
+    ⚠️ **手算**：自洽性检查报了第 3 ~ 4 帧 → 一段区间 **[3/30, 5/30)**；
+    第 7 帧缺一个关节 → 另一段 **[7/30, 8/30)**。
+
+    **若不合并**（一帧一条），这条立刻变红。
+    """
+    frames = list(_frames(8))
+    frames[7] = _joint_frame(missing=("l_ankle",))
+
+    candidates = detect_low_confidence_candidates(
+        _report(),
+        frames,
+        fps=FPS,
+    )
+
+    issue_candidates = [item for item in candidates if item.reason == "confidence_issue"]
+    joint_candidates = [item for item in candidates if item.reason == "low_joint_confidence"]
+    assert len(issue_candidates) == 1
+    assert issue_candidates[0].start == pytest.approx(3.0 / FPS)
+    assert issue_candidates[0].end == pytest.approx(5.0 / FPS)
+    assert len(joint_candidates) == 1
+    assert joint_candidates[0].start == pytest.approx(7.0 / FPS)
+    assert joint_candidates[0].end == pytest.approx(8.0 / FPS)
+
+
+def test_a_frame_whose_joint_confidence_is_low_becomes_a_low_confidence_candidate() -> None:
+    """**低置信度段候选**：关节**存在**但可信度**低** → 同样进候选。
+
+    ⚠️ 「缺失」与「可信度低」是**两件事** → 两条判据都要在。
+
+    **若把可信度判据删掉**，这条立刻变红。
+    """
+    frames = list(_frames(3))
+    frames[1] = _joint_frame(low=("l_knee",))
+
+    candidates = detect_low_confidence_candidates(ConfidenceReport(), frames, fps=FPS)
+
+    assert len(candidates) == 1
+    assert candidates[0].reason == "low_joint_confidence"
+    assert candidates[0].start == pytest.approx(1.0 / FPS)
+
+
+# ------------------------------------------------- ⑦ 确定性 / 全局帧基准 / 硬约束
+
+
+def test_two_runs_produce_byte_identical_candidates() -> None:
+    """**确定性**：同一输入跑两次 → **逐字节**相同（没有时钟、没有随机）。
+
+    ⚠️ **为什么这条要紧**：候选集会被写进作业记录、还会驱动 UI →
+    同一段素材**两次处理**给出**不同的候选** → 用户「怎么又变了」→ 信任崩塌。
+
+    **若在候选生成里引入时间戳 / 随机数 / 无序集合遍历**，这条立刻变红。
+    """
+    kwargs = {
+        "beat_grid": _beat_grid(),
+        "facings": (0.0, 0.0, math.pi / 2, math.pi / 2, math.pi, math.pi),
+        "roots": ((0.0, 0.0), (0.0, 0.0), (0.9, 0.0), (0.9, 0.0), (1.8, 0.0), (1.8, 0.0)),
+        "confidence_report": _report(),
+        "frames": _frames(6),
+        "fps": FPS,
+    }
+
+    first = build_candidates(**kwargs).to_job_dict()
+    second = build_candidates(**kwargs).to_job_dict()
+
+    assert json.dumps(first, ensure_ascii=False, sort_keys=True) == json.dumps(
+        second, ensure_ascii=False, sort_keys=True
+    )
+
+
+def test_the_candidate_times_use_the_global_frame_base() -> None:
+    """**全局帧基准**：中途入场（`start_index > 0`）的成员 → 秒值**先加偏移**。
+
+    ⚠️ **为什么**：包内登记的时间是**绝对秒**，由**全局帧号**换算
+    （`AGENTS.md` §3.3）→ 拿段内局部下标当帧号 → 登记落在**错误的时间窗**
+    → 读侧还原出的不是那几帧 → **假红 / 假绿，且不报错**。
+
+    **若把 `start_index` 忽略掉**，这条立刻变红。
+    """
+    candidates = detect_section_candidates(
+        (0.0, 0.0, math.pi / 2),
+        fps=FPS,
+        start_index=50,
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].start == pytest.approx(52.0 / FPS)
+    assert candidates[0].detail["global_frame"] == 52
+
+
+def test_a_zero_length_candidate_interval_is_refused() -> None:
+    """**硬约束**：候选的区间**不许**为零长度（`start < end`）。
+
+    ⚠️ 与「零长度覆盖区间不合法」**同口径**（共享层硬校验 ⑦）→
+    候选自己**不许**造出那种区间。
+
+    **若把 `Candidate.__post_init__` 的检查去掉**，这条立刻变红。
+    """
+    with pytest.raises(CandidateError):
+        Candidate(kind=CANDIDATE_SECTION, start=1.0, end=1.0, reason="facing_sector_change")
+
+
+def test_a_non_positive_frame_rate_is_refused() -> None:
+    """**硬约束**：帧率必须是**正整数**（帧 → 秒的换算依赖它）。
+
+    **若把帧率校验去掉**，这条立刻变红。
+    """
+    with pytest.raises(CandidateError):
+        detect_eight_count_candidates(_beat_grid(), fps=0)
+
+
+def test_the_candidates_module_reads_neither_the_clock_nor_randomness() -> None:
+    """**确定性守卫（源码级）**：候选模块**不许**读时钟 / 随机数。
+
+    ⚠️ 「候选集可复现」这条性质**必须自己守着** —— 否则某天有人「顺手加个时间戳」
+    → 两条确定性用例**照样绿**（它们只跑两遍）。
+
+    **若在 `candidates.py` 里 import `time` / `random` / `datetime`**，这条立刻变红。
+    """
+    source = CANDIDATES_SOURCE.read_text(encoding="utf-8")
+
+    for forbidden in ("import random", "import time", "from time import", "import datetime"):
+        assert forbidden not in source, f"候选模块不许用 {forbidden}（确定性）"
+
+
+def test_the_candidate_set_can_be_filtered_by_kind() -> None:
+    """**消费接口**：按类别取候选（保持排序）—— 标注台的候选抽屉按类别分组用。
+
+    **若把 `by_kind` 改成「无序返回」**，这条立刻变红。
+    """
+    candidates = build_candidates(
+        beat_grid=_beat_grid(),
+        facings=(0.0, 0.0, math.pi / 2, math.pi / 2),
+        roots=((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.2, 0.0)),
+        confidence_report=_report(),
+        frames=_frames(4),
+        fps=FPS,
+    )
+
+    eight_counts = candidates.by_kind(CANDIDATE_EIGHT_COUNT)
+    assert len(eight_counts) == 2
+    assert [item.start for item in eight_counts] == sorted(item.start for item in eight_counts)
+    assert candidates.by_kind("no_such_kind") == ()
