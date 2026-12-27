@@ -82,6 +82,38 @@ def test_the_database_refuses_an_out_of_range_job_progress(tmp_path: Path) -> No
         conn.execute(sql, params)
 
 
+def test_the_database_refuses_an_illegal_job_source_kind(tmp_path: Path) -> None:
+    """**`jobs.source_kind` 的 CHECK**（取值机 = `url` / `local`）。
+
+    ⚠️ **反例**：把这条 CHECK 删掉 → 直插 `telegram` **被接受**（不报错）→ 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    sql, params = _job_insert(source_kind="telegram")
+    with db.session(db_path) as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute(sql, params)
+
+
+def test_the_database_refuses_an_out_of_range_material_stage_rotation(tmp_path: Path) -> None:
+    """**`materials.stage_rotation` 的 CHECK**（取值域 = ±2π）。
+
+    ⚠️ **为什么**：它是**机位角**（`AGENTS.md` §3.1）→ 写坏 = **8 点方位系统性错位且不报错**。
+    ⚠️ **反例**：把这条 CHECK 删掉 → 直插 `999.0` **被接受**（不报错）→ 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    with db.session(db_path) as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
+            " license_evidence, reviewer, reviewed_at, source_captured_at, stage_rotation,"
+            " created_at)"
+            " VALUES ('m1__song__edit01', 'song', 'fancam', 'draft',"
+            " 'materials/m1__song__edit01', 'https://example.com/src', 'owned', 'license/a.eml',"
+            " 'tester', ?, ?, 999.0, ?)",
+            (NOW, NOW, NOW),
+        )
+
+
 def test_the_database_refuses_an_illegal_material_status(tmp_path: Path) -> None:
     """**`materials.status` 的 CHECK**（法务状态位：`published` / `taken_down` 必须在其中）。"""
     db_path = tmp_path / "tool.db"

@@ -13,7 +13,9 @@
 
 （字段以**方案 §5.4** 为准；§6.1 的额外字段以「+」标出。）
 
-⚠️ **取值机写进库里的 CHECK 约束** → **不可能**存进非法值（不止靠应用层自觉）。
+⚠️ **受控列的取值机写进库里的 CHECK 约束** → **不可能**存进非法值（不止靠应用层自觉）。
+（审计 **BC3** · P3：**受控列 = 应用层有取值机的列** → 每一列都要有 CHECK
+→ `jobs.source_kind` 与 `materials.stage_rotation` 原来**漏了** → 本版补上。）
 ⚠️ **stage 机的并发保护**（审计 **BA4**）：`jobs.stage` 的回写走**比较并交换**
 （`UPDATE … WHERE id = ? AND stage = ?` + **检查受影响行数**）→ 并发回退**影响 0 行**
 → **当场拒绝**（不是静默覆盖）。
@@ -44,6 +46,9 @@ def _in_clause(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({joined})"
 
 
+#: **一整圈**（弧度）—— `materials.stage_rotation` 的取值域是 ±2π。
+_TWO_PI: Final[float] = 6.283185307179586
+
 #: `jobs.stage` 的取值机（**有序**；与 `tool_api.stages.STAGES` 同值 —— 库里写死一份，
 #: 免得 CHECK 约束与 Python 侧的取值机各写一遍）。
 _STAGES: Final[tuple[str, ...]] = (
@@ -61,7 +66,7 @@ SCHEMA: Final[str] = f"""
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '',
-    source_kind TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK ({_in_clause("source_kind", ("url", "local"))}),
     source TEXT NOT NULL,
     queue TEXT NOT NULL CHECK ({_in_clause("queue", ("inference", "export"))}),
     status TEXT NOT NULL CHECK (
@@ -91,7 +96,9 @@ CREATE TABLE IF NOT EXISTS materials (
     reviewed_at TEXT NOT NULL,
     source_kind TEXT,
     source_captured_at TEXT NOT NULL,
-    stage_rotation REAL NOT NULL DEFAULT 0,
+    stage_rotation REAL NOT NULL DEFAULT 0 CHECK (
+        stage_rotation >= -{_TWO_PI} AND stage_rotation <= {_TWO_PI}
+    ),
     created_at TEXT NOT NULL,
     published_at TEXT
 );
@@ -123,7 +130,8 @@ def connect(db_path: Path) -> sqlite3.Connection:
     """打开一个 SQLite 连接（**自动提交模式** + 行字典 + 忙等超时）。
 
     ⚠️ **`isolation_level=None`** = **自动提交** → 多语句操作由调用方**显式**开事务
-    （队列领取必须 `BEGIN IMMEDIATE` → 见 `repository.claim_next_job`）。
+    （本实现**照用** `BEGIN IMMEDIATE` 作**额外的加锁保险** —— 原子性的关键是那一条
+    `UPDATE … RETURNING` → 见 `repository.claim_next_job`）。
 
     :param db_path: 库文件路径
     :returns: 连接

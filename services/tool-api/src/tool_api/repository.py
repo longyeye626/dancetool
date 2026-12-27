@@ -75,6 +75,10 @@ __all__ = [
 
 #: **审核字段**（`AGENTS.md` §5 规则 4 的落库位置；**缺一不许登记**）。
 #: ⚠️ **这一份是唯一真相源**（登记层按它逐条检查 → 规格改了立刻要改这里）。
+#: 📌 **§5 规则 4 的**六项**逐项在列**（审计 **BC2** · P3）：
+#: 来源 URL `source_url` / 获取日期 `source_captured_at` / 授权凭证位置 `license_evidence`
+#: / 审核人 `reviewer` / 审核日期 `reviewed_at` / **版本类型 `version_type`**。
+#: ⚠️ `license`（许可）**不在**那六项里 → 它是**额外**的一项（许可未知不许登记 → 单独拒）。
 REVIEW_FIELDS: tuple[str, ...] = (
     "source_url",
     "license",
@@ -82,6 +86,7 @@ REVIEW_FIELDS: tuple[str, ...] = (
     "source_captured_at",
     "reviewer",
     "reviewed_at",
+    "version_type",
 )
 
 
@@ -462,6 +467,9 @@ def register_material(
         "source_captured_at": source_captured_at,
         "reviewer": reviewer,
         "reviewed_at": reviewed_at,
+        # ⚠️ **版本类型也在必填之列**（`AGENTS.md` §5 规则 4 的六项之一 · 审计 **BC2**）：
+        # 旧写法漏了它 → 空串登记成功 → 与素材 id 里的版本段**不一致**（**不报错**）。
+        "version_type": version_type,
     }
     for field in REVIEW_FIELDS:
         if not str(review_values.get(field) or "").strip():
@@ -611,6 +619,9 @@ def takedown_materials(
     → **投诉素材没下架**。**库状态不许与报告不一致**。
     ⚠️ **失败语义**：任一 id 不存在 → **整批回滚** → 抛 `MaterialNotFoundError`
     → API 层转 **404**，**明细里逐条列出失败的 id**（**不是**「一条都没成功」这种空话）。
+    ⚠️ **每条 UPDATE 都要查受影响行数**（审计 **BC5** · P3）：并发下另一连接在
+    「查全部存在」与「逐条改」**之间**删掉了一条 → 那条 UPDATE **影响 0 行**
+    → **当场抛错** → 整批回滚 → **`count` 不虚报**（库状态与报告一致）。
 
     :param conn: 数据库连接
     :param material_ids: 要下架的素材 id 列表
@@ -626,7 +637,15 @@ def takedown_materials(
                 "素材不存在：" + "、".join(missing) + "（**整批未生效** · 审计 BA1）"
             )
         for material_id in material_ids:
-            conn.execute("UPDATE materials SET status = 'taken_down' WHERE id = ?", (material_id,))
+            cursor = conn.execute(
+                "UPDATE materials SET status = 'taken_down' WHERE id = ?", (material_id,)
+            )
+            # ⚠️ **检查受影响行数**（审计 **BC5** · P3）：并发下这一条可能已经被别的连接删掉
+            # → UPDATE **影响 0 行** → **当场抛错** → 整批回滚 → **`count` 不虚报**。
+            if cursor.rowcount == 0:
+                raise MaterialNotFoundError(
+                    f"素材不存在：{material_id}（**整批未生效** · 审计 BC5：并发下已被删掉）"
+                )
     except BaseException:
         conn.execute("ROLLBACK")
         raise

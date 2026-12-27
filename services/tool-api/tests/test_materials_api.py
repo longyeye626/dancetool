@@ -11,13 +11,15 @@
 from __future__ import annotations
 
 import base64
+import inspect
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from pipeline.store import Workspace
-from tool_api import Settings
+from tool_api import Settings, repository
 from tool_api.models import MaterialRegister
 
 
@@ -244,5 +246,125 @@ def test_the_repository_refuses_a_registration_without_the_capture_date(
             reviewer=material_payload["reviewer"],
             reviewed_at=material_payload["reviewed_at"],
             source_captured_at="",
+            now="2026-12-27T12:00:00+00:00",
+        )
+
+
+def test_the_batch_takedown_runs_inside_one_transaction() -> None:
+    """**批量下架包在**一个事务**里**（审计 **BC5** · P3 · **事务层**）。
+
+    ⚠️ **为什么要有源码级断言**：行为级用例守的是「整批不生效」，
+    而真正让那条用例变红的是「先查后改」的**次序** → **只去掉事务**（保留次序）
+    → 行为级用例**照样绿**（审计方实测：**存活**）→ **事务那一层无人守**
+    → 这一条用**源码级断言**把它钉住。
+
+    ⚠️ **反例**：把 `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` 三行删掉 → 本用例**红**。
+    """
+    source = inspect.getsource(repository.takedown_materials)
+    assert '"BEGIN IMMEDIATE"' in source, "批量下架必须包在 BEGIN IMMEDIATE 事务里（审计 BC5）"
+    assert '"COMMIT"' in source, "批量下架必须有 COMMIT（审计 BC5）"
+    assert '"ROLLBACK"' in source, "批量下架失败时必须 ROLLBACK（审计 BC5）"
+
+
+def test_the_batch_takedown_refuses_to_overstate_the_count(
+    client: TestClient,
+    settings: Settings,
+    material_payload: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**受影响行数 0 → 当场抛错 → 整批回滚 → count 不虚报**（审计 **BC5** · P3）。
+
+    ⚠️ **怎么制造「查得到、改的时候已经没了」**：批量下架跑在 `BEGIN IMMEDIATE` 里
+    → **别的写者**（另一个连接）**物理上**改不动它（写锁挡着）→ 所以这里用
+    **同一个连接**在「查全部存在」与「逐条改」**之间**把那一行删掉
+    → **确定性地**制造出同一路 → 守的正是「UPDATE 影响 0 行 → 当场抛错 → 整批回滚」。
+
+    ⚠️ **反例 ①**：把「检查受影响行数」那一段删掉 → 那条被删掉的**静默跳过**
+    → **另一条已经落库**（整批不生效没保住）→ 本用例**红**。
+    ⚠️ **反例 ②**：把事务去掉（保留行数检查）→ 失败前的 UPDATE **已自动提交**
+    → **另一条留在库里被下架** → 本用例**红**。
+    """
+    from tool_api import db
+    from tool_api.repository import MaterialNotFoundError, takedown_materials
+
+    client.post("/api/materials", json=material_payload)
+    second = dict(material_payload)
+    second["id"] = "sample_song__fancam__edit02"
+    client.post("/api/materials", json=second)
+    first_id = material_payload["id"]
+    second_id = second["id"]
+
+    original = repository.get_material
+    state = {"deleted": False}
+
+    def patched(conn: sqlite3.Connection, material_id: str) -> dict[str, Any] | None:
+        row = original(conn, material_id)
+        # 「查全部存在」之后、「逐条改」之前 → 那一行**没了**（只删一次）
+        if material_id == second_id and not state["deleted"]:
+            state["deleted"] = True
+            conn.execute("DELETE FROM materials WHERE id = ?", (material_id,))
+        return row
+
+    monkeypatch.setattr(repository, "get_material", patched)
+
+    with db.session(settings.db_path) as conn, pytest.raises(MaterialNotFoundError):
+        takedown_materials(conn, [first_id, second_id], now="2026-12-27T12:00:00+00:00")
+
+    with db.session(settings.db_path) as conn:
+        survivor = repository.get_material(conn, first_id)
+    assert survivor is not None
+    assert survivor["status"] == "draft", "整批失败却改了库 → count 与事实不符（审计 BC5）"
+
+
+def test_the_repository_checks_every_review_field_of_the_red_line() -> None:
+    """**`AGENTS.md` §5 规则 4 的六项 → 仓储层逐项必填**（审计 **BC2** · P3）。
+
+    📌 **六项**（逐项列出来 → 不许靠记忆）：来源 URL `source_url` / 获取日期 `source_captured_at`
+    / 授权凭证位置 `license_evidence` / 审核人 `reviewer` / 审核日期 `reviewed_at`
+    / **版本类型 `version_type`**。
+    （`license` **不在**那六项里 → 它是**额外**的一项：许可未知不许登记 → 单独拒。）
+
+    ⚠️ **反例**：把 `REVIEW_FIELDS` 里的任意一项删掉 → 本用例**红**。
+    """
+    from tool_api.repository import REVIEW_FIELDS
+
+    six = {
+        "source_url",
+        "source_captured_at",
+        "license_evidence",
+        "reviewer",
+        "reviewed_at",
+        "version_type",
+    }
+    missing = six - set(REVIEW_FIELDS)
+    assert not missing, f"§5 规则 4 的六项在仓储层漏了：{sorted(missing)}"
+
+
+def test_the_repository_refuses_a_registration_without_the_version_type(
+    client: TestClient, settings: Settings, material_payload: dict[str, str]
+) -> None:
+    """**仓储层也拒「缺版本类型」**（审计 **BC2** · P3）。
+
+    ⚠️ **反例**：把 `version_type` 从 `REVIEW_FIELDS` 里去掉 → **空串登记成功**（不报错）
+    → 库里 `version_type` 为空 → 与素材 id 里的版本段**不一致** → 本用例**红**。
+    """
+    from tool_api import db
+    from tool_api.repository import ReviewFieldMissingError, register_material
+
+    workspace = Workspace(root=settings.workspace_root)
+    with pytest.raises(ReviewFieldMissingError), db.session(settings.db_path) as conn:
+        register_material(
+            conn,
+            workspace=workspace,
+            material_id=material_payload["id"],
+            song=material_payload["song"],
+            version_type="",
+            source_url=material_payload["source_url"],
+            license=material_payload["license"],
+            license_evidence_filename=material_payload["license_evidence_filename"],
+            license_evidence_base64=material_payload["license_evidence_base64"],
+            reviewer=material_payload["reviewer"],
+            reviewed_at=material_payload["reviewed_at"],
+            source_captured_at=material_payload["source_captured_at"],
             now="2026-12-27T12:00:00+00:00",
         )

@@ -65,15 +65,18 @@ def _split_top_level(body: str) -> list[str]:
     return parts
 
 
-def _plan_tables() -> dict[str, tuple[list[str], bool, str]]:
-    """从计划 §6.1 的 SQL 块里读出**表 → （列 · 是否尚未实现 · 表后面的说明）**。
+def _plan_tables() -> dict[str, dict[str, object]]:
+    """从计划 §6.1 的 SQL 块里读出**每张表的列规格**。
 
-    :returns: 表名 → （列名列表 · 是否尚未实现 · 尾部说明）
+    📌 **每列三样东西**：列名 · **是否 NOT NULL** · **列后面的注释**（取值域写在那里）
+    —— 审计 **BC4** · P3：守卫**只比列名** → 守不住「必填列被建成可空」。
+
+    :returns: 表名 → {columns · notnull · comments · pending · tail}
     """
     text = _plan_text()
     section = text.split("### 6.1 SQLite 表", 1)[1].split("### 6.2", 1)[0]
     block = section.split("~~~sql", 1)[1].split("~~~", 1)[0]
-    tables: dict[str, tuple[list[str], bool, str]] = {}
+    tables: dict[str, dict[str, object]] = {}
     index = 0
     while True:
         match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", block[index:])
@@ -93,24 +96,107 @@ def _plan_tables() -> dict[str, tuple[list[str], bool, str]]:
                     end = position
                     break
         body = block[open_paren + 1 : end]
-        # ⚠️ **列名解析前必须先剥掉 `--` 行注释**（计划里的注释写在列后面 →
-        # 不剥的话，注释会粘到**下一列**的名字上 → 解析出根本不存在的列）。
-        body = "\n".join(
-            line if line.find("--") == -1 else line[: line.find("--")] for line in body.splitlines()
-        )
         line_end = block.find("\n", end)
         tail = block[end + 1 : line_end if line_end != -1 else len(block)]
         columns: list[str] = []
-        for part in _split_top_level(body):
-            tokens = part.strip().split()
-            if not tokens:
-                continue
-            if tokens[0].upper() in {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}:
-                continue
-            columns.append(tokens[0])
-        tables[name] = (columns, "尚未实现" in tail, tail.strip())
+        notnull: dict[str, bool] = {}
+        comments: dict[str, str] = {}
+        # ⚠️ **逐行处理**：一行里可能有**多列**（`source_url TEXT NOT NULL, source_kind TEXT`）
+        # → 注释挂在**那一行**上 → **先剥注释、再切顶层逗号**（不剥的话，
+        # 注释会粘到**下一列**的名字上 → 解析出根本不存在的列）。
+        for line in body.splitlines():
+            code, _, comment = line.partition("--")
+            for part in _split_top_level(code):
+                tokens = part.strip().split()
+                if not tokens:
+                    continue
+                if tokens[0].upper() in {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}:
+                    continue
+                columns.append(tokens[0])
+                notnull[tokens[0]] = "NOT NULL" in " ".join(tokens).upper()
+                comments[tokens[0]] = comment.strip()
+        tables[name] = {
+            "columns": columns,
+            "notnull": notnull,
+            "comments": comments,
+            "pending": "尚未实现" in tail,
+            "tail": tail.strip(),
+        }
         index = end + 1
     return tables
+
+
+def _plan_domain(comment: str) -> set[str] | None:
+    """从计划 §6.1 的**列注释**里读出**枚举取值域**。
+
+    ⚠️ **只认「以 `|` 分隔的枚举」**（如 `queued|running|done|failed|canceled`）；
+    其余注释（散文、取值域区间、中文说明）→ `None`（**不是**枚举）。
+
+    :param comment: 列注释
+    :returns: 取值集合（不是枚举时为 `None`）
+    """
+    tokens = comment.split()
+    run: list[str] = []
+    for token in tokens:
+        if re.fullmatch(r"[A-Za-z0-9_|]+", token):
+            run.append(token)
+        else:
+            break
+    if not run:
+        return None
+    joined = " ".join(run)
+    if "|" not in joined:
+        return None
+    values = {value.strip() for value in joined.split("|") if value.strip()}
+    return values or None
+
+
+def _table_body(sql: str) -> str:
+    """取 `CREATE TABLE` 语句的**括号内**部分。
+
+    :param sql: 建表语句
+    :returns: 括号内的文本
+    """
+    open_paren = sql.index("(")
+    depth = 0
+    for position in range(open_paren, len(sql)):
+        char = sql[position]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return sql[open_paren + 1 : position]
+    return sql[open_paren + 1 :]
+
+
+def _db_enum_domains(connection: sqlite3.Connection, table: str) -> dict[str, set[str]]:
+    """库里某张表的**枚举型 CHECK**（列名 → 取值集合）。
+
+    ⚠️ **只取 `IN (...)` 形式**：范围型 CHECK（`progress` / `stage_rotation`）
+    **不是**枚举 → 由各自的取值域断言守（见 `test_value_domains.py`）。
+
+    :param connection: 数据库连接
+    :param table: 表名
+    :returns: 列名 → 取值集合
+    """
+    row = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    if row is None or row["sql"] is None:
+        return {}
+    domains: dict[str, set[str]] = {}
+    for definition in _split_top_level(_table_body(str(row["sql"]))):
+        tokens = definition.strip().split()
+        if not tokens:
+            continue
+        match = re.search(r"IN \(([^)]*)\)", definition)
+        if match is None:
+            continue
+        values = set(re.findall(r"'([^']*)'", match.group(1)))
+        if values:
+            domains[tokens[0]] = values
+    return domains
 
 
 def _db_columns(connection: sqlite3.Connection, table: str) -> list[str]:
@@ -135,7 +221,9 @@ def test_the_plan_and_the_code_agree_on_every_column(tmp_path: Path) -> None:
     with db.session(db_path) as connection:
         for table in IMPLEMENTED_TABLES:
             assert table in planned, f"计划 §6.1 里找不到表 {table}"
-            columns, pending, _ = planned[table]
+            spec = planned[table]
+            columns = spec["columns"]
+            pending = spec["pending"]
             assert not pending, f"表 {table} 在计划里被标成「尚未实现」"
             actual = _db_columns(connection, table)
             missing = [column for column in columns if column not in actual]
@@ -167,7 +255,9 @@ def test_every_table_the_plan_mentions_is_either_built_or_registered_as_pending(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         }
-    for table, (_columns, pending, tail) in planned.items():
+    for table, spec in planned.items():
+        pending = spec["pending"]
+        tail = spec["tail"]
         if table in built:
             assert not pending, f"表 {table} 已经建好，计划 §6.1 却还标着「尚未实现」"
             continue
@@ -177,6 +267,72 @@ def test_every_table_the_plan_mentions_is_either_built_or_registered_as_pending(
         for task_id in task_ids:
             assert task_id in unfinished, f"表 {table} 指向的任务号 {task_id} 不是未完成的任务"
             assert task_id not in finished, f"表 {table} 指向的任务号 {task_id} 已经关闭"
+
+
+def test_the_plan_and_the_code_agree_on_every_column_nullability(tmp_path: Path) -> None:
+    """**可空性逐项一致**（审计 **BC4** · P3）：计划 §6.1 的 `NOT NULL` ↔ 库的 `notnull`。
+
+    ⚠️ **为什么**：§6.1 自己写着「**审核字段必填** → 缺任一 → **拒绝登记**」，
+    而同一节的 SQL 块却把**七个必填列**写成**可空** → 两层各说各话（**不报错**）
+    → 照 §6.1 建表 → 「获取日期」的病灶（审计 **BA2**）**原地复活**。
+
+    ⚠️ **反例**：把计划 §6.1 里的 `materials.source_captured_at` 改成可空
+    → 本用例**红**（**规格改对**也会红 —— 这正是「只比列名」的守卫看不见的那一面）。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    planned = _plan_tables()
+    with db.session(db_path) as connection:
+        for table in IMPLEMENTED_TABLES:
+            spec = planned[table]
+            planned_notnull = spec["notnull"]
+            rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+            for row in rows:
+                column = str(row["name"])
+                assert column in planned_notnull, f"计划 §6.1 里找不到列 {table}.{column}"
+                assert bool(row["notnull"]) == planned_notnull[column], (
+                    f"{table}.{column} 的可空性不一致：计划 NOT NULL = {planned_notnull[column]}"
+                    f" · 代码 notnull = {bool(row['notnull'])}"
+                )
+
+
+def test_the_plan_and_the_code_agree_on_every_value_domain(tmp_path: Path) -> None:
+    """**取值域逐项一致**（审计 **BC4** · P3）：计划 §6.1 的枚举注释 ↔ 库里的 CHECK。
+
+    ⚠️ **双向**：计划里写了取值域 → 库里**必须**有对应的 CHECK；
+    库里有枚举 CHECK → 计划里**必须**写同一个取值域。
+
+    ⚠️ **反例 ①**：把 `jobs.source_kind` 的 CHECK 删掉 → 计划里的 `url | local` 变成**空头支票**
+    → 本用例**红**。
+    ⚠️ **反例 ②**：把计划里的取值域改错 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    planned = _plan_tables()
+    with db.session(db_path) as connection:
+        for table in IMPLEMENTED_TABLES:
+            spec = planned[table]
+            comments = spec["comments"]
+            domains = _db_enum_domains(connection, table)
+            for column, comment in comments.items():
+                domain = _plan_domain(str(comment))
+                if domain is None:
+                    continue
+                assert column in domains, (
+                    f"{table}.{column} 在计划 §6.1 里写了取值域 {sorted(domain)}，库里却没有 CHECK"
+                )
+                assert domains[column] == domain, (
+                    f"{table}.{column} 的取值域不一致："
+                    f"计划 {sorted(domain)} vs 库 {sorted(domains[column])}"
+                )
+            for column, values in domains.items():
+                domain = _plan_domain(str(comments.get(column, "")))
+                assert domain is not None, (
+                    f"{table}.{column} 在库里有枚举 CHECK {sorted(values)}，但计划 §6.1 没写取值域"
+                )
+                assert domain == values, (
+                    f"{table}.{column} 的取值域不一致：计划 {sorted(domain)} vs 库 {sorted(values)}"
+                )
 
 
 def test_the_stage_rotation_stays_within_one_turn(
