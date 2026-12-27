@@ -45,6 +45,7 @@ from pipeline.transform import to_world
 from source_guards import (
     ROTATION_PATTERN,
     SRC_DIR,
+    assert_legal_python,
     assert_no_identifier_matching,
     assert_no_imported_module,
     assert_no_rotation_entry,
@@ -257,7 +258,7 @@ def test_the_root_track_facing_is_not_the_full_track_offset() -> None:
     → 把 full 轨的偏移量用到 root 轨上 → 读侧**多读/少读一个 float** → 朝向**整段错位**
     → **不报错**。
 
-    **若在 `formation.py` 里写下数字 77**（full 轨的 stride），这条立刻变红。
+    **若在 formation.py 里写下数字 77**（full 轨的 stride），这条立刻变红。
     """
     track = build_root_track(member_id="a", roots=[(1.0, 2.0)], facings=[0.5], source=MANUAL_SOURCE)
     sample = track.samples[0]
@@ -270,9 +271,6 @@ def test_the_root_track_facing_is_not_the_full_track_offset() -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, int)
     }
     assert 77 not in numbers, "full 轨的 stride（77）不许出现在 root 轨的模块里"
-
-
-# ------------------------------------------------- ⑥ scale 自洽
 
 
 def test_the_root_does_not_multiply_the_scale_again() -> None:
@@ -304,45 +302,136 @@ def test_the_root_does_not_multiply_the_scale_again() -> None:
 # ------------------------------------------------- ⑦ start_index 的全局帧基准
 
 
+def _root_from_hips_names(tree: ast.AST) -> set[str]:
+    """本文件里**指向** `root_from_hips` 的**名字**（含**导入别名**）。
+
+    ⚠️ **为什么别名也要认**（第四十九轮 **AV4**）：审计实测三种回灌写法
+    （**别名** / **`**kwargs`** / **元组**）**全部存活** → 只认**字面名**不够。
+
+    :param tree: 已解析的语法树
+    :returns: 名字集合（含 `root_from_hips` 本身）
+    """
+    names: set[str] = {"root_from_hips"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "root_from_hips":
+                    names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.endswith("root_from_hips"):
+                    names.add(alias.asname or alias.name.split(".")[-1])
+    return names
+
+
+def _is_call_to(node: ast.AST, names: set[str]) -> bool:
+    """某个表达式是不是**对给定名字的调用**。
+
+    :param node: 表达式
+    :param names: 名字集合
+    :returns: 是则 `True`
+    """
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in names
+    if isinstance(func, ast.Attribute):
+        return func.attr in names
+    return False
+
+
+def _contains_call(node: ast.AST, names: set[str]) -> bool:
+    """表达式**树里**有没有对给定名字的调用（**任意深度**）。
+
+    :param node: 表达式
+    :param names: 名字集合
+    :returns: 有则 `True`
+    """
+    return any(_is_call_to(child, names) for child in ast.walk(node))
+
+
+def _contains_name(node: ast.AST, names: set[str]) -> bool:
+    """表达式**树里**有没有用到给定名字（**任意深度**：元组 / 下标 / 字典都算）。
+
+    :param node: 表达式
+    :param names: 名字集合
+    :returns: 有则 `True`
+    """
+    return any(isinstance(child, ast.Name) and child.id in names for child in ast.walk(node))
+
+
 def _re_injection_sites(paths: Sequence[Path]) -> list[str]:
     """找出「把 `root_from_hips` 的产出**回灌**给 `to_world`」的位置（**AST 级**）。
 
-    ⚠️ 两种写法都算**回灌**：
+    ⚠️ **五种写法都算回灌**（第四十九轮 **AV4** 整改 —— 原判据只认两种）：
     ① **直接** `to_world(..., root=root_from_hips(...))`；
-    ② **赋值** `x = root_from_hips(...)` 之后 `to_world(..., root=x)`。
+    ② **赋值** `x = root_from_hips(...)` 之后 `to_world(..., root=x)`；
+    ③ **别名**：`from pipeline.formation import root_from_hips as _rfh` → `_rfh(...)`；
+    ④ **`**kwargs` 形式**：`to_world(frame, **{'root': root_from_hips(...)})`；
+    ⑤ **元组 / 下标**：`to_world(frame, root=(r[0], 0.0, r[2]))`（`r` 来自回灌）。
 
-    :param paths: 要扫描的源码文件
+    :param paths: 要扫描的源码文件（**递归**扫 → 子包也在范围内）
     :returns: 命中位置列表（**空列表** = 没有回灌）
     """
     sites: list[str] = []
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = _root_from_hips_names(tree)
         rebound: set[str] = set()
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-                call = node.value
-                if isinstance(call.func, ast.Name) and call.func.id == "root_from_hips":
+            if isinstance(node, ast.Assign):
+                if _contains_call(node.value, names):
                     for target in node.targets:
-                        if isinstance(target, ast.Name):
-                            rebound.add(target.id)
+                        rebound.update(_target_names(target))
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and node.value is not None
+                and _contains_call(node.value, names)
+            ):
+                rebound.update(_target_names(node.target))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            if not (isinstance(node.func, ast.Name) and node.func.id == "to_world"):
+            func = node.func
+            is_to_world = (isinstance(func, ast.Name) and func.id == "to_world") or (
+                isinstance(func, ast.Attribute) and func.attr == "to_world"
+            )
+            if not is_to_world:
                 continue
             for keyword in node.keywords:
+                if keyword.arg is None:
+                    # `**expr` 形式（kwargs）→ 字典里的值也要查
+                    if _contains_call(keyword.value, names):
+                        sites.append(
+                            f"{path.name}:{node.lineno}（kwargs 里含 root_from_hips 的调用）"
+                        )
+                    elif _contains_name(keyword.value, rebound):
+                        sites.append(f"{path.name}:{node.lineno}（kwargs 里含回灌后的名字）")
+                    continue
                 if keyword.arg != "root":
                     continue
-                value = keyword.value
-                if (
-                    isinstance(value, ast.Call)
-                    and isinstance(value.func, ast.Name)
-                    and value.func.id == "root_from_hips"
-                ):
-                    sites.append(f"{path.name}:{node.lineno}（直接回灌）")
-                elif isinstance(value, ast.Name) and value.id in rebound:
-                    sites.append(f"{path.name}:{node.lineno}（赋值后回灌）")
+                if _contains_call(keyword.value, names):
+                    sites.append(f"{path.name}:{node.lineno}（root 里含 root_from_hips 的调用）")
+                elif _contains_name(keyword.value, rebound):
+                    sites.append(f"{path.name}:{node.lineno}（root 里含回灌后的名字）")
     return sites
+
+
+def _target_names(target: ast.expr) -> list[str]:
+    """赋值目标里的**名字**（**解包**也算）。
+
+    :param target: 赋值目标
+    :returns: 名字列表
+    """
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for element in target.elts:
+            names.extend(_target_names(element))
+        return names
+    return []
 
 
 def test_the_root_read_back_from_a_world_frame_stays_in_world_coordinates() -> None:
@@ -422,7 +511,7 @@ def test_no_module_feeds_the_read_back_root_back_into_to_world() -> None:
 
     **若某个模块把 `root_from_hips(...)` 当作 `to_world` 的 `root`**，这条立刻变红。
     """
-    sites = _re_injection_sites(sorted(SRC_DIR.glob("*.py")))
+    sites = _re_injection_sites(sorted(SRC_DIR.rglob("*.py")))
     assert sites == [], f"root 不许回灌给 to_world（重复施加权 → 偏移叠加、不幂等）：{sites}"
 
 
@@ -454,14 +543,49 @@ def _assert_no_scale_identifier(path: Path) -> None:
     assert not hits, f"走位模块里不许出现 `scale`（root 的 x / z 已经是世界坐标）：{hits}"
 
 
-def _assert_root_from_hips_has_no_multiplication(path: Path) -> None:
-    """断言 `root_from_hips` 的返回路径**没有**任何乘法。
+def _assert_root_from_hips_has_no_arithmetic(path: Path) -> None:
+    """断言 `root_from_hips` 的函数体**没有任何算术 / 额外的调用 / 内联常数**。
 
     :param path: 源码文件路径
     :raises AssertionError: 命中时
     """
-    hits = _root_from_hips_multiplications(path)
-    assert not hits, f"root_from_hips 不许对 hips 的水平分量做乘法：{hits}"
+    hits = _root_from_hips_violations(path)
+    assert not hits, f"root_from_hips 不许对 hips 的水平分量做任何加工：{hits}"
+
+
+#: **从零构造**的最小反例模块（**不依赖源码锚点** —— 第四十九轮 **AV3** 整改）。
+#:
+#: ⚠️ **为什么不用 `source.replace(...)`**：原先的反例**依赖源码锚点** → 源码一改写
+#: 锚点就没了 → 反例变成「**锚点丢失**」的红，**看起来有牙、其实没牙**
+#: （审计方探针 `P6` 实测：失败信息是 `DID NOT RAISE AssertionError`）。
+_MINIMAL_ROOT_FROM_HIPS: str = (
+    "from __future__ import annotations\n"
+    "\n"
+    "from pipeline.formation import FormationError\n"
+    "\n"
+    "\n"
+    "def root_from_hips(world_frame):\n"
+    "    # 最小反例模块（**合法 Python**）。\n"
+    "    hips = world_frame[0]\n"
+    "    if hips is None:\n"
+    '        raise FormationError("hips 缺失")\n'
+    "    return (hips[0], 0.0, hips[2])\n"
+)
+
+
+def _write_minimal(path: Path, body: str) -> Path:
+    """把 `root_from_hips` 的返回语句换成给定源码，写成**合法 Python** 的最小模块。
+
+    :param path: 目标路径
+    :param body: 新的返回语句源码
+    :returns: 目标路径
+    """
+    path.write_text(
+        _MINIMAL_ROOT_FROM_HIPS.replace("    return (hips[0], 0.0, hips[2])\n", body),
+        encoding="utf-8",
+    )
+    assert_legal_python(path)
+    return path
 
 
 def _scale_identifiers(path: Path) -> set[str]:
@@ -482,19 +606,56 @@ def _scale_identifiers(path: Path) -> set[str]:
     return hits
 
 
-def _root_from_hips_multiplications(path: Path) -> list[str]:
-    """`root_from_hips` 函数体里的**乘法**（**AST 级** · 逐条源码）。
+#: `root_from_hips` 里**允许**调用的函数（其余一律算「越界加工」）。
+_ALLOWED_CALLS_IN_ROOT_FROM_HIPS: frozenset[str] = frozenset({"len", "FormationError"})
+
+#: `root_from_hips` 里**允许**出现的数值常量（其余一律算「内联常数」）。
+_ALLOWED_CONSTANTS_IN_ROOT_FROM_HIPS: frozenset[float] = frozenset({0.0})
+
+
+def _root_from_hips_violations(path: Path) -> list[str]:
+    """`root_from_hips` 函数体里的**违规**（**AST 级** · 逐条源码）。
+
+    ⚠️ **判据为什么是这三条**（第四十九轮 **AV3** 整改 —— 原判据有洞）：
+    原判据只查「**乘法**」→ 审计实测**三种绕过全部存活**：
+    ① **改名 + 除法**（`scaling_factor` / `/`）→ 判据 A（名为 `scale`）不命中、
+    判据 B（乘法）不命中；
+    ② **乘法藏进别的函数**（`_scaled(v) → v * 1.7`）→ 判据 B 只看 `root_from_hips`
+    的子树 → 不命中；
+    ③ **内联常数**（`/ 1.7`）→ 同 ①。
+
+    → 现在判据改成「**返回路径上不许有任何加工**」：
+    ① **任何二元运算**（乘 / 除 / 幂 / 加 / 减）→ 违规；
+    ② **任何函数调用**（除 `len` 与异常类构造）→ 违规（「乘法藏进别的函数」的入口）；
+    ③ **任何数值常量**（除 `0.0`）→ 违规（「内联常数」的入口）。
 
     :param path: 源码文件路径
-    :returns: 乘法表达式的源码列表（**空列表** = 没有乘法）
+    :returns: 违规项的源码列表（**空列表** = 没有违规）
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     hits: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "root_from_hips":
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.BinOp) and isinstance(inner.op, ast.Mult):
-                    hits.append(ast.unparse(inner))
+        if not isinstance(node, ast.FunctionDef) or node.name != "root_from_hips":
+            continue
+        for inner in ast.walk(node):
+            if isinstance(inner, ast.BinOp):
+                hits.append(f"二元运算：{ast.unparse(inner)}")
+            elif isinstance(inner, ast.Call):
+                func = inner.func
+                name = (
+                    func.id
+                    if isinstance(func, ast.Name)
+                    else (func.attr if isinstance(func, ast.Attribute) else "")
+                )
+                if name not in _ALLOWED_CALLS_IN_ROOT_FROM_HIPS:
+                    hits.append(f"调用了 {name}（{ast.unparse(inner)}）")
+            elif (
+                isinstance(inner, ast.Constant)
+                and isinstance(inner.value, float)
+                and not isinstance(inner.value, bool)
+                and float(inner.value) not in _ALLOWED_CONSTANTS_IN_ROOT_FROM_HIPS
+            ):
+                hits.append(f"内联常数：{inner.value!r}")
     return hits
 
 
@@ -511,33 +672,26 @@ def test_the_formation_module_has_no_scale_identifier() -> None:
 
 
 def test_root_from_hips_does_not_multiply_the_hips_components() -> None:
-    """**AT5**：`root_from_hips` 的返回路径**不许**对 hips 的水平分量做**任何乘法**。
+    """**AT5**：`root_from_hips` 的返回路径**不许**对 hips 的水平分量做**任何加工**。
 
     ⚠️ 漏乘 / 多乘 → 走位与骨架**不同尺度** → 队形图里高矮不一 → **不报错**。
 
-    **若在 `root_from_hips` 里写下任何乘法**，这条立刻变红。
+    **若在 `root_from_hips` 里写下任何二元运算 / 额外的调用 / 内联常数**，这条立刻变红。
     """
-    _assert_root_from_hips_has_no_multiplication(SRC_DIR / "formation.py")
+    _assert_root_from_hips_has_no_arithmetic(SRC_DIR / "formation.py")
 
 
 def test_the_scale_guard_catches_a_version_with_a_scale_parameter(tmp_path: Path) -> None:
-    """**AT5 反例**：给 `root_from_hips` 加一个 `scale` 形参 → 守卫**必须**红。
+    """**AT5 反例**：`root_from_hips` 里出现名为 `scale` 的东西 → 守卫**必须**红。
 
     ⚠️ 审计实测（变异 **AT5**）：加 `scale` 形参 → pytest **退出码 0（存活）**
     → 「root 不许再乘一次 `scale`」这条约束**可被整条绕过**。
 
     **若把 AST 级守卫去掉**，这条立刻变红。
     """
-    source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
-    mutated = tmp_path / "formation_mutated.py"
-    mutated.write_text(
-        source.replace(
-            "def root_from_hips(world_frame: Sequence[WorldJoint]) -> tuple[float, float, float]:",
-            "def root_from_hips(\n"
-            "    world_frame: Sequence[WorldJoint], scale: float = 1.0\n"
-            ") -> tuple[float, float, float]:",
-        ),
-        encoding="utf-8",
+    mutated = _write_minimal(
+        tmp_path / "formation_mutated.py",
+        "    return (hips[0] * scale, 0.0, hips[2])\n",
     )
 
     with pytest.raises(AssertionError):
@@ -549,18 +703,71 @@ def test_the_multiplication_guard_catches_a_version_that_scales_the_root(tmp_pat
 
     **若把 AST 级守卫去掉**，这条立刻变红。
     """
-    source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
-    mutated = tmp_path / "formation_mutated.py"
-    mutated.write_text(
-        source.replace(
-            "    return (hips[0], 0.0, hips[2])",
-            "    return (hips[0] * 2.0, 0.0, hips[2] * 2.0)",
-        ),
-        encoding="utf-8",
+    mutated = _write_minimal(
+        tmp_path / "formation_mutated.py",
+        "    return (hips[0] * 2.0, 0.0, hips[2] * 2.0)\n",
     )
 
     with pytest.raises(AssertionError):
-        _assert_root_from_hips_has_no_multiplication(mutated)
+        _assert_root_from_hips_has_no_arithmetic(mutated)
+
+
+def test_the_arithmetic_guard_catches_a_renamed_division(tmp_path: Path) -> None:
+    """**AV3 反例（改名 + 除法）** → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **E4**）：`scaling_factor` + `/` → 判据 A（名为 `scale`）
+    **不命中**、判据 B（只查乘法）**不命中** → **两条守卫都不报**。
+
+    **若把判据退回「只查乘法」**，这条立刻变红。
+    """
+    mutated = _write_minimal(
+        tmp_path / "formation_mutated.py",
+        "    return (hips[0] / scaling_factor, 0.0, hips[2])\n",
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_root_from_hips_has_no_arithmetic(mutated)
+
+
+def test_the_arithmetic_guard_catches_a_multiplication_hidden_in_a_helper(
+    tmp_path: Path,
+) -> None:
+    """**AV3 反例（乘法藏进别的函数）** → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **E5**）：`_scaled(v) → v * 1.7` → 判据 B 只看
+    `root_from_hips` 的子树 → **不命中**。
+
+    **若把判据退回「只查 `root_from_hips` 子树里的乘法」**，这条立刻变红。
+    """
+    source = _MINIMAL_ROOT_FROM_HIPS.replace(
+        "    return (hips[0], 0.0, hips[2])\n",
+        "    return (_scaled(hips[0]), 0.0, hips[2])\n",
+    ).replace(
+        "def root_from_hips(world_frame):\n",
+        "def _scaled(value):\n    return value * 1.7\n\n\ndef root_from_hips(world_frame):\n",
+    )
+    mutated = tmp_path / "formation_mutated.py"
+    mutated.write_text(source, encoding="utf-8")
+    assert_legal_python(mutated)
+
+    with pytest.raises(AssertionError):
+        _assert_root_from_hips_has_no_arithmetic(mutated)
+
+
+def test_the_arithmetic_guard_catches_an_inline_constant(tmp_path: Path) -> None:
+    """**AV3 反例（内联常数）** → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **E6**）：`/ 1.7` → 两条守卫**都不报**。
+
+    **若把判据退回「只查乘法」**，这条立刻变红。
+    """
+    mutated = _write_minimal(
+        tmp_path / "formation_mutated.py",
+        "    return (hips[0] / 1.7, 0.0, hips[2])\n",
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_root_from_hips_has_no_arithmetic(mutated)
 
 
 def test_the_root_track_uses_the_global_frame_basis() -> None:
@@ -657,7 +864,15 @@ def test_the_beat_import_guard_catches_the_multi_line_form(tmp_path: Path) -> No
     """
     source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
     mutated = tmp_path / "formation_mutated.py"
-    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+    mutated.write_text(
+        source.replace(
+            "from __future__ import annotations\n",
+            "from __future__ import annotations\n\nfrom pipeline import (\n    beats,\n)\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    assert_legal_python(mutated)
 
     with pytest.raises(AssertionError):
         assert_no_imported_module(mutated, "beats", "走位不读节拍产物")
@@ -715,3 +930,88 @@ def test_an_inconsistent_track_is_reported_instead_of_guessed() -> None:
             source=MANUAL_SOURCE,
             start_index=-1,
         )
+
+
+# ------------------------------------------------- ⑪ 第四十九轮 AV4：回灌守卫的判据扩面
+
+
+def _write_reinjection(path: Path, body: str) -> Path:
+    """写一个**会回灌**的最小模块（**合法 Python**）。
+
+    :param path: 目标路径
+    :param body: `_bad` 的函数体
+    :returns: 目标路径
+    """
+    path.write_text(
+        "from __future__ import annotations\n"
+        "\n"
+        "from pipeline.formation import root_from_hips\n"
+        "from pipeline.transform import to_world\n"
+        "\n"
+        "\n"
+        "def _bad(frame):\n" + body + "\n",
+        encoding="utf-8",
+    )
+    assert_legal_python(path)
+    return path
+
+
+def test_the_re_injection_guard_catches_an_aliased_call(tmp_path: Path) -> None:
+    """**AV4 反例（别名）** → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **F3**）：`from pipeline.formation import root_from_hips as _rfh`
+    → 原守卫只认**字面名** → **存活**。
+
+    **若把守卫退回「只认字面名」**，这条立刻变红。
+    """
+    mutated = tmp_path / "alias_mutated.py"
+    mutated.write_text(
+        "from __future__ import annotations\n"
+        "\n"
+        "from pipeline.formation import root_from_hips as _rfh\n"
+        "from pipeline.transform import to_world\n"
+        "\n"
+        "\n"
+        "def _bad(frame):\n"
+        "    return to_world(frame, root=_rfh(frame), hip_height=0.95, scale=1.0)\n",
+        encoding="utf-8",
+    )
+    assert_legal_python(mutated)
+
+    sites = _re_injection_sites([mutated])
+    assert sites, "别名形式的回灌 → 守卫必须抓住"
+
+
+def test_the_re_injection_guard_catches_a_kwargs_form(tmp_path: Path) -> None:
+    """**AV4 反例（`**kwargs` 形式）** → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **F4**）：`to_world(frame, **{'root': root_from_hips(frame)})`
+    → 原守卫**不认字典里的值** → **存活**。
+
+    **若把守卫退回「只看 root 的直接值」**，这条立刻变红。
+    """
+    mutated = _write_reinjection(
+        tmp_path / "kwargs_mutated.py",
+        "    return to_world(frame, **{'root': root_from_hips(frame)}, hip_height=0.95, scale=1.0)",
+    )
+
+    sites = _re_injection_sites([mutated])
+    assert sites, "**kwargs 形式的回灌 → 守卫必须抓住"
+
+
+def test_the_re_injection_guard_catches_a_tuple_form(tmp_path: Path) -> None:
+    """**AV4 反例（元组 / 下标形式）** → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **F5**）：`root=(r[0], 0.0, r[2])`（`r` 来自回灌）
+    → 原守卫**不认元组里的名字** → **存活**。
+
+    **若把守卫退回「只看 root 的直接值」**，这条立刻变红。
+    """
+    mutated = _write_reinjection(
+        tmp_path / "tuple_mutated.py",
+        "    r = root_from_hips(frame)\n"
+        "    return to_world(frame, root=(r[0], 0.0, r[2]), hip_height=0.95, scale=1.0)",
+    )
+
+    sites = _re_injection_sites([mutated])
+    assert sites, "元组形式的回灌 → 守卫必须抓住"

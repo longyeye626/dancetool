@@ -30,6 +30,7 @@ from pipeline.joints import JointFrame, map_frame
 from source_guards import (
     ROTATION_PATTERN,
     SRC_DIR,
+    assert_legal_python,
     assert_no_identifier_matching,
     assert_no_imported_module,
     assert_no_rotation_entry,
@@ -278,16 +279,32 @@ ALLOWED_DEFINITIONS: frozenset[str] = frozenset(
         "ConfidenceError",
         "ConfidenceIssue",
         "ConfidenceReport",
+        "ConfidenceReport.has_error",
+        "ConfidenceReport.has_issue",
+        "ConfidenceReport.low_confidence_frames",
+        "Final",
+        "HIP_HEIGHT_SPEED_LIMIT_MPS",
+        "JointFrame",
+        "LEG_EXTENSION_RATIO_RANGE",
+        "Literal",
+        "Sequence",
+        "Severity",
+        "_LEG_JOINTS",
+        "__all__",
+        "_distance",
+        "annotations",
         "check_hip_height_stability",
         "check_leg_extension",
+        "dataclass",
+        "math",
         "run_self_consistency_checks",
-        "_distance",
     }
 )
 
 
 def test_the_confidence_module_defines_nothing_beyond_the_allowed_names() -> None:
-    """**全量白名单**（第四十八轮 **AU5**）：模块层**多一个**函数 / 类 → **必须**红。
+    """**全量白名单**（第四十八轮 **AU5** · 第四十九轮 **AV2** 扩面）：模块层**多一个绑定**
+    → **必须**红。
 
     ⚠️ **词表外也躲不掉**：原先的两层守卫（导出白名单 + 标识符词表）**都挡不住**
     **私有**的 `mark_bad` → 「只做自洽性检查」这条边界**只挡公开面**。
@@ -314,6 +331,50 @@ def test_the_definition_whitelist_catches_a_private_renamed_entry(tmp_path: Path
         source + "\n\ndef mark_bad(*args, **kwargs) -> None:\n    return None\n",
         encoding="utf-8",
     )
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(
+            mutated, ALLOWED_DEFINITIONS, "自洽性检查模块只许有这些定义"
+        )
+
+
+def test_the_definition_whitelist_catches_a_module_level_assignment(
+    tmp_path: Path,
+) -> None:
+    """**AV2 反例**：**模块层赋值**（`mark_bad = lambda ...`）→ 白名单守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **D6**）：模块层赋值**整条绕过**原判据 → **存活**。
+
+    **若把判据退回「只看模块层的 def / class」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "confidence.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "confidence_mutated.py"
+    mutated.write_text(source + "\n\nmark_bad = lambda *args, **kwargs: None\n", encoding="utf-8")
+    assert_legal_python(mutated)
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(
+            mutated, ALLOWED_DEFINITIONS, "自洽性检查模块只许有这些定义"
+        )
+
+
+def test_the_definition_whitelist_catches_a_nested_definition(tmp_path: Path) -> None:
+    """**AV2 反例**：**函数里嵌套** `def mark_bad()` → 白名单守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **G2**）：嵌套定义**整条绕过**原判据 → **存活**。
+
+    **若把判据退回「只看模块层的 def / class」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "confidence.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "confidence_mutated.py"
+    snippet = (
+        "\n\ndef _wrapper() -> None:\n"
+        "    def mark_bad() -> None:\n"
+        "        return None\n"
+        "    mark_bad()\n"
+    )
+    mutated.write_text(source + snippet, encoding="utf-8")
+    assert_legal_python(mutated)
 
     with pytest.raises(AssertionError):
         assert_only_expected_definitions(
@@ -375,7 +436,15 @@ def test_the_beat_import_guard_catches_the_multi_line_form_in_confidence(tmp_pat
     """
     source = (SRC_DIR / "confidence.py").read_text(encoding="utf-8")
     mutated = tmp_path / "confidence_mutated.py"
-    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+    mutated.write_text(
+        source.replace(
+            "from __future__ import annotations\n",
+            "from __future__ import annotations\n\nfrom pipeline import (\n    beats,\n)\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    assert_legal_python(mutated)
 
     with pytest.raises(AssertionError):
         assert_no_imported_module(mutated, "beats", "自洽性检查不读节拍产物")

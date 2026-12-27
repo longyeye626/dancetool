@@ -36,6 +36,7 @@ from pipeline.joints import (
 )
 from source_guards import (
     ROTATION_PATTERN,
+    assert_legal_python,
     assert_no_identifier_matching,
     assert_no_rotation_entry,
     assert_only_expected_definitions,
@@ -314,9 +315,27 @@ def test_facing_rejects_a_degenerate_shoulder_vector() -> None:
 #: → 改成**全量白名单**：**多一个模块层定义就红** → 与「叫什么名字」**无关**。
 ALLOWED_DEFINITIONS: frozenset[str] = frozenset(
     {
+        "DERIVED_JOINTS",
+        "DERIVED_ORDER",
+        "DIRECT_MP_INDICES",
+        "Final",
+        "JOINT_NAMES",
         "JointFrame",
+        "JointFrame.confidence_of",
+        "JointFrame.position_of",
         "JointReading",
+        "MP_LANDMARK_COUNT",
+        "MP_TO_PROJECT_AXIS",
+        "Mapping",
+        "MappingProxyType",
         "MpLandmark",
+        "NECK_RATIO",
+        "Sequence",
+        "TypeAlias",
+        "Vec3",
+        "_MIN_TRUSTED_CONFIDENCE",
+        "_UP",
+        "__all__",
         "_confidence",
         "_cross",
         "_derive",
@@ -327,8 +346,11 @@ ALLOWED_DEFINITIONS: frozenset[str] = frozenset(
         "_midpoint",
         "_mix",
         "_read_direct",
+        "annotations",
+        "dataclass",
         "facing_from_shoulders",
         "map_frame",
+        "math",
     }
 )
 
@@ -348,13 +370,80 @@ def test_joints_does_not_rotate_the_stage() -> None:
 
 
 def test_the_joints_module_defines_nothing_beyond_the_allowed_names() -> None:
-    """**全量白名单**：模块层**多一个**函数 / 类 → **必须**红（与名字无关）。
+    """**全量白名单**：模块层**多一个绑定** → **必须**红（与名字无关）。
+
+    ⚠️ **覆盖面（第四十九轮 **AV2** 整改）**：判据从「模块层的 def / class」
+    扩到「**模块层的所有绑定**（赋值 / 别名 / 循环目标 …）**+ 嵌套的 def / class**
+    （限定名 `outer.inner` / `Class.method`）」。
 
     **若给本模块加一个 `orient_root`（或任何别的新入口）**，这条立刻变红。
     """
     assert_only_expected_definitions(
         SRC_DIR / "joints.py", ALLOWED_DEFINITIONS, "关节映射模块只许有这些定义"
     )
+
+
+def test_the_definition_whitelist_catches_a_module_level_assignment(
+    tmp_path: Path,
+) -> None:
+    """**AV2 反例**：**模块层赋值**（`tilt_world = lambda ...`）→ 白名单守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **D4**）：模块层赋值**整条绕过**原判据（它只看 def / class）
+    → **527 条用例全绿**（变异存活）→ 「不许旋」这条边界**只挡公开面**。
+
+    **若把判据退回「只看模块层的 def / class」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "joints.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "joints_mutated.py"
+    snippet = "\n\ntilt_world = lambda x, z: (x, z)\n"
+    mutated.write_text(source + snippet, encoding="utf-8")
+    assert_legal_python(mutated)
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(mutated, ALLOWED_DEFINITIONS, "关节映射模块只许有这些定义")
+
+
+def test_the_definition_whitelist_catches_a_nested_definition(tmp_path: Path) -> None:
+    """**AV2 反例**：**函数里嵌套** `def` → 白名单守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **G2**）：嵌套定义**整条绕过**原判据 → **存活**。
+
+    **若把判据退回「只看模块层的 def / class」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "joints.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "joints_mutated.py"
+    snippet = (
+        "\n\ndef _wrapper() -> None:\n"
+        "    def mark_bad() -> None:\n"
+        "        return None\n"
+        "    mark_bad()\n"
+    )
+    mutated.write_text(source + snippet, encoding="utf-8")
+    assert_legal_python(mutated)
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(mutated, ALLOWED_DEFINITIONS, "关节映射模块只许有这些定义")
+
+
+def test_the_definition_whitelist_catches_a_class_method(tmp_path: Path) -> None:
+    """**AV2 反例**：**类里的方法** → 白名单守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **G1**）：类里的方法**整条绕过**原判据 → **存活**。
+
+    **若把判据退回「只看模块层的 def / class」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "joints.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "joints_mutated.py"
+    snippet = (
+        "\n\nclass _Holder:\n"
+        "    def orient_root(self, x: float, z: float) -> tuple[float, float]:\n"
+        "        return (x, z)\n"
+    )
+    mutated.write_text(source + snippet, encoding="utf-8")
+    assert_legal_python(mutated)
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(mutated, ALLOWED_DEFINITIONS, "关节映射模块只许有这些定义")
 
 
 def test_the_rotation_guard_catches_a_renamed_entry_outside_the_word_list(tmp_path: Path) -> None:

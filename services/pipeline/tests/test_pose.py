@@ -48,6 +48,7 @@ from pipeline.pose import (
 from pipeline.store import SourceLeakError, Workspace
 from source_guards import (
     ROTATION_PATTERN,
+    assert_legal_python,
     assert_no_identifier_matching,
     assert_no_imported_module,
     assert_no_rotation_entry,
@@ -403,7 +404,15 @@ def test_the_beat_import_guard_catches_the_multi_line_form_in_pose(tmp_path: Pat
     """
     source = (SRC_DIR / "pose.py").read_text(encoding="utf-8")
     mutated = tmp_path / "pose_mutated.py"
-    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+    mutated.write_text(
+        source.replace(
+            "from __future__ import annotations\n",
+            "from __future__ import annotations\n\nfrom pipeline import (\n    beats,\n)\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    assert_legal_python(mutated)
 
     with pytest.raises(AssertionError):
         assert_no_imported_module(mutated, "beats", "pose.py 不该依赖 beats 产物")

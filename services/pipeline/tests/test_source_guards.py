@@ -16,9 +16,12 @@ from types import ModuleType
 import pytest
 from source_guards import (
     ROTATION_PATTERN,
+    assert_legal_python,
     assert_no_identifier_matching,
     assert_no_imported_module,
+    assert_no_module_reads_beats,
     assert_no_rotation_entry,
+    import_module_from_path,
     module_identifiers,
     module_imported_names,
     module_string_constants,
@@ -190,3 +193,58 @@ def test_the_import_guard_matches_by_segment_not_by_substring(tmp_path: Path) ->
     clean.write_text("from pipeline import beats_helper\n", encoding="utf-8")
 
     assert_no_imported_module(clean, "beats", "不读节拍产物")
+
+
+# ------------------------------------------------- 第四十九轮 **AV5 / AV6**：全量覆盖 + 反例真能跑
+
+
+def test_no_pipeline_module_reads_the_beat_products_except_the_allowlist() -> None:
+    """**AV5（许可型）**：全量扫 `pipeline` 包 → 除允许名单外**没有**模块导入节拍产物。
+
+    ⚠️ **为什么不是「逐模块挂」**（第四十九轮 **AV5**）：逐个点名 → **新增模块无人守**
+    （审计实测：`audio.py` / `ingest.py` / `store.py` **从未被挂上**）。
+
+    **若把守卫退回「逐模块挂」**，这条立刻变红。
+    """
+    assert_no_module_reads_beats(reason="除允许名单外，任何模块都不许导入节拍产物")
+
+
+def test_the_beat_import_guard_catches_a_brand_new_module(tmp_path: Path) -> None:
+    """**AV5（拒绝型 · 负控制）**：**新建**一个导入节拍的模块 → 守卫**必须**报。
+
+    ⚠️ 这就是「逐模块挂」的盲区：**新模块**从来没人挂过。
+
+    **若把守卫退回「逐模块挂」**，这条立刻变红（它根本没被调用）。
+    """
+    package = tmp_path / "pipeline_pkg"
+    package.mkdir()
+    (package / "brand_new_module.py").write_text("from pipeline import beats\n", encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_module_reads_beats(package, reason="新模块导入节拍产物")
+
+
+def test_the_multi_line_beats_import_counter_example_is_legal_and_importable(
+    tmp_path: Path,
+) -> None:
+    """**AV6**：反例文件**必须真能跑**（合法 Python **且**能被 import）。
+
+    ⚠️ 审计实测：原先的反例把多行 import 放在 `from __future__` **之前**
+    → `compile()` 直接 SyntaxError → 测的是「一个**不可能存在**的文件」。
+
+    **若把反例改回「future 之前的多行 import」**，这条立刻变红。
+    """
+    source = (
+        "from __future__ import annotations\n\nfrom pipeline import (\n    beats,\n)\n\nVALUE = 1\n"
+    )
+    path = tmp_path / "counter_example.py"
+    path.write_text(source, encoding="utf-8")
+
+    assert_legal_python(path)
+    module = import_module_from_path(path, name="counter_example_probe_av6")
+    assert module.VALUE == 1
+    assert module.beats is not None
+
+    # 负控制：这条反例**确实**会被导入守卫抓住（否则它就是「测了个寂寞」）
+    with pytest.raises(AssertionError):
+        assert_no_imported_module(path, "beats", "反例自检")

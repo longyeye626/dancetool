@@ -41,18 +41,25 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import inspect
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Final
 
 __all__ = [
+    "BEATS_IMPORT_ALLOWLIST",
     "ROTATION_PATTERN",
     "SRC_DIR",
+    "assert_legal_python",
     "assert_no_identifier_matching",
     "assert_no_imported_module",
+    "assert_no_module_reads_beats",
     "assert_no_rotation_entry",
     "assert_only_expected_definitions",
+    "import_module_from_path",
     "module_definitions",
     "module_identifiers",
     "module_imported_names",
@@ -278,25 +285,108 @@ def assert_no_rotation_entry(module: ModuleType, reason: str) -> None:
 
 
 def module_definitions(path: Path) -> set[str]:
-    """模块里**定义**的函数 / 类名（**AST 级** · **模块层**）。
+    """模块里**绑定**的名字（**AST 级** · **全部作用域**）。
 
-    ⚠️ **为什么要它**（第四十八轮 **AU4 / AU5**）：词表类守卫（「名字里含 `rotat`」
+    ⚠️ **为什么要它**（第四十八轮 **AU4 / AU5**）：词表类守卫（「名字里含 `rotat`
     「名字里含 `reprocess`」）**是封闭枚举** → **词表外**的改名（`orient_root` /
     `mark_bad`）**整条绕过** → 「不许旋」「不许越界」这两条边界**只挡公开面**。
-    → 本函数给出**与叫什么无关**的判据：**模块层**多出一个函数 / 类 → 就红。
+    → 本函数给出**与叫什么无关**的判据：**多出一个绑定** → 就红。
 
-    ⚠️ **只看模块层**（`tree.body` 的直接子节点）→ 类里的方法**不算**「模块的定义」
-    （方法名不是模块的对外入口）。
+    ⚠️ **覆盖面（第四十九轮 **AV2** 整改 —— 这里写的是**实测**覆盖面，不是期望）**：
+    * **模块层**：`def` / `class` / **赋值**（`Assign` / `AnnAssign`）/
+      **导入别名**（`import X as Y` / `from M import X as Y`）/ `for` 目标 /
+      `with ... as` / `except ... as`
+      → **模块层赋值也算「定义」**（审计实测：模块层 `mark_bad = lambda ...` 与
+      `tilt_world = lambda ...` 两条**变异存活** → 原判据漏了）；
+    * **嵌套作用域**：定义在函数 / 类里的 `def` / `class` → **限定名**
+      （`outer.inner`）→ 审计实测的「函数内嵌套 `def mark_bad()`」**存活**
+      → 原判据漏了；
+    * **类里的方法** → 限定名（`Class.method`）→ 审计实测**存活** → 原判据漏了。
+
+    ⚠️ **仍不声称**能挡住：**运行期反射**（`getattr(mod, "x")`）与**动态导入**
+    （`importlib.import_module("x")`）—— 那不是「换个写法」，是**运行时构造**。
 
     :param path: 源码文件路径
-    :returns: 模块层定义的名字集合（函数名 + 类名，**含私有**）
+    :returns: 绑定名集合（**含私有**；嵌套的用限定名）
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     names: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+    _collect_bindings(tree.body, (), names)
     return names
+
+
+def _collect_bindings(
+    body: Sequence[ast.stmt],
+    prefix: tuple[str, ...],
+    names: set[str],
+    *,
+    module_scope: bool = True,
+) -> None:
+    """递归收集**作用域**里的绑定名（限定名 = `prefix + 名字`）。
+
+    ⚠️ **模块作用域 vs 函数作用域**：**模块层**的赋值 / 别名 / 循环目标都算
+    「定义」（审计实测：模块层 `mark_bad = lambda ...` 存活）；
+    **函数里的局部变量不算**（那不是「入口」）→ 只收 `def` / `class`
+    （**嵌套定义**要抓 → 限定名）。
+
+    :param body: 语句列表
+    :param prefix: 外层作用域的名字（限定名的前缀）
+    :param names: 收集结果（**就地**写入）
+    :param module_scope: 当前是不是**模块作用域**
+    """
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(".".join((*prefix, node.name)))
+            _collect_bindings(node.body, (*prefix, node.name), names, module_scope=False)
+        elif module_scope and isinstance(node, ast.Assign):
+            for target in node.targets:
+                for name in _target_names(target):
+                    names.add(".".join((*prefix, name)))
+        elif module_scope and isinstance(node, ast.AnnAssign):
+            for name in _target_names(node.target):
+                names.add(".".join((*prefix, name)))
+        elif module_scope and isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                names.add(".".join((*prefix, bound)))
+        elif module_scope and isinstance(node, (ast.For, ast.AsyncFor)):
+            for name in _target_names(node.target):
+                names.add(".".join((*prefix, name)))
+            _collect_bindings(node.body, prefix, names, module_scope=module_scope)
+            _collect_bindings(node.orelse, prefix, names, module_scope=module_scope)
+        elif module_scope and isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    for name in _target_names(item.optional_vars):
+                        names.add(".".join((*prefix, name)))
+            _collect_bindings(node.body, prefix, names, module_scope=module_scope)
+        elif module_scope and isinstance(node, ast.Try):
+            _collect_bindings(node.body, prefix, names, module_scope=module_scope)
+            for handler in node.handlers:
+                if handler.name is not None:
+                    names.add(".".join((*prefix, handler.name)))
+                _collect_bindings(handler.body, prefix, names, module_scope=module_scope)
+            _collect_bindings(node.orelse, prefix, names, module_scope=module_scope)
+            _collect_bindings(node.finalbody, prefix, names, module_scope=module_scope)
+        elif module_scope and isinstance(node, (ast.If, ast.While)):
+            _collect_bindings(node.body, prefix, names, module_scope=module_scope)
+            _collect_bindings(node.orelse, prefix, names, module_scope=module_scope)
+
+
+def _target_names(target: ast.expr) -> list[str]:
+    """赋值目标里的**名字**（**解包**也算）。
+
+    :param target: 赋值目标
+    :returns: 名字列表
+    """
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for element in target.elts:
+            names.extend(_target_names(element))
+        return names
+    return []
 
 
 def assert_only_expected_definitions(path: Path, allowed: frozenset[str], reason: str) -> None:
@@ -316,3 +406,71 @@ def assert_only_expected_definitions(path: Path, allowed: frozenset[str], reason
     missing = sorted(set(allowed) - found)
     assert extra == [], f"{reason}：{path.name} 里出现了不在允许名单里的定义 {extra}"
     assert missing == [], f"{reason}：{path.name} 里允许名单里的定义不见了 {missing}"
+
+
+#: 「不读节拍产物」守卫的**允许名单**（**逐条写明理由** —— 第四十九轮 **AV5** 整改）。
+#:
+#: ⚠️ **为什么要有允许名单**：`pipeline.beats` **自己**当然要读节拍；
+#: **组包器**（`assemble.py`）也**必须**读它（`beats` 块 +
+#: `annotations.cues` 的半拍提示点）→ 其余**任何**模块导入节拍产物 = **违规**。
+BEATS_IMPORT_ALLOWLIST: Final[dict[str, str]] = {
+    "beats.py": "节拍网格自身",
+    "assemble.py": "组包器必须把节拍网格写进包（beats 块 + annotations.cues 的半拍提示点）",
+}
+
+
+def assert_no_module_reads_beats(package_dir: Path | None = None, *, reason: str) -> None:
+    """断言 `pipeline` 包下**除允许名单外**的所有模块都**没有**导入节拍产物。
+
+    ⚠️ **为什么不是「逐模块挂」**（第四十九轮 **AV5**）：逐个点名 → **新增模块无人守**
+    （审计实测：`audio.py` / `ingest.py` / `store.py` **从未被挂上**）
+    → 改成**全量扫**（`rglob("*.py")`）+ **允许名单**（逐条写明理由）。
+
+    :param package_dir: 包目录（缺省 = `SRC_DIR`）
+    :param reason: 断言失败时的说明
+    """
+    root = SRC_DIR if package_dir is None else package_dir
+    hits: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        if path.name in BEATS_IMPORT_ALLOWLIST:
+            continue
+        offenders = sorted(
+            name
+            for name in module_imported_names(path)
+            if any(part.lower() == "beats" for part in name.split("."))
+        )
+        if offenders:
+            hits.append(f"{path.name} 导入了 {offenders}")
+    assert hits == [], f"{reason}：{hits}"
+
+
+def assert_legal_python(path: Path) -> None:
+    """断言一个源码文件**真的能被编译**（= 合法 Python）。
+
+    ⚠️ **为什么要有它**（第四十九轮 **AV6**）：反例文件**本身**非法
+    （如 `from __future__` **之前**的多行 import → SyntaxError）→
+    测的是「一个**不可能存在**的文件」→ 结论虽然不变，但反例**必须真的能跑**。
+
+    :param path: 源码文件路径
+    :raises SyntaxError: 文件不是合法 Python 时
+    """
+    source = path.read_text(encoding="utf-8")
+    compile(source, str(path), "exec")
+
+
+def import_module_from_path(path: Path, *, name: str) -> ModuleType:
+    """从**文件路径**导入一个模块（反例用 —— 证明它**真的能跑**）。
+
+    ⚠️ **为什么**（第四十九轮 **AV6**）：反例必须**真的能被 import** → 只写「编译通过」
+    还不够（导入期才会暴露的错也要挡住）。
+
+    :param path: 源码文件路径
+    :param name: 导入时使用的模块名
+    :returns: 已导入的模块
+    """
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法从 {path} 导入模块（spec 解析失败）")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

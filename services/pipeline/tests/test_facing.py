@@ -44,6 +44,7 @@ from pipeline.joints import JointFrame, facing_from_shoulders, map_frame
 from source_guards import (
     ROTATION_PATTERN,
     SRC_DIR,
+    assert_legal_python,
     assert_no_identifier_matching,
     assert_no_imported_module,
     assert_no_rotation_entry,
@@ -413,7 +414,15 @@ def test_the_beat_import_guard_catches_the_multi_line_form(tmp_path: Path) -> No
     """
     source = (SRC_DIR / "facing.py").read_text(encoding="utf-8")
     mutated = tmp_path / "facing_mutated.py"
-    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+    mutated.write_text(
+        source.replace(
+            "from __future__ import annotations\n",
+            "from __future__ import annotations\n\nfrom pipeline import (\n    beats,\n)\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    assert_legal_python(mutated)
 
     with pytest.raises(AssertionError):
         assert_no_imported_module(mutated, "beats", "朝向不读节拍产物")

@@ -45,6 +45,7 @@ from pipeline.transform import (
 from source_guards import (
     ROTATION_PATTERN,
     SRC_DIR,
+    assert_legal_python,
     assert_no_identifier_matching,
     assert_no_imported_module,
     assert_no_rotation_entry,
@@ -576,7 +577,15 @@ def test_the_beat_import_guard_catches_the_multi_line_form_in_transform(tmp_path
     """
     source = (SRC_DIR / "transform.py").read_text(encoding="utf-8")
     mutated = tmp_path / "transform_mutated.py"
-    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+    mutated.write_text(
+        source.replace(
+            "from __future__ import annotations\n",
+            "from __future__ import annotations\n\nfrom pipeline import (\n    beats,\n)\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    assert_legal_python(mutated)
 
     with pytest.raises(AssertionError):
         assert_no_imported_module(mutated, "beats", "T14 不读节拍产物")
