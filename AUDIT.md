@@ -15739,3 +15739,135 @@ AUDIT-BD1 probes: 31 checks, 0 failed
 - 本轮**新开 3 条 P3**（**BE1** · **BE2** · **BE3**）→ **均不阻断 T20 开工**；**BE2 必须在 T20 批内解决**（T20 的「崩溃恢复」不许在没解决它的情况下判为完成）；**BE3 必须在实现「重试按钮」之前落**。
 - 实施方的**边界登记**（T20 ~ T25 未开工 · 并发只到连接级 · 未起 uvicorn · 真实素材未跑 · ⑥-c 未做 · `job_logs` / `job_files` 未建表 · 崩溃恢复未接 worker · 同步状态用指针式）→ **审计方逐条实测：全部属实**。
 - **数据契约零变化**（`schema_version` 仍为 **1** · 受保护路径 diff **空** · `AGENTS.md` **零行 diff** · **未新增依赖**）✅
+
+## 7AT 实施方**闭环台账**（第五十七轮 · 编号段 `BE` · 2026-12-28）
+
+> 📌 **本节由实施方创建**（第五十七轮的整改批次 + T20 本体）。
+> 审计方的**第五十七轮台账**在 **§7AS**（本节**不覆盖**它 —— 审计方的原文**一字未改**，
+> 本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+> ⚠️ **§7AS 的「状态」列仍写着「⬜ 待实施方清」** —— 那是**审计方自己的台账**；
+> 按历轮先例（第五十六轮的 **§7AR** · 第五十五轮的 **§7AP** · 第五十四轮的 **§7AL**），
+> **实施方的闭环状态登记在本节**，**不改审计方的那一列**。
+> 📌 **台账口径**（审计 **BC9** · P3）：**审计方台账的「状态」列 = 开轮时的快照**
+> → **只扫那一列会误判「还开着」** → **闭环结论看本节 + 附录 UU（实施方执行记录）**，
+> 以及**审计方下一轮台账的页脚**（审计方自己的活）。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BE1** | P3 | 把 BD4 的**API 层**断言改到**真并发冲突**路径（`status='running'`）+ 断言 detail 含「并发冲突」；并订正留洞的**理由** | ① **API 层**那条改成「陈旧基准 + **合法**迁移 `queued → running`」→ 穿过状态机 → 落到 CAS → 抛 `JobConflictError` → **409** + detail 含「并发冲突」② **保留**原来那条（`status='done'`）并**改名**（它守的是 **`JobStatusTransitionError` → 409** 那条映射 · 审计方 **BE-M15** 证明它有牙）→ **两条各守一条映射** ③ **订正理由**：审计方指出的「留洞理由是错的」已登记（本棒**没有**沿用那个理由） | **BE-M1**（删掉 `JobConflictError` → 409）→ 🔴 **红**（3 条）· **BE-M6**（把 API 层那条的目标状态改回 `'done'` = **BE1 的原病灶**）→ 🔴 **红**（1 条） | ✅ **已清**（**待审计方复审**） |
+| **BE2** | P3 | 崩溃恢复的**判据口径 + 心跳 / 租约** → 让 CAS 分辨「同一个 `status` 值下的两个持有者」 | ① **规格先行**（`实施方案.md` §5.4 写死租约世代 + 计划 §6.2 写清「僵死判据**只是启发式**」+「**重试**也是显式入口」）② **租约世代** `jobs.lease_epoch`：**领取**与**恢复****各自 +1** ③ **回写必须带凭据** `expected_lease_epoch` → **进 WHERE**（**权威 CAS**）④ **缺凭据** → **当场拒**（**409**，不是 400）⑤ **worker 的回写**全部带上凭据 → 冲突即**放弃回写**（`lost_lease`）⑥ **计划 §6.2** 的「5 分钟静默」写成**启发式**（不再当硬性前提） | **BE-M2**（去掉 WHERE 里的 `lease_epoch = ?`）→ 🔴 **红**（2 条）· **BE-M3**（去掉「缺凭据当场拒」）→ 🔴 **红**（1 条）· **BE-M4**（恢复不 +1）→ 🔴 **红**（3 条）· **BE-M5**（领取不 +1）→ 🔴 **红**（9 条）· **T20-M1**（worker 回写不带凭据）→ 🔴 **红**（4 条） | ✅ **已清**（**待审计方复审**） |
+| **BE3** | P3 | 「重试」= 终态 → `queued` 的**显式入口**（计划 §6.2 / §6.3 + 代码） | ① **规格先行**（计划 §6.2 写「重试 = 显式入口 · 与崩溃恢复同款」+ §6.3 的 API 表写明**必须**带 `expected_status`）② **代码**：`stages.REQUEUE_SOURCES` + **独立函数** `repository.requeue_job`（**绕过**状态机 · **直接写库** · **递增世代** · **清空 `error`**）③ **终态出边保持为空**（`JOB_STATUS_TRANSITIONS` **不动**）④ **API 端点** `POST /api/jobs/{id}/retry` ⑤ 计划 §6.3 的 `cancel` 行**如实标注未实现**（属 **T21**） | **BE-M7**（给 `failed` 加一条出边）→ 🔴 **红**（1 条）· **BE-M8**（端点改名）→ 🔴 **红**（3 条） | ✅ **已清**（**待审计方复审**） |
+| **T20** | — | **本棒本体**：`services/tool-worker`（两个进程 · 阶段调度 · 断点续跑 · 崩溃恢复） | ① `tool_worker/`（`cli` · `runner` · `stages` · `contracts` · `handlers`）② **可注入**（时钟 / 领取 / 回写 / 恢复 / 处理器 / 等待）→ 单测不依赖真视频与权重 ③ **断点续跑**（按 `stage` 找下一步 · 中间状态落盘）④ **崩溃恢复**（启动时做 · 唯一入口）⑤ **失败 → `failed` + `error`**（不吞异常 · `error` 可清空）⑥ **`job_logs` 建表 + 写入端** ⑦ **原片用完即删 / 凭证不进 `jobs/`**（由管线守） | **T20-M1 ~ T20-M6**（六条：回写不带凭据 / 续跑从头再跑 / 吞掉异常 / 不写日志 / 启动不恢复 / 领取不看队列）→ **6 条全红** | ✅ **已落地**（**待审计方复审**） |
+
+> 📌 **页脚**：**第五十七轮的 BE1 ~ BE3 三条已由实施方于 2026-12-28 落地**；
+> 实施方的**自建变异 14 条 → 14 红 / 0 存活**；门禁 / pytest / ruff / 逐提交二分 /
+> 契约零变化的**实测**见 **附录 UU**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §7AS** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 UU：**第五十七轮 · 实施方执行记录**（BE1 ~ BE3 + T20 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 四道门禁、逐提交二分、**自建变异 14 条**、
+> **真 ffmpeg 的产物链**、**断点续跑 / 崩溃恢复的实测** **全部由实施方自己跑**。
+> ⚠️ **探针与临时脚本**放在 `workspace/`（已 gitignore）—— **不入库**。
+
+### UU.1 落点清单（**实测行数** · `splitlines()` 计数）
+
+| 文件 | 行数 | 做了什么 |
+|---|---|---|
+| `services/tool-worker/src/tool_worker/runner.py` | **289** | worker 主循环（领取 → 调度 → 回写 → 恢复）· **可注入** |
+| `services/tool-worker/src/tool_worker/handlers.py` | **303** | 五格处理器 · `probe_source_fps`（**PyAV**）· `load_joint_frames` |
+| `services/tool-worker/src/tool_worker/stages.py` | **75** | 两轨的阶段计划 · `step_index_for_stage` |
+| `services/tool-worker/src/tool_worker/contracts.py` | **70** | `JobContext` / `StageHandler` / `JobOutcome` / 两个明确异常 |
+| `services/tool-worker/src/tool_worker/cli.py` | **122** | `--queue` / `--workspace` / `--poll-interval` / `--stale-after` / `--max-jobs` |
+| `services/tool-worker/src/tool_worker/__main__.py` | **11** | `python -m tool_worker` |
+| `services/tool-worker/src/tool_worker/__init__.py` | **32** | 公开 API |
+| `services/tool-worker/tests/test_worker_run.py` | **352** | 断点续跑 · 崩溃恢复 · BE2 · 失败处理 · 日志留痕 |
+| `services/tool-worker/tests/test_worker_stages.py` | **139** | 两轨隔离 · 阶段计划 · CLI 入口 |
+| `services/tool-worker/tests/test_worker_products.py` | **191** | 产物落盘 · **真 ffmpeg** · 原片用完即删 |
+| `services/tool-worker/tests/conftest.py` | **153** | 夹具（固定时钟 · 记录型假处理器） |
+| `services/tool-api/tests/test_job_lease.py` | **449** | BE2 / BE3 / `job_logs` 的反例 |
+| `services/tool-api/src/tool_api/repository.py` | —— | 租约世代 · `requeue_job` · `write_job_log` · `create_job(stage=…)` |
+| `services/tool-api/src/tool_api/db.py` | —— | `jobs.lease_epoch` · `job_logs` 表 |
+| `services/tool-api/src/tool_api/stages.py` | —— | `REQUEUE_SOURCES` · `JOB_LOG_LEVELS` |
+| `services/tool-api/src/tool_api/app.py` | —— | `PATCH` 透传世代 · `POST /api/jobs/{id}/retry` |
+| `services/tool-api/src/tool_api/models.py` | —— | `JobOut.lease_epoch` · `expected_lease_epoch` · `JobRetryRequest` |
+| `实施方案.md` | —— | §5.4：租约世代 · `job_logs` · 起始 stage 的口径 |
+| `后台工具实施计划.md` | —— | §6.1 / §6.2 / §6.3 + 头部指针 + 「✅ T20 实施记录」+ 附录 B |
+| `AUDIT.md` | —— | **§7AT**（本节）+ **附录 UU**（本节） |
+| `README.md` | —— | 状态指针 |
+
+### UU.2 BE2 的**结果级**实测（同一作业**永不被两个 worker 同时持有可提交权**）
+
+- **领取**：`claim_next_job` → `lease_epoch` **+1**（**本次领用的凭据**）。
+- **恢复**：`recover_stale_jobs` → `status='queued'` 且 `lease_epoch` **再 +1**
+  → **恢复前**那个持有者的凭据**立刻作废**。
+- **重新领取**：`claim_next_job` → `lease_epoch` **再 +1** → 新持有者的凭据**又不同**。
+- **回写**：`update_job(..., expected_lease_epoch=凭据)` → WHERE **同时**比
+  `status` **和** `lease_epoch` → **陈旧持有者影响 0 行** → **当场拒**（`JobConflictError`）。
+- **实测**：`test_a_stale_holder_cannot_write_back_after_a_recovery_and_a_reclaim`
+  → 陈旧持有者的回写**被拒**（库里仍 `running`）· **新持有者**的回写**被接受**。
+- **worker 侧**：`test_a_worker_that_lost_the_lease_does_not_touch_the_job`
+  → 结果 = `lost_lease` · **不改**那条作业（**不许**把它标成 `done`）。
+
+### UU.3 本棒的门禁实测（**实施方亲自跑** · 非采信任何历史数字）
+
+| 门禁 | 实测 |
+|---|---|
+| `uv run pytest -q` | **759 passed / 5 skipped**（**3 条基线 skip + 2 条本棒新增的 ffmpeg 可选集成 skip**） |
+| `uv run ruff format --check services scripts` | **78 files already formatted** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `node scripts/check.mjs` | **20 通过 / 2 跳过 / 0 失败**（跳过项均打印原因） |
+| **真 ffmpeg 产物链**（`DANCETOOL_RUN_FFMPEG_TESTS=1`） | **19 passed**（导入 + 抽音频 + 节拍 + **原片用完即删**） |
+
+### UU.4 本棒的自建变异（**14 条有效 → 14 红 / 0 存活**）
+
+口径：**默认门禁**（`pytest -q` 子集 · **不设任何 env 跳过**）；**备份式写入（字节级）**
++ **锚点恰好命中 1 次**断言 + **sha256 还原校验**（**不用** `git checkout -- .`）。
+
+| 编号 | 变异 | 变红的断言数 |
+|---|---|---|
+| **BE-M1** | 删掉 `JobConflictError` → **409** | **3** |
+| **BE-M2** | 去掉回写 WHERE 里的 `lease_epoch = ?` | **2** |
+| **BE-M3** | 去掉「缺租约凭据当场拒」 | **1** |
+| **BE-M4** | 崩溃恢复**不**递增世代 | **3** |
+| **BE-M5** | 领取**不**递增世代 | **9** |
+| **BE-M6** | API 层那条断言的目标状态改回 `'done'`（**BE1 的原病灶**） | **1** |
+| **BE-M7** | 给 `failed` 加一条出边 `("queued",)` | **1** |
+| **BE-M8** | 把 `retry` 端点改名 | **3** |
+| **T20-M1** | worker 回写**不**带租约凭据 | **4** |
+| **T20-M2** | worker 续跑时**从头再跑一遍** | **1** |
+| **T20-M3** | worker **吞掉**阶段异常 | **1** |
+| **T20-M4** | worker **不写** `job_logs` | **2** |
+| **T20-M5** | worker 启动时**不做**崩溃恢复 | **1** |
+| **T20-M6** | worker 领取时**不看队列** | **2** |
+| **合计** | **14 条有效** | **35** |
+
+> ⚠️ **BE-M2 / BE-M3 第一轮都存活** → **当场查出来并修掉**（把世代比较交给 WHERE）
+> → 复跑**全红**（提交 `052ef50`）。这是本棒**自己**的守门留洞（与审计方指出的 **BE1** 同族）
+> → **已登记、已修、已复测**。
+
+### UU.5 未做 / 未验证（如实登记，不装作审过）
+
+- **T21 ~ T28 一条未开工**（素材库视图 / 导入弹窗 / 编辑台 / 时间轴 / `@material/tool` /
+  俯视队形图 / 候选抽屉 / 导出 / 发布）；
+- **导出轨的渲染 / ffmpeg 合成 / 队形图 / 封面未实现**（属 **T27**）→ 本棒只交
+  **领取与调度骨架** → 撞上**明确失败**并留痕（**不谎报完成**）；
+- **导出轨的「作业由谁创建」未落地**（`POST /api/materials/{id}/export` 属 **T21**）；
+- **进程级并发未用真 worker 验证**（本棒**没有**真的起两个 `tool-worker` 进程；
+  **分轨隔离**只在**同一进程内**用两个 worker 实例验过）；
+- **姿态 / 候选两格未用真实素材跑过**（本机**无 MediaPipe 权重** → 姿态阶段**明确失败**并留痕）
+  → **门禁 ⑫ 层 2** 与 **⑥-c** 仍未验证（**T18-B3** 的活）；
+- **作业级的 `stage_rotation` 无落库位置**（它在 `materials` 表上 · 登记入口属 **T21**）
+  → 本棒用 **0**；
+- **`job_files` 仍未建表**（**T20-B1**）→ 已在 `test_schema_contract.py` 里**断言它确实还没建**；
+- **`tool-worker` 的 `pyproject.toml` 没有加 `tool-api` 依赖**（加了会改 `uv.lock`
+  → 与「**契约零变化**」冲突）→ **登记为待办**；
+- **审计方的复审尚未进行** → **BE1 ~ BE3 与 T20 的闭环结论以审计方下一轮的判定为准**
+  （**实施方不自批**）；
+- **同步状态以 `git log origin/main` 为准**（推送与发布由项目作者做 —— `AGENTS.md` §7.2）。
+
+---
+

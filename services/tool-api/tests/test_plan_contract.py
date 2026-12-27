@@ -242,8 +242,12 @@ def test_every_table_the_plan_mentions_is_either_built_or_registered_as_pending(
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
     planned = _plan_tables()
+    # ⚠️ **「未完成」= `[ ]`（未开工）**或**`[~]`（进行中）**——
+    # 守卫的**本意**是「表不许指向**已关闭**的任务」（`[x]`）→ `[~]` **不算关闭**
+    # （例：`T20-B1` 已建了 `job_logs`、还差 `job_files` → `[~]`）。
     unfinished = {
-        match.group(1) for match in re.finditer(r"^\[ \] (T[0-9A-Za-z-]+)", _plan_text(), re.M)
+        match.group(1)
+        for match in re.finditer(r"^\[(?: |~)\] (T[0-9A-Za-z-]+)", _plan_text(), re.M)
     }
     finished = {
         match.group(1) for match in re.finditer(r"^\[x\] (T[0-9A-Za-z-]+)", _plan_text(), re.M)
