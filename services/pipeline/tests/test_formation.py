@@ -427,6 +427,24 @@ def _re_injection_sites(paths: Sequence[Path]) -> list[str]:
     return sites
 
 
+def _re_injection_sites_in_package(root: Path) -> list[str]:
+    """扫描**一个目录**（**递归**）里的回灌位置 —— 守卫的**被测入口**。
+
+    ⚠️ **为什么要「扫目录」而不是「传文件列表」**（第五十轮 **AW2** 整改）：
+    守卫**自己**决定扫描范围 → 「扫描范围是不是**递归**的」这条性质
+    **才有一个可断言的落点**。
+    审计实测：把 `SRC_DIR.rglob("*.py")` 收窄成 `SRC_DIR.glob("*.py")`
+    → **全套 572 条用例照样全绿** → 子包（`pipeline/generated/`）里的回灌
+    **静默逃逸** → 「扫描改递归」这条**明写的约束**当时**无人守**。
+    → 现在：① 被测入口**扫目录**；② **反例模块放在子目录**里
+    → 收窄扫描范围 → **反例立刻变红**。
+
+    :param root: 要扫描的目录（**递归**）
+    :returns: 命中位置列表（**空列表** = 没有回灌）
+    """
+    return _re_injection_sites(sorted(root.rglob("*.py")))
+
+
 def _target_names(target: ast.expr) -> list[str]:
     """赋值目标里的**名字**（**解包**也算）。
 
@@ -520,7 +538,7 @@ def test_no_module_feeds_the_read_back_root_back_into_to_world() -> None:
 
     **若某个模块把 `root_from_hips(...)` 当作 `to_world` 的 `root`**，这条立刻变红。
     """
-    sites = _re_injection_sites(sorted(SRC_DIR.rglob("*.py")))
+    sites = _re_injection_sites_in_package(SRC_DIR)
     assert sites == [], f"root 不许回灌给 to_world（重复施加权 → 偏移叠加、不幂等）：{sites}"
 
 
@@ -540,6 +558,34 @@ def test_the_re_injection_guard_catches_a_module_that_feeds_the_root_back(tmp_pa
 
     sites = _re_injection_sites([mutated])
     assert sites, "把 root_from_hips 的产出回灌给 to_world → 守卫必须抓住"
+
+
+def test_the_re_injection_guard_catches_a_module_in_a_subdirectory(tmp_path: Path) -> None:
+    """**AW2 反例（递归覆盖面）**：违规模块放在**子目录**里 → 守卫**必须**红。
+
+    ⚠️ **为什么必须放子目录**：反例放在**顶层**时，「只扫顶层」（`glob`）也能抓住它
+    → **收窄扫描范围不会变红** → 递归覆盖面**无人守**（审计实测：收窄后
+    **全套 572 条照样全绿** → 子包里的回灌**静默逃逸**）。
+    → 反例放在**子目录** + 被测入口**扫目录** → 收窄 → **立刻变红**。
+
+    **若把守卫的扫描范围收窄成「只扫顶层」**，这条立刻变红。
+    """
+    package = tmp_path / "pipeline_pkg"
+    sub = package / "generated"
+    sub.mkdir(parents=True)
+    (sub / "evil.py").write_text(
+        "from pipeline.formation import root_from_hips\n"
+        "from pipeline.transform import to_world\n"
+        "\n"
+        "\n"
+        "def _bad(root_frame):\n"
+        "    return to_world(root_frame, root=root_from_hips(root_frame),"
+        " hip_height=0.95, scale=1.0)\n",
+        encoding="utf-8",
+    )
+
+    sites = _re_injection_sites_in_package(package)
+    assert sites, "子目录里的回灌没有被扫到 → 守卫的扫描范围被收窄了（只扫顶层？）"
 
 
 def _assert_no_scale_identifier(path: Path) -> None:

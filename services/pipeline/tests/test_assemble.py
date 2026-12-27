@@ -177,6 +177,17 @@ def _spec(**overrides: object) -> PackageSpec:
     return PackageSpec(**base)  # type: ignore[arg-type]
 
 
+#: 跨层探针的 **node 参数**（**不含任何实验性标志** —— 第五十轮 **AW3** 整改）。
+#:
+#: ⚠️ **为什么单独列成常量**：「不许用实验性标志」这条约束**必须能被断言**
+#: → 否则「删掉标志」只是**一次性的人工动作**，下一次有人加回来**没人会发现**。
+PROBE_NODE_ARGS: tuple[str, ...] = (
+    "--import",
+    "./services/pipeline/tests/probes/register-hooks.mjs",
+    "./services/pipeline/tests/probes/core-read-probe.mjs",
+)
+
+
 def _core_read(material_dir: Path) -> dict[str, Any]:
     """拿**共享层的真解析器**去读一个素材包目录。
 
@@ -196,13 +207,15 @@ def _core_read(material_dir: Path) -> dict[str, Any]:
             "跨层探针需要 node —— **没有 node 就无法验这条断言**"
             "（门禁本身也依赖 node，故此处判**失败**而不是静默跳过）"
         )
+    # ⚠️ **不传 `--experimental-strip-types`**（第五十轮 **AW3** 整改）：node ≥ 22.18
+    # **默认开启**类型剥离（仓库 `package.json` 的 `engines.node` 要求 `>=22.18`）→
+    # 那个标志**冗余**，且它是**实验性**的 → node 随时可能删掉它 → 删掉后跨层用例
+    # 会**因与业务无关的原因**硬失败。
+    # 📌 **仓内先例**：`scripts/check.mjs` 就是**裸 `node`** 导入 `.ts` 的（无任何标志）。
     completed = subprocess.run(
         [
             node,
-            "--experimental-strip-types",
-            "--import",
-            "./services/pipeline/tests/probes/register-hooks.mjs",
-            "./services/pipeline/tests/probes/core-read-probe.mjs",
+            *PROBE_NODE_ARGS,
             str(material_dir),
         ],
         cwd=ROOT,
@@ -760,3 +773,110 @@ def test_the_shared_layer_parser_dispatches_on_the_schema_version(tmp_path: Path
     probe = _core_read(result.material_dir)
     assert not probe["ok"], "共享层解析器居然放行了 schema_version = 2"
     assert probe["errorName"] == "UnsupportedSchemaVersionError"
+
+
+# ------------------------------------------------- 写入侧校验（第五十轮 **AW1** 整改）
+
+
+def test_a_facing_override_that_points_at_an_unknown_member_is_refused() -> None:
+    """**AW1 反例 ①**：覆盖记录指向**不存在的成员** → 组包器**必须报错**。
+
+    ⚠️ **为什么组包器要拦**（第五十轮 **AW1**）：schema **表达不了**
+    「`member_id` 必须对应某条 `choreo.tracks[].member_id`」→ **共享层的读侧
+    硬校验 ⑪** 会**当场拒收**这样的包 → 若组包器放行，**失败点被推后**到
+    「导入 / 入库」那一刻 → 违反「**组包期就报错**」的原则。
+
+    **若把 `_validate_facing_overrides` 的成员检查去掉**，这条立刻变红。
+    """
+    spec = _spec(
+        facing_overrides=(
+            {"member_id": "ghost", "start": 1.0, "end": 2.0, "reason": "temporal_disambig"},
+        )
+    )
+
+    with pytest.raises(AssembleError, match="member_id"):
+        build_package_json(spec)
+
+
+def test_a_zero_length_facing_override_interval_is_refused() -> None:
+    """**AW1 反例 ②**：**零长度**覆盖区间（`start == end`）→ 组包器**必须报错**。
+
+    ⚠️ **共享层的读侧硬校验 ⑦** 要求 `start < end`（零长度区间不合法）→
+    组包器放行 = 产出一个**读侧当场拒收**的包。
+
+    **若把 `_validate_facing_overrides` 的区间检查去掉**，这条立刻变红。
+    """
+    spec = _spec(
+        facing_overrides=(
+            {"member_id": "center", "start": 1.0, "end": 1.0, "reason": "temporal_disambig"},
+        )
+    )
+
+    with pytest.raises(AssembleError, match="零长度"):
+        build_package_json(spec)
+
+
+def test_a_refused_facing_override_leaves_no_half_written_package(tmp_path: Path) -> None:
+    """**AW1（组包期就报错）**：校验不过 → **产物目录里不许留下半成品**。
+
+    ⚠️ 「先校验 → 再写二进制 → 最后写 manifest」这条顺序的意义就在这里：
+    校验不过时**一个字节都不许落盘**（否则目录里会留下一个**看起来成功**的包）。
+
+    **若把 `assemble_package` 改成「先写再校验」**，这条立刻变红。
+    """
+    workspace = Workspace(root=tmp_path)
+    spec = _spec(
+        facing_overrides=(
+            {"member_id": "ghost", "start": 1.0, "end": 2.0, "reason": "temporal_disambig"},
+        )
+    )
+
+    with pytest.raises(AssembleError):
+        assemble_package(spec, workspace=workspace)
+
+    material_dir = tmp_path / "materials" / MATERIAL_ID
+    assert not material_dir.exists(), "校验不过却落了半成品 → 组包器必须先校验再写"
+
+
+def test_the_shared_layer_refuses_the_same_two_packages_the_assembler_refuses(
+    tmp_path: Path,
+) -> None:
+    """**AW1 的跨层对照**：写入侧与读侧**同口径**（读侧拒收的，组包器也拒收）。
+
+    ⚠️ **为什么要对照**：组包器的两条检查是**照着共享层的硬校验 ⑦ / ⑪ 写的**
+    → 必须证明**两边拒的是同一批包**（否则「同口径」只是嘴上说说）。
+    → 本条**手工**造出两个坏包（绕过组包器）→ 共享层**必须**都拒
+    （`HardCheckError`）→ 证明组包器的两条检查**对准了真实的拒收条件**。
+
+    **若共享层的硬校验改名 / 改判据**，这条立刻变红。
+    """
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    package = json.loads(result.package_path.read_text(encoding="utf-8"))
+
+    ghost = json.loads(json.dumps(package))
+    ghost["annotations"]["facing_overrides"][0]["member_id"] = "ghost"
+    zero = json.loads(json.dumps(package))
+    overrides = zero["annotations"]["facing_overrides"][0]
+    overrides["end"] = overrides["start"]
+
+    for name, broken in (("ghost_member", ghost), ("zero_length", zero)):
+        target = result.material_dir / "package.json"
+        target.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+        probe = _core_read(result.material_dir)
+        assert not probe["ok"], f"{name}：共享层居然放行了这个坏包"
+        assert probe["errorName"] == "HardCheckError", f"{name}：错误类型不对：{probe}"
+
+
+def test_the_cross_layer_probe_uses_no_experimental_node_flag() -> None:
+    """**AW3 断言**：跨层探针**不许**传任何 `--experimental-*` 标志。
+
+    ⚠️ **为什么要断言它**：node ≥ 22.18 **默认开启**类型剥离 → `--experimental-strip-types`
+    **冗余**，而且它是**实验性**的 → node 随时可能删掉它 → 删掉后跨层用例
+    **因与业务无关的原因**硬失败（审计 AW3 实测：标志被删 → 3 条跨层用例硬失败）。
+    ⚠️ **仓内先例**：`scripts/check.mjs` 就是**裸 `node`** 导入 `.ts` 的。
+
+    **若有人把 `--experimental-strip-types`（或别的实验性标志）加回来**，这条立刻变红。
+    """
+    experimental = [arg for arg in PROBE_NODE_ARGS if arg.startswith("--experimental")]
+    assert experimental == [], f"跨层探针不许用实验性 node 标志：{experimental}"

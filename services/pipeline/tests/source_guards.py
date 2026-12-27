@@ -59,6 +59,7 @@ __all__ = [
     "assert_no_module_reads_beats",
     "assert_no_rotation_entry",
     "assert_only_expected_definitions",
+    "beats_import_offenders",
     "import_module_from_path",
     "module_definitions",
     "module_identifiers",
@@ -419,15 +420,20 @@ BEATS_IMPORT_ALLOWLIST: Final[dict[str, str]] = {
 }
 
 
-def assert_no_module_reads_beats(package_dir: Path | None = None, *, reason: str) -> None:
-    """断言 `pipeline` 包下**除允许名单外**的所有模块都**没有**导入节拍产物。
+def beats_import_offenders(package_dir: Path | None = None) -> list[str]:
+    """列出**导入了节拍产物**的模块（**除允许名单外**）—— 守卫的**判据本体**。
 
-    ⚠️ **为什么不是「逐模块挂」**（第四十九轮 **AV5**）：逐个点名 → **新增模块无人守**
-    （审计实测：`audio.py` / `ingest.py` / `store.py` **从未被挂上**）
-    → 改成**全量扫**（`rglob("*.py")`）+ **允许名单**（逐条写明理由）。
+    ⚠️ **为什么要把它单独拆出来**（第五十轮 **AW2** 整改）：守卫**本身**也必须有
+    **能证伪它的反例** → 「扫描范围是不是**递归**的」这条性质**必须能被断言**
+    → 判据从「断言」里拆出来 → 调用方可以对**具体的目录**跑它、核对它到底扫到了谁。
+
+    ⚠️ **扫描范围 = 递归**（`rglob`）：子包（如 `pipeline/generated/`）里的违规
+    **同样要抓住** → 「只扫顶层」（`glob`）是**真实的守门洞**（审计 AW2 实测：
+    收窄后**全套用例照样全绿**）→ 递归覆盖面**由反例守着**（见
+    `tests/test_source_guards.py` 的子目录反例）。
 
     :param package_dir: 包目录（缺省 = `SRC_DIR`）
-    :param reason: 断言失败时的说明
+    :returns: 违规描述列表（**空列表** = 没有违规）
     """
     root = SRC_DIR if package_dir is None else package_dir
     hits: list[str] = []
@@ -441,6 +447,23 @@ def assert_no_module_reads_beats(package_dir: Path | None = None, *, reason: str
         )
         if offenders:
             hits.append(f"{path.name} 导入了 {offenders}")
+    return hits
+
+
+def assert_no_module_reads_beats(package_dir: Path | None = None, *, reason: str) -> None:
+    """断言 `pipeline` 包下**除允许名单外**的所有模块都**没有**导入节拍产物。
+
+    ⚠️ **为什么不是「逐模块挂」**（第四十九轮 **AV5**）：逐个点名 → **新增模块无人守**
+    （审计实测：`audio.py` / `ingest.py` / `store.py` **从未被挂上**）
+    → 改成**全量扫**（`rglob("*.py")`）+ **允许名单**（逐条写明理由）。
+
+    ⚠️ **递归覆盖面有反例守着**（第五十轮 **AW2**）：反例模块放在**子目录**里
+    → 守卫若被收窄成「只扫顶层」（`glob`），那条反例**立刻变红**。
+
+    :param package_dir: 包目录（缺省 = `SRC_DIR`）
+    :param reason: 断言失败时的说明
+    """
+    hits = beats_import_offenders(package_dir)
     assert hits == [], f"{reason}：{hits}"
 
 

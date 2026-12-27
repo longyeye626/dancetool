@@ -531,6 +531,8 @@ def _validate_spec(spec: PackageSpec) -> None:
     if spec.frame_count < 0:
         raise AssembleError(f"choreo.frame_count 不能为负（收到 {spec.frame_count}）")
 
+    _validate_facing_overrides(spec)
+
     seen: set[str] = set()
     for member in spec.members:
         if member.member_id in seen:
@@ -558,6 +560,47 @@ def _validate_spec(spec: PackageSpec) -> None:
                 _assert_projection(member, index, frame)
         elif member.frames:
             raise AssembleError(f"{member.member_id} 是 root 轨，不许带关节帧")
+
+
+def _validate_facing_overrides(spec: PackageSpec) -> None:
+    """校验 `annotations.facing_overrides[]`（**写入侧**）。
+
+    ⚠️ **为什么组包器也要校验**（第五十轮 **AW1** 整改）：schema **表达不了**这两条
+    （`member_id` 是否指向真实轨 · `start < end`）→ **共享层的读侧硬校验**（⑦ / ⑪）
+    会**当场拒收**这样的包 → 若组包器放行，**失败点就被推后**到「导入 / 入库」那一刻
+    → 违反本模块「**组包期就报错**，而不是产出一个非法包」的原则。
+    → 现在**写入侧与读侧同口径**：不成立 → **组包即报错**。
+
+    :param spec: 组包输入
+    :raises AssembleError: 覆盖记录指向不存在的成员 / 区间为零长度或倒置 / 数值非法时
+    """
+    member_ids = {member.member_id for member in spec.members}
+    for index, override in enumerate(spec.facing_overrides):
+        member_id = override.get("member_id")
+        if not isinstance(member_id, str) or member_id not in member_ids:
+            raise AssembleError(
+                f"annotations.facing_overrides[{index}].member_id = {member_id!r}，"
+                f"但没有任何轨道的 member_id 与之对应"
+                f"（现有成员：{sorted(member_ids)}）"
+                "（共享层的硬校验 ⑪ 会当场拒收 → 写入侧必须先报错）"
+            )
+        start = override.get("start")
+        end = override.get("end")
+        for name, value in (("start", start), ("end", end)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise AssembleError(
+                    f"annotations.facing_overrides[{index}].{name} 必须是数字（收到 {value!r}）"
+                )
+            if not math.isfinite(float(value)):
+                raise AssembleError(
+                    f"annotations.facing_overrides[{index}].{name} 必须是有限数（收到 {value!r}）"
+                )
+        if not float(start) < float(end):
+            raise AssembleError(
+                f"annotations.facing_overrides[{index}] 的区间是 [{start}, {end}]"
+                "（零长度或倒置）→ 共享层的硬校验 ⑦ 会当场拒收"
+                "（写入侧必须先报错）"
+            )
 
 
 def _assert_projection(member: MemberSpec, index: int, frame: FullFrame) -> None:

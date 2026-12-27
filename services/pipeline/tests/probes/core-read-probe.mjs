@@ -1,7 +1,8 @@
 // 跨层探针：拿**共享层的真解析器**（`@material/core` 的 `parseMaterial`）去读一个
 // 组包产物 → 证明「组出来的包能被共享层读」不是一句口号。
 //
-// 用法：node --experimental-strip-types --import <register-hooks.mjs> <本文件> <素材包目录>
+// 用法：node --import <register-hooks.mjs> <本文件> <素材包目录>
+// ⚠️ **不传 --experimental-strip-types**：node ≥ 22.18 默认开启类型剥离（第五十轮 AW3）。
 // 输出：一行 JSON（成功 = { ok: true, ... }；失败 = { ok: false, error, errorName }）。
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';

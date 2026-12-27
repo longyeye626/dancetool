@@ -21,6 +21,7 @@ from source_guards import (
     assert_no_imported_module,
     assert_no_module_reads_beats,
     assert_no_rotation_entry,
+    beats_import_offenders,
     import_module_from_path,
     module_identifiers,
     module_imported_names,
@@ -213,15 +214,41 @@ def test_the_beat_import_guard_catches_a_brand_new_module(tmp_path: Path) -> Non
     """**AV5（拒绝型 · 负控制）**：**新建**一个导入节拍的模块 → 守卫**必须**报。
 
     ⚠️ 这就是「逐模块挂」的盲区：**新模块**从来没人挂过。
+    ⚠️ **反例模块放在【子目录】里**（第五十轮 **AW2** 整改）：放在顶层时
+    「只扫顶层」（`glob`）也能抓住它 → **收窄扫描范围不会变红** → 递归覆盖面
+    **无人守**（审计实测：收窄后**全套 572 条照样全绿**）。
+    → 放进**子目录** → 守卫的**递归覆盖面本身**有反例在守。
 
     **若把守卫退回「逐模块挂」**，这条立刻变红（它根本没被调用）。
+    **若把守卫的 `rglob` 收窄成 `glob`**，这条立刻变红（子目录里的模块扫不到）。
     """
     package = tmp_path / "pipeline_pkg"
-    package.mkdir()
-    (package / "brand_new_module.py").write_text("from pipeline import beats\n", encoding="utf-8")
+    sub = package / "generated"
+    sub.mkdir(parents=True)
+    (sub / "brand_new_module.py").write_text("from pipeline import beats\n", encoding="utf-8")
 
     with pytest.raises(AssertionError):
         assert_no_module_reads_beats(package, reason="新模块导入节拍产物")
+
+
+def test_the_beat_import_guard_scans_subdirectories_recursively(tmp_path: Path) -> None:
+    """**AW2（递归覆盖断言）**：守卫的扫描范围**必须包含子目录**。
+
+    ⚠️ **为什么要单独断言「递归」**：守卫**能报**与守卫**扫得全**是**两件事**
+    → 只断言「报出来了」的话，把扫描范围收窄成「只扫顶层」也能过
+    → 「递归覆盖面」这条性质**必须自己有一条断言**。
+
+    **若把守卫的 `rglob` 收窄成 `glob`**，这条立刻变红。
+    """
+    package = tmp_path / "pipeline_pkg"
+    sub = package / "generated"
+    sub.mkdir(parents=True)
+    (sub / "brand_new_module.py").write_text("from pipeline import beats\n", encoding="utf-8")
+
+    hits = beats_import_offenders(package)
+
+    assert hits, "子目录里的违规模块没有被扫到 → 守卫的扫描范围被收窄了（只扫顶层？）"
+    assert any("brand_new_module.py" in item for item in hits), hits
 
 
 def test_the_multi_line_beats_import_counter_example_is_legal_and_importable(
