@@ -19,9 +19,13 @@
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, TypeVar
 
 import pytest
+from fastapi.testclient import TestClient
 from tool_api import db, repository
 from tool_api.repository import (
     claim_next_job,
@@ -30,12 +34,75 @@ from tool_api.repository import (
     requeue_job,
     update_job,
 )
-from tool_api.stages import JobStatusTransitionError
+from tool_api.stages import JOB_STATUS_TRANSITIONS, JobStatusTransitionError
 
 #: 固定时间戳。
 NOW: str = "2026-12-27T12:00:00+00:00"
 #: 稍晚的时刻（模拟「另一个进程在稍后做崩溃恢复」）。
 LATER: str = "2026-12-27T12:10:00+00:00"
+
+#: 终态的**唯一真相源**（三个终态 · 审计 **BG2**）。
+#:
+#: ⚠️ **为什么单独抽出来**：终态集合本身就是**判据**（不是测试应用的型参）
+#: → 只有它被一处定义，下面的**守门用例**与**集合守门用例**才能共用同一份口径。
+TERMINAL_STATUSES: tuple[str, ...] = ("done", "failed", "canceled")
+
+#: 被拒的回写做过的**逐列比对**（审计 **BG5**）。
+_ROW_CHECKS: list[str] = []
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def assert_row_untouched(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    what: str,
+) -> None:
+    """**被拒的回写不许在库里留下任何痕迹**（审计 **BG5** · P3）。
+
+    ⚠️ **为什么只写在这一处**：这条判据写在两个地方 = 几处大小不一
+    → 一处收紧、一处放松 → 「几处不一致」。这里收口径（逐列比对）。
+
+    ⚠️ **为什么还要护一个装饰器**（审计 **BG5** 的落点）：
+    判据一旦被**静默删掉**（把逐列比对换成更弱的断言）→ **没有任何用例会红**
+    → 守门被收窄而**无人察觉**。装饰器负责强制「挂了它的用例**必须真的调用过**」。
+
+    :param before: 拒绝**之前**的那一行
+    :param after: 拒绝**之后**的那一行
+    :param what: 描述用（拒绝的是哪一次回写）
+    """
+    differing = sorted(
+        column for column in set(before) | set(after) if before.get(column) != after.get(column)
+    )
+    _ROW_CHECKS.append(what)
+    assert not differing, (
+        f"{what}：被拒的回写在库里留下了痕迹（不同的列 = {differing}）"
+        "（审计 BG5：被拒的回写必须一字未动）"
+    )
+
+
+def requires_row_untouched_check(func: _F) -> _F:
+    """装饰器：挂了它的用例**必须**真的做了「被拒的回写不许留痕」的逐列比对。
+
+    ⚠️ **为什么要有它**（审计 **BG5**）：判据被删掉时必须**当场红**。
+
+    :param func: 被装饰的用例
+    :returns: 装饰后的用例
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        before = len(_ROW_CHECKS)
+        result = func(*args, **kwargs)
+        assert len(_ROW_CHECKS) > before, (
+            f"用例 {func.__name__} 必须调用 assert_row_untouched"
+            "（审计 BG5：「被拒的回写不许留下任何痕迹」"
+            "这条判据不许被静默删掉）"
+        )
+        return result
+
+    return wrapper  # type: ignore[return-value]
 
 
 def _seed_job(db_path: Path, job_id: str = "job_lease", queue: str = "inference") -> None:
@@ -528,13 +595,21 @@ def test_retrying_with_a_stale_expected_status_is_refused(tmp_path: Path) -> Non
     assert after["status"] == "failed"
 
 
-@pytest.mark.parametrize("terminal", ["done", "failed", "canceled"])
+@pytest.mark.parametrize("terminal", TERMINAL_STATUSES)
+@requires_row_untouched_check
 def test_the_terminal_states_still_have_no_outgoing_edges(tmp_path: Path, terminal: str) -> None:
-    """**三个终态的出边都保持为空**（审计 **BE3** · P3 / **BF4** · P2）。
+    """**三个终态的出边都保持为空**（审计 **BE3** · P3 / **BF4** · P2 / **BG2** · P3）。
 
     ⚠️ **为什么必须逐个跑**（审计 **BF4**）：原断言**只举 `failed`**
     → 给 `done` 或 `canceled` 加一条出边（`("queued",)`）→ **仓内全部测试仍全绿**
     → 终态作业可被普通回写拖回队列 → **终态不再终态**（**不报错**）。
+
+    ⚠️ **它守哪几条**（审计 **BG6** 的留痕要求）：
+    · **守**「三个终态**逐个**没有出边」；
+    · **不守**「读-改-写不会互相覆盖」→ 那是 `test_jobs_api.py` 里
+      `test_a_concurrent_read_modify_write_never_overwrites_the_other_writer` 的职责；
+    · **守**「被拒的回写不许留下任何痕迹」→ 由**共担的** `assert_row_untouched` 承担
+      （装饰器强制本用例**必须**调用它 · 审计 **BG5**）。
 
     ⚠️ **反例 ①**：给 `done` 加一条 `("queued",)` → 本用例**红**。
     ⚠️ **反例 ②**：给 `canceled` 加一条 `("queued",)` → 本用例**红**。
@@ -555,6 +630,11 @@ def test_the_terminal_states_still_have_no_outgoing_edges(tmp_path: Path, termin
             now=NOW,
         )
 
+    # 拒之前的快照（**逐列比对**的基准 · 审计 BG5）
+    with db.session(db_path) as conn:
+        before = repository.get_job(conn, "job_lease")
+    assert before is not None
+
     # 终态 → `queued`：**没有合法迁移** → 必须被状态机拒
     with db.session(db_path) as conn, pytest.raises(JobStatusTransitionError):
         update_job(
@@ -566,11 +646,12 @@ def test_the_terminal_states_still_have_no_outgoing_edges(tmp_path: Path, termin
             now=LATER,
         )
 
-    # 被拒的回写不许留下任何痕迹（终态**仍然是**终态）
+    # 被拒的回写不许留下任何痕迹（终态**仍然是**终态 · **一字未动**）
     with db.session(db_path) as conn:
         after = repository.get_job(conn, "job_lease")
     assert after is not None
     assert after["status"] == terminal, f"{terminal} 被拖回了别的状态（审计 BF4）"
+    assert_row_untouched(before, after, what=f"{terminal} 的出边被拒")
 
 
 # ── BE3 · API 层 ──────────────────────────────────────────────────────────
@@ -699,3 +780,260 @@ def test_job_log_levels_are_checked(tmp_path: Path) -> None:
             message="x",
             now=NOW,
         )
+
+
+# ── BG1 ~ BG5（第五十九轮的六条 P3 里的五条） ─────────────────────────────────
+
+# ── BG2：终态**集合**本身的守门 ───────────────────────────────────────────────
+
+
+def _parametrized_terminal_states() -> tuple[str, ...]:
+    """取出终态出边用例的**参数集**（审计 **BG2**）。
+
+    ⚠️ **为什么用「标记自省」而不是「收集结果」**：收集结果依赖 pytest 的收集与筛选
+    （只跑一条时**收集不到** → **假红**）→ 标记是**函数自身**的属性
+    → 与「跑哪几条」无关 → **只跑这一条**也能判红。
+
+    :returns: 参数集（终态名）
+    """
+    marks = [
+        mark
+        for mark in test_the_terminal_states_still_have_no_outgoing_edges.pytestmark
+        if mark.name == "parametrize"
+    ]
+    assert marks, "终态出边用例必须带 parametrize 标记（审计 BG2）"
+    values = marks[0].args[1]
+    assert isinstance(values, list | tuple), "parametrize 的参数集必须是序列"
+    return tuple(str(value) for value in values)
+
+
+def test_the_terminal_state_set_is_exactly_three_and_every_one_of_them_has_no_outgoing_edge() -> (
+    None
+):
+    """**终态的集合本身**必须被守（审计 **BG2** · P3）—— 不是只查三个具名的。
+
+    ⚠️ **为什么要有这条**（审计 **BG2** 的落点）：原守门**逐个点**查三个终态
+    → **组合变异**（把守门收窄 + 给某个终态开一条边）→ **全仓全绿**
+    → 终态不再终态（**不报错**）→ 所以要**对集合本身守**：
+    ① **终态键的集合**恰好是 `{done, failed, canceled}`（**不多不少**）；
+    ② **每一个**终态的出边都是空；
+    ③ 终态出边用例的**参数集**恰好覆盖这三个（**少一个就红**）。
+
+    ⚠️ **反例（组合变异）**：给 `done` 加一条 `("queued",)`
+    → ① 立刻**红**（终态键的集合变成 {failed, canceled}）。
+    """
+    states_with_no_outgoing_edges = {
+        status for status, edges in JOB_STATUS_TRANSITIONS.items() if not edges
+    }
+    assert states_with_no_outgoing_edges == set(TERMINAL_STATUSES), (
+        "终态键的集合必须恰好是 {done, failed, canceled}（不多不少）"
+        f"，实际是 {sorted(states_with_no_outgoing_edges)}（审计 BG2）"
+    )
+    for terminal in TERMINAL_STATUSES:
+        assert JOB_STATUS_TRANSITIONS[terminal] == (), (
+            f"终态 {terminal} 的出边必须为空（审计 BG2 / BF4）"
+        )
+    assert set(_parametrized_terminal_states()) == set(TERMINAL_STATUSES), (
+        "终态出边用例必须逐个覆盖三个终态（少一个就红 · 审计 BG2）"
+        f"，实际参数集 = {_parametrized_terminal_states()}"
+    )
+
+
+# ── BG3：缺凭据当场拒的**诊断分支** ───────────────────────────────────────────
+
+
+def test_the_missing_credential_diagnosis_names_the_lease_and_differs_from_a_generation_mismatch(
+    tmp_path: Path,
+) -> None:
+    """**缺凭据当场拒**的**诊断分支**必须守（审计 **BG3** · P3）。
+
+    ⚠️ **为什么它是判据**：两种拒因（「**没带凭据**」与「**世代不符**」）**语义不同**
+    → 诊断文案必须**区分得开** → 否则排障信息失真（**不产出错误数据**）。
+
+    ⚠️ **反例**：把 `_raise_write_conflict` 里那条「缺凭据」的分支改成 `if False:`
+    → 拒的行为不变、只丢文案 → 本用例**红**（文案里不再点名「已被领用 / expected_lease_epoch」）。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+
+    # ① 没带凭据 → 文案必须点名「已被领用」与「expected_lease_epoch」
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError) as missing:
+        update_job(conn, "job_lease", progress=0.5, now=LATER)
+    message = str(missing.value)
+    assert "已被领用" in message, f"缺凭据的诊断必须点名「已被领用」：{message}"
+    assert "expected_lease_epoch" in message, (
+        f"缺凭据的诊断必须点名「expected_lease_epoch」：{message}"
+    )
+    assert "凭据" in message, f"缺凭据的诊断必须点名「凭据」：{message}"
+
+    # ② 世代不符 → 文案必须说「租约世代已变」，且**不得**与 ① 混淆
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError) as mismatch:
+        update_job(conn, "job_lease", progress=0.5, expected_lease_epoch=0, now=LATER)
+    mismatch_message = str(mismatch.value)
+    assert "租约世代已变" in mismatch_message, (
+        f"世代不符的诊断必须说「租约世代已变」：{mismatch_message}"
+    )
+    assert "已被领用" not in mismatch_message, (
+        f"两种拒因必须区分得开（世代不符 ≠ 没带凭据 · 审计 BG3）：{mismatch_message}"
+    )
+
+
+def test_the_api_missing_credential_detail_names_the_lease(client: TestClient) -> None:
+    """**API 层**：缺凭据的 **detail** 必须点名「已被领用」（审计 **BG3** · P3）。
+
+    ⚠️ **反例**：把那条诊断分支改掉 → detail 退化成通用文案 → 本用例**红**。
+    """
+    job = _api_job(client)
+    job_id = str(job["id"])
+    db_path = client.app.state.settings.db_path
+
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+
+    response = client.patch(f"/api/jobs/{job_id}", json={"progress": 0.9})
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert "已被领用" in detail, f"detail 必须点名「已被领用」：{detail}"
+    assert "expected_lease_epoch" in detail, f"detail 必须点名「expected_lease_epoch」：{detail}"
+
+
+# ── BG4：「只刷 `updated_at` 也要凭据」 ──────────────────────────────────────
+
+
+@requires_row_untouched_check
+def test_a_write_that_only_refreshes_the_updated_at_also_needs_the_credential(
+    tmp_path: Path,
+) -> None:
+    """**一列都不写（只刷 `updated_at`）也要凭据**（审计 **BG4** · P3 · **承重**）。
+
+    ⚠️ **为什么它是承重的**：`updated_at` 是**崩溃恢复的僵死判据**的时钟来源
+    → 非持有者刷新它 → 能把**僵死判据顶掉** → 别人正在跑的作业被误判成僵死 → 被重置
+    → **不报错**。
+
+    ⚠️ **反例 ①**：把 `needs_credential` 里的 `or not written_columns` 去掉
+    → 本用例**红**。
+    ⚠️ **反例 ②**：只在 `update_job` 里去掉（`_raise_write_conflict` 保留）
+    → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+
+    with db.session(db_path) as conn:
+        before = repository.get_job(conn, "job_lease")
+    assert before is not None
+
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", now=LATER)
+
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert after["updated_at"] == before["updated_at"], (
+        "被拒的「只刷 updated_at」不许刷新 updated_at（它会顶掉僵死判据 · 审计 BG4）"
+    )
+    assert_row_untouched(before, after, what="只刷 updated_at 的回写")
+
+
+# ── BG5：「被拒的回写不许留下任何痕迹」 ───────────────────────────────────────
+
+
+@requires_row_untouched_check
+def test_a_rejected_write_back_leaves_the_row_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**被拒的回写不许留下任何痕迹**（审计 **BG5** · P3）—— **逐列比对**。
+
+    覆盖**三条**拒绝路径（每一条之后：那一行**一字未动**）：
+    ① **缺凭据**（已被领用 → 不带 `expected_lease_epoch`）；
+    ② **世代不符**（带了一个已经作废的世代号）；
+    ③ **窄窗**（读到的旧值说「没被领用」，中途被领取 → 回写仍被拒）。
+
+    ⚠️ **反例 ①**：把 `assert_row_untouched` 换成只比一列 → 本用例**红**。
+    ⚠️ **反例 ②**：把本用例里的逐列比对整段删掉 → **装饰器**当场**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+
+    # ① 缺凭据
+    with db.session(db_path) as conn:
+        before = repository.get_job(conn, "job_lease")
+    assert before is not None
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", progress=0.5, now=LATER)
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert_row_untouched(before, after, what="缺凭据的回写")
+
+    # ② 世代不符
+    with db.session(db_path) as conn:
+        before = repository.get_job(conn, "job_lease")
+    assert before is not None
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_lease", progress=0.5, expected_lease_epoch=0, now=LATER)
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert_row_untouched(before, after, what="世代不符的回写")
+
+    # ③ 窄窗（审计 BF2 的那条路径）：先读到「没被领用」，中途被领取 → 回写仍被拒
+    _seed_job(db_path, job_id="job_narrow")
+    with db.session(db_path) as conn:
+        stale_snapshot = repository.get_job(conn, "job_narrow")
+    assert stale_snapshot is not None
+    assert int(stale_snapshot["lease_epoch"]) == 0
+
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+    with db.session(db_path) as conn:
+        before = repository.get_job(conn, "job_narrow")
+    assert before is not None
+
+    real_get_job = repository.get_job
+    calls = {"count": 0}
+
+    def stale_read(conn: object, job_id: str) -> dict[str, object] | None:
+        calls["count"] += 1
+        row = real_get_job(conn, job_id)  # type: ignore[arg-type]
+        if calls["count"] == 1:
+            return dict(stale_snapshot)  # type: ignore[arg-type]
+        return row  # type: ignore[return-value]
+
+    monkeypatch.setattr(repository, "get_job", stale_read)
+
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_narrow", progress=0.7, now=LATER)
+
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_narrow")
+    assert after is not None
+    assert_row_untouched(before, after, what="窄窗里的回写")
+
+
+def test_the_row_untouched_guard_really_compares_every_column() -> None:
+    """**守门自身**的自检（审计 **BG5**）：逐列比对**真的**在比（不是恒真）。
+
+    ⚠️ **为什么要有这条**：守门被削弱（只比一列 / 恒真）→ 必须**当场红**。
+
+    ⚠️ **反例**：把 `assert_row_untouched` 里的 `differing` 改成空列表
+    → 本用例**红**。
+    """
+    before = {"status": "failed", "progress": 0.0, "error": "boom", "updated_at": NOW}
+    after = {"status": "failed", "progress": 0.5, "error": "boom", "updated_at": NOW}
+    with pytest.raises(AssertionError):
+        assert_row_untouched(before, after, what="自检（只差 progress）")
+
+    identical = dict(before)
+    assert_row_untouched(before, identical, what="自检（完全相同）")
