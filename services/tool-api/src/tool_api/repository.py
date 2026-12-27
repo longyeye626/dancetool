@@ -368,23 +368,25 @@ def update_job(
         if expected_lease_epoch < 0:
             raise ValueError(f"expected_lease_epoch 不合法：{expected_lease_epoch!r}（不许为负）")
     current_epoch = int(current["lease_epoch"])
-    if (status is not None or stage is not None) and current_epoch > 0:
-        if expected_lease_epoch is None:
-            # ⚠️ **缺凭据 = 你不是持有者 = 并发冲突**（**不是** 400）：
-            # 「这条作业已经被别人领走」→ **409**（审计 BD1「同类冲突要有语义 → 409」）。
-            raise JobConflictError(
-                f"并发冲突：作业 {job_id} 已被领用（lease_epoch = {current_epoch}）"
-                "→ 写 status / stage 必须带 expected_lease_epoch（本次领用的凭据）"
-                "（审计 BE2：只比 status 挡不住「恢复 → 重新领取」之后的陈旧持有者 —— "
-                "「同一作业永不被两个 worker 同时持有」要靠租约世代）"
-            )
-        if expected_lease_epoch != current_epoch:
-            raise JobConflictError(
-                f"并发冲突：作业 {job_id} 的租约世代已变"
-                f"（本次期望的旧 lease_epoch = {expected_lease_epoch}，"
-                f"库里现在是 {current_epoch}）"
-                "→ 本次回写被拒（审计 BE2：陈旧持有者的回写必须被拒）"
-            )
+    if (
+        (status is not None or stage is not None)
+        and current_epoch > 0
+        and expected_lease_epoch is None
+    ):
+        # ⚠️ **缺凭据 = 你不是持有者 = 并发冲突**（**不是** 400）：
+        # 「这条作业已经被别人领走」→ **409**（审计 BD1「同类冲突要有语义 → 409」）。
+        raise JobConflictError(
+            f"并发冲突：作业 {job_id} 已被领用（lease_epoch = {current_epoch}）"
+            "→ 写 status / stage 必须带 expected_lease_epoch（本次领用的凭据）"
+            "（审计 BE2：只比 status 挡不住「恢复 → 重新领取」之后的陈旧持有者 —— "
+            "「同一作业永不被两个 worker 同时持有」要靠租约世代）"
+        )
+        # ⚠️ **「世代不符」不在这里判**（审计 **BE2** 的要害）：
+        # 这里若拿**函数自己那一刻的读**（`current["lease_epoch"]`）当比较基准
+        # → 那就是**窄窗 CAS**（审计 **BD1** 揭过的那个坑）→ 「读」与「写」之间的间隙里
+        # 世代被换掉 → 本次回写**照样被接受**。
+        # → **比较基准 = 调用方领用时拿到的那个号**（`expected_lease_epoch`），
+        #   **由 WHERE 的 `lease_epoch = ?` 在写的那一刻判**（影响 0 行 → 当场被拒）。
     if expected_lease_epoch is not None:
         # ⚠️ **租约世代也进 WHERE**（审计 **BE2**）：比较基准 = **调用方领用时拿到的那个号**
         # → 陈旧持有者**即使 status 同值**也会**影响 0 行** → 当场被拒。
