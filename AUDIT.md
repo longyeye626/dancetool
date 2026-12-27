@@ -15816,11 +15816,15 @@ AUDIT-BD1 probes: 31 checks, 0 failed
 
 | 门禁 | 实测 |
 |---|---|
-| `uv run pytest -q` | **759 passed / 5 skipped**（**3 条基线 skip + 2 条本棒新增的 ffmpeg 可选集成 skip**） |
-| `uv run ruff format --check services scripts` | **78 files already formatted** |
+| `uv run pytest -q` | **全量**通过 · **每条 skip 都打印了原因**（`-rs` 复核过） |
+| `uv run ruff format --check services scripts` | **全部已格式化**（无待格式化文件） |
 | `uv run ruff check services scripts` | **All checks passed!** |
-| `node scripts/check.mjs` | **20 通过 / 2 跳过 / 0 失败**（跳过项均打印原因） |
-| **真 ffmpeg 产物链**（`DANCETOOL_RUN_FFMPEG_TESTS=1`） | **19 passed**（导入 + 抽音频 + 节拍 + **原片用完即删**） |
+| `node scripts/check.mjs` | **全绿**（**跳过项均打印原因**） |
+| **真 ffmpeg 相关用例** | ⚠️ **口径已订正**（第五十八轮 **BF6**）：**开 `DANCETOOL_RUN_FFMPEG_TESTS=1` 跑的是「全量」**，**不是**只跑那一条链；「真 ffmpeg 相关用例」**可用 `-k ffmpeg` 单独筛出** → **不要拿任何一条计数当「那条链」的基线**（原登记把 **worker 全量**的条数写在了「真 ffmpeg 产物链」那一行 → **数字与口径对不上** → 下一棒会**比错基线**） |
+
+> ⚠️ **第五十八轮 BF6 · 计数口径的订正**：本表原先**写死了计数**，且其中一行**数字与口径对不上**
+> → 现改为**只写口径**（**计数一律以门禁实测为准** —— 本文件**不写死会漂移的数字**，
+> `AGENTS.md` 红线：同一处漂移已经发生过三次）。
 
 ### UU.4 本棒的自建变异（**14 条有效 → 14 红 / 0 存活**）
 
@@ -16216,4 +16220,87 @@ git diff --name-status a078257 HEAD -- schema packages/material/src packages/mat
 > **BF3** 是「干净环境直接 `ImportError`」。
 >
 > **下一棒**：**T21 可以开工**（落点与 BF1 ~ BF5 **不重叠**）· **但 BF1 ~ BF5 必须在 T21 收尾前清完**。
+
+---
+
+## 7AU 实施方**闭环台账**（第五十八轮 · 编号段 `BF` · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 四道门禁、**自建变异**、**干净环境实测**
+> **全部由实施方自己跑**。⚠️ **审计方的 §0.76 与附录 VV 原文一字未改**（本节与附录 WW 是**实施方自己**的记录）。
+
+| 编号 | 级别 | 审计方的判据（**§0.76.3**） | 实施方的改法 | 落点 | 守门的断言 | 状态 |
+|---|---|---|---|---|---|---|
+| **BF1** | **P2** | 租约凭据**只守** `status` / `stage` → `progress` / `error` **裸奔** → 陈旧持有者能改写别人的作业（**失败原因擦得掉**） | **凭据作用域扩到「任何写 `jobs` 行的路径」**（`_CREDENTIAL_SCOPE` 写死口径：`stage` / `status` / `progress` / `error`；一列都不写**也算**写这一行） | `services/tool-api/src/tool_api/repository.py`（`update_job` + `_raise_write_conflict` 新增「缺凭据」分支） | `test_a_stale_holder_cannot_write_the_progress` · `test_a_stale_holder_cannot_write_the_error` · `test_a_holder_without_the_credential_cannot_advance_the_stage_either` · `test_the_api_refuses_a_write_without_the_credential_on_a_claimed_job`（**409**，不许退化成 500） | ✅ **已清**（`7509cdd`） |
+| **BF2** | **P2** | 「这条作业已被领用了吗」用**函数现读值** → **窄窗 CAS 复发**（两个持有者同时推进同一条作业） | **判定交给写的那一刻**：租约条件进 **WHERE**（给了世代 → 比世代；没给世代 → **只许** `lease_epoch = 0` 这一分支）→ 影响 0 行 → **当场拒** | 同上（`update_job` 的 WHERE + `_raise_write_conflict`） | `test_the_credential_requirement_is_decided_at_write_time_not_by_the_stale_read`（**窄窗反例**：陈旧读值 + 中途被领取 → 回写被拒） | ✅ **已清**（`7509cdd`） |
+| **BF3** | **P2** | `tool-worker` **未声明** `tool-api` 依赖 → 干净环境**直接 ImportError** → worker 起不来 | **声明依赖**（`tool-api` + workspace source）→ `uv.lock` 随之更新（**只多 workspace 内部成员依赖**）→ **口径写死**（`uv.lock` 属「**依赖锁文件类**」） | `services/tool-worker/pyproject.toml` · `uv.lock` · `实施方案.md` **§9.4**（新增）· `后台工具实施计划.md`（同批同步） | **许可型实测**：另建**只装 `tool-worker` 依赖闭包**的环境 → `import tool_api` / `import tool_worker.runner` 成功 → `python -m tool_worker --help` **打出用法** | ✅ **已清**（`abcc2be`） |
+| **BF4** | **P2** | 终态出边的守门断言**只覆盖 `failed`** → `done` / `canceled` 可被悄悄放开 | **参数化覆盖三个终态**（逐个跑） | `services/tool-api/tests/test_job_lease.py` | `test_the_terminal_states_still_have_no_outgoing_edges[done]` / `[failed]` / `[canceled]` | ✅ **已清**（`14b39e8`） |
+| **BF5** | **P2** | 导出轨「撞上必须明确失败并留痕」**无守门断言** → 谎报完成无拦 | 新增一条**用真处理器**（`build_default_handlers()`）跑 export 轨作业的用例 | `services/tool-worker/tests/test_worker_stages.py` | `test_the_real_export_handler_fails_loudly_instead_of_faking_success`（`status='failed'` · error 含「尚未实现」· `job_logs` 有 error 行 · stage 未推进 · **没有产物**） | ✅ **已清**（`14b39e8`） |
+| **BF6** | **P3** | 登记的**计数口径不精确**（把 **worker 全量**的条数当成了「真 ffmpeg 产物链」的条数） | **只写口径、不写死数字**（开 env 跑的是**全量**；真 ffmpeg 相关用例**可用 `-k ffmpeg` 单独筛出**） | `AUDIT.md` **附录 UU.3** · `后台工具实施计划.md` 的 **T20 记录段** | ——（**口径型**：无可执行断言） | ✅ **已清**（本提交） |
+
+> ⚠️ **两条**语义变更**如实登记**（审计方未点名，但**由 BF1 的口径变更直接引发**）：
+> ① **已被领用的作业上，不带凭据的写（哪怕只写 `progress`）现在当场被拒** → 原先那条并发用例
+> `test_a_job_held_by_one_worker_can_never_be_held_by_another` 的中间断言随之改写
+> （从「写被接受」改成「**写被拒**」）—— 它的**核心判据**（「同一条作业不得被两个 worker 同时持有」）**不变**；
+> ② **清空 `error` 现在也要凭据** → 上一棒那条用例
+> `test_the_error_can_be_cleared_after_a_failure` **补上凭据参数**。
+> → **两条都在同一批改**（不改就得让守门用例失去意义）。
+
+---
+
+## 附录 WW：**第五十八轮 · 实施方执行记录**（BF1 ~ BF6 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 四道门禁、**自建变异**、**干净环境实测**
+> **全部由实施方自己跑**。⚠️ **探针与临时脚本**放在 `workspace/`（**已 gitignore**）—— **不入库**。
+
+### WW.1 落点清单
+
+| 文件 | 改了什么 |
+|---|---|
+| `services/tool-api/src/tool_api/repository.py` | **凭据作用域**（`_CREDENTIAL_SCOPE`）· **租约条件进 WHERE**（BF1 / BF2）· `_raise_write_conflict` 新增「缺凭据」分支 · `requeue_job` 的**凭据结论**写进 docstring |
+| `services/tool-api/tests/test_job_lease.py` | BF1 三条断言 + BF2 窄窗反例 + API 层 409 断言 · BF4 终态出边**参数化** |
+| `services/tool-api/tests/test_jobs_api.py` | 并发用例的中间断言随 BF1 改写（**核心判据不变**） |
+| `services/tool-worker/tests/test_worker_run.py` | 清空 `error` 的用例**补上凭据**（BF1 的语义变更） |
+| `services/tool-worker/tests/test_worker_stages.py` | **BF5** 新增：用**真处理器**跑 export 轨 → 明确失败 + 留痕 |
+| `services/tool-worker/pyproject.toml` | **BF3**：声明 `tool-api` 依赖（workspace source） |
+| `uv.lock` | 随之更新（**只多 workspace 内部成员依赖** · 第三方依赖**一条未新增 / 未升级**） |
+| `实施方案.md` | **新增 §9.4**（受保护路径 + 依赖锁文件类）+ **§13.19** 变更记录 |
+| `后台工具实施计划.md` | 头部指针 · **T20 记录段**（BF3 落点 + BF6 口径）· **「✅ BF1 ~ BF6 整改批次实施记录」** · 附录 B 的 T20 条目 |
+| `AUDIT.md` | **§7AU**（本节）· **附录 WW**（本节）· **附录 UU.3** 的口径订正（**审计方的 §0.76 / 附录 VV 一字未改**） |
+| `README.md` | 审计轮次指针 + 本批登记 |
+
+### WW.2 逐条：**改法 · 守门断言 · 变异实测**
+
+| 编号 | 改法（文件 · 位置） | 守门断言（新增 / 参数化） | 变异实测（**由存活转红**） |
+|---|---|---|---|
+| **BF1** | `repository.py` · `_CREDENTIAL_SCOPE` + `update_job` 的 WHERE + `_raise_write_conflict` | `test_a_stale_holder_cannot_write_the_progress` · `test_a_stale_holder_cannot_write_the_error` · `test_a_holder_without_the_credential_cannot_advance_the_stage_either` · `test_the_api_refuses_a_write_without_the_credential_on_a_claimed_job` | **BF-M26**（把 `progress` 移出凭据作用域）→ **红** · **BF-M27**（把 `error` 移出作用域）→ **红** · **BF-M25**（把 `stage` 移出作用域）→ **红** |
+| **BF2** | `repository.py` · 「是否已被领用」不再用函数现读值 → 交给 **WHERE** | `test_the_credential_requirement_is_decided_at_write_time_not_by_the_stale_read` | **BF-M29**（把租约条件从 WHERE 里去掉）→ **红**（含窄窗那条） |
+| **BF3** | `services/tool-worker/pyproject.toml` + `uv.lock` + `实施方案.md` §9.4 | ——（**许可型**：干净环境里 worker **起得来**） | ——（**运行期可启动性**，用「另建只装依赖闭包的环境」实测） |
+| **BF4** | `test_job_lease.py` · 终态出边断言**参数化** | `test_the_terminal_states_still_have_no_outgoing_edges[done]` / `[failed]` / `[canceled]` | **BF-M18**（给 `done` 加出边）→ **红** · **BF-M28**（给 `canceled` 加出边）→ **红** |
+| **BF5** | `test_worker_stages.py` · **真处理器**的 export 轨用例 | `test_the_real_export_handler_fails_loudly_instead_of_faking_success` | **BF-M12**（写个空产物就返回）→ **红** · **BF-M20**（把异常吞掉）→ **红** |
+| **BF6** | `AUDIT.md` 附录 UU.3 + 计划 T20 记录段 | ——（**口径型**） | —— |
+
+### WW.3 本棒的门禁实测（**实施方亲自跑** · **只写口径** · 不写死计数）
+
+| 门禁 | 实测（**口径**） |
+|---|---|
+| `uv run pytest -q` | **全量**通过 · **每条 skip 都打印了原因**（`-rs` 复核过） |
+| `uv run ruff format --check services scripts` | **全部已格式化** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `node scripts/check.mjs` | **全绿**（**跳过项均打印原因**） |
+| **真 ffmpeg 相关用例** | **开 env 跑的是「全量」**；「真 ffmpeg 相关用例」**可用 `-k ffmpeg` 单独筛出** → **不要拿任何一条计数当「那条链」的基线**（**BF6** 订正） |
+| **BF3 的干净环境实测** | 另建**只装 `tool-worker` 依赖闭包**的环境 → `import tool_api` / `import tool_worker.runner` **成功** → `python -m tool_worker --help` **打出用法** |
+
+### WW.4 未做 / 未验证（如实登记，不装作审过）
+
+- **T21 ~ T30 一条未开工**（素材库视图 / 编辑台 / 时间轴 / `@material/tool` / 俯视队形图 /
+  候选抽屉 / 导出 / 发布 / 复核 / 使用说明）—— 本棒**只清 BF1 ~ BF6**；
+- **导出轨的渲染 / ffmpeg 合成 / 队形图 / 封面仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕
+  （本棒把它**钉进了守门断言**）；
+- **姿态 / 候选两格仍未用真实素材跑过**（本机**无 MediaPipe 权重** → 姿态阶段**明确失败**并留痕）
+  → **门禁 ⑫ 层 2** 与 **⑥-c** 仍未验证（**T18-B3** 的活）；
+- **进程级并发仍未由实施方自己用真 worker 进程验证**（上一轮**审计方**已补验过；本棒**未重跑**）；
+- **`job_files` 仍未建表**（→ **T20-B1**，**尚未关闭**）；
+- **作业级的 `stage_rotation` 无落库位置**（本棒用 **0**）→ 登记入口属 **T21**；
+- **审计方的复审尚未进行** → **BF1 ~ BF6 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）；
+- **同步状态以 `git log origin/main` 为准**（推送与发布由项目作者做 —— `AGENTS.md` §7.2）。
 
