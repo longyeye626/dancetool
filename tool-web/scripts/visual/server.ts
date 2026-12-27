@@ -43,16 +43,27 @@ function mimeOf(file: string): string {
 /**
  * 起一个静态服务。
  *
+ * ⚠️ **fixtures 根可指定**（门禁 ⑫ 用它把「组好的包」喂给渲染页）：
+ *   默认 = 仓内的 fixture 目录（门禁 ① / ⑪ 用它）；
+ *   指定 = 门禁 ⑫ 的**临时素材目录**（`workspace/` 下 · 不入库）。
+ *   → 渲染页**一个字都没改**（仍然按 `/fixtures/<名字>` 取包）。
+ *
+ * @param options 选项
  * @returns 服务句柄
  */
-export async function startHarnessServer(): Promise<HarnessServer> {
+export async function startHarnessServer(options?: {
+  readonly fixturesDir?: string;
+}): Promise<HarnessServer> {
+  // ⚠️ **必须 resolve 成绝对路径**：相对路径会被 join 归一成反斜杠 → 与下面的
+  //    startsWith 判据（同一个常量）比不上 → 素材 404（实测踩过）。
+  const fixturesDir = resolve(options?.fixturesDir ?? FIXTURES_DIR);
   const server: Server = createServer((req, res) => {
     const url = (req.url ?? '/').split('?')[0] ?? '/';
     let file: string | undefined;
     if (url.startsWith('/fixtures/')) {
       const relative = normalize(decodeURIComponent(url.slice('/fixtures'.length)));
-      const target = join(FIXTURES_DIR, relative);
-      if (target.startsWith(FIXTURES_DIR)) file = target;
+      const target = join(fixturesDir, relative);
+      if (target.startsWith(fixturesDir)) file = target;
     } else {
       const relative = normalize(decodeURIComponent(url === '/' ? '/harness.html' : url));
       const target = join(HARNESS_BUILD_DIR, relative);

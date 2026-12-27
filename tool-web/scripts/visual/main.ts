@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { ensureHarnessBuild } from './build.ts';
 import { runVisualRegression } from './compare.ts';
 import { runMirrorGuard } from './mirror-guard.ts';
+import { runMirrorGuardReal } from './mirror-guard-real.ts';
 import { generateSnapshots } from './snapshot.ts';
 import { parseThresholds } from './thresholds.ts';
 
@@ -43,13 +44,30 @@ function readThresholds(args: readonly string[]): ReturnType<typeof parseThresho
 }
 
 /**
+ * 读一个 `--前缀=值` 形式的参数（**缺了就报错** —— 不许默默用默认值）。
+ *
+ * @param args 参数数组
+ * @param prefix 前缀（含 `=`）
+ * @returns 参数值
+ */
+function readArg(args: readonly string[], prefix: string): string {
+  const found = args.find((arg) => arg.startsWith(prefix));
+  if (found === undefined) {
+    throw new Error('缺少参数 ' + prefix + '<值>');
+  }
+  return found.slice(prefix.length);
+}
+
+/**
  * 主流程。
  */
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const command = args[0];
   if (command === undefined) {
-    throw new Error('用法：main.ts <build|snapshot|compare|mirror-guard> [--thresholds=<json>]');
+    throw new Error(
+      '用法：main.ts <build|snapshot|compare|mirror-guard|mirror-guard-real> [--thresholds=<json>]',
+    );
   }
 
   if (command === 'build') {
@@ -91,6 +109,27 @@ async function main(): Promise<void> {
       height: 360,
       colorCamera: 'front',
       geometryCamera: 'side',
+    });
+    for (const line of outcome.lines) console.log(line);
+    console.log(outcome.ok ? 'RESULT: PASS' : 'RESULT: FAIL');
+    process.exitCode = outcome.ok ? 0 : 1;
+    return;
+  }
+
+  if (command === 'mirror-guard-real') {
+    const thresholds = readThresholds(args);
+    const outcome = await runMirrorGuardReal({
+      thresholds: thresholds.mirrorReal,
+      fixturesDir: readArg(args, '--fixtures-dir='),
+      fixture: readArg(args, '--fixture='),
+      profilePath: readArg(args, '--profile='),
+      guardFrame: Number(readArg(args, '--guard-frame=')),
+      // 机位 / 形态 / 档位 / 尺寸与门禁 ⑪ 同口径（**front** = 正对镜头 → 解剖学左在画面右侧）。
+      camera: 'front',
+      form: 'silhouette',
+      tier: 'mid',
+      width: 640,
+      height: 360,
     });
     for (const line of outcome.lines) console.log(line);
     console.log(outcome.ok ? 'RESULT: PASS' : 'RESULT: FAIL');

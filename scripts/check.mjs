@@ -49,6 +49,11 @@ import addFormats from 'ajv-formats';
 //   → 现在**只从 paths.ts 取**（Node 的类型剥离让 .mjs 可以直接 import .ts）。
 import { EDGE_PATH_ENV, edgeTriedPaths, findEdge } from '../tool-web/scripts/visual/paths.ts';
 
+// ⚠️ **阈值是唯一的一份**（2026-12-27 · T18-B2）：原先它是本文件里的内联常量
+//   → 别的调用方（门禁 ⑫ 的**真实素材层**集成测试）读不到 → 只能抄一份 → 必然漂移。
+//   → 现在它是独立模块 `scripts/gate-thresholds.mjs`（**规格出处 = 计划 §4.7**）。
+import { VISUAL_THRESHOLDS } from './gate-thresholds.mjs';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 生成物路径（用于「生成物是否已提交」的 diff 门禁）。 */
@@ -273,10 +278,17 @@ const GATE_REGISTRY = [
   {
     no: '⑫',
     id: 'mirror-guard-real',
-    title: '镜像守门 ② 真实视频叠加版（与源视频帧左右叠加，不允许水平翻转）',
-    state: '待落地',
-    steps: [],
-    note: '落在 T18 —— 需要姿态抽取**且**需要 assemble.py 组装出的 package（审计 H15）。',
+    title: '镜像守门 ② 叠加比对版（源与渲染帧的左右结构对照，不允许水平翻转）',
+    state: '常开',
+    steps: ['gate-mirror-guard-real'],
+    note:
+      'T18-B2 起**常开**：**层 1**（默认）= ① 判据自检（合成图对 → 判据必须给出相反结论）' +
+      '+ ② 端到端接线自检（**组好的包**（`pipeline.assemble` 的产物）→ **共享渲染器**（`@material/player`）' +
+      '出画 → 与**参照栅格**（来自关节数据，**不是**渲染画面）比对 → 再把渲染帧**水平翻转** → 判据**必须**改判「镜像」）。' +
+      '⚠️ **层 1 证明的是「这套机制有牙」，不是「手性已被真实视频验证过」**。' +
+      '⚠️ **层 2（真实素材层）**：真片抽帧 + 真推理 + 共享层渲染 + 叠加比对 → 需要**真实源视频** + ' +
+      '**MediaPipe 权重** → 默认**不跑**（集成测试需显式设置 `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1`；' +
+      '跳过时**打印原因**）。⚠️ **⑥-c（俯视队形图叠加）依赖 `drawFormation`（T25 未实现）→ 未就位**。',
   },
   {
     no: '⑬',
@@ -1546,46 +1558,6 @@ function stepPytest() {
   return { status: 'pass', detail: 'pytest 通过。' };
 }
 
-/**
- * **视觉门禁的阈值** —— **唯一出处**（工具侧**不自带默认值**，由本文件传给它）。
- *
- * ⚠️ **规格出处**：`后台工具实施计划.md` §4.7（覆盖轴表 + 阈值表）——
- *   代码、门禁脚本、规格文档说的是**同一组数**（项目的老毛病：清单与实现对不上）。
- *
- * ⚠️ **不许为了让门禁变绿而调松这些数**：出现差异必须**判红 + 打印差异**。
- *
- * @type {{visual: {maxDiffRatio: number, maxAvgColorDeltaRatio: number, pixelThreshold: number}, mirror: {centroidTolerancePx: number, redCountToleranceRatio: number, structureMaxDiffRatio: number, minAsymmetryRatio: number, minRedBlueGapPx: number}}}
- */
-const VISUAL_THRESHOLDS = {
-  visual: {
-    /** 最大差异像素占比（规格：< 0.5%）。 */
-    maxDiffRatio: 0.005,
-    /** 最大平均色差（规格：< 0.1%）。 */
-    maxAvgColorDeltaRatio: 0.001,
-    /**
-     * pixelmatch 的**逐像素**阈值（越小越敏感；**不是**规格里的两个比率阈值）。
-     *
-     * ⚠️ **为什么是 0.005 而不是 0.02**：逐像素阈值决定「多少算不同」。
-     *   实测（`v1-no-formation` 的 `skeleton` 形态图，线宽 mid 4 → 5 的变异）：
-     *   · 0.02 → 差异 0.3382%（**低于**规格的 0.5% → 门禁放过 → **抓不到一档线宽的变化**）；
-     *   · 0.005 → 差异 0.6366%（**高于** 0.5% → **判红** ✓）；
-     *   · 复原后差异恒为 **0 px**（渲染**逐位确定**）→ 不会假红。
-     */
-    pixelThreshold: 0.005,
-  },
-  mirror: {
-    /** 红色重心翻转关系的容差（像素；实测误差 1.06 px）。 */
-    centroidTolerancePx: 2,
-    /** 红色像素总数的相对容差（实测差 1.46% —— 镜像翻的是投影矩阵、不是移动相机 → 透视略有差别）。 */
-    redCountToleranceRatio: 0.03,
-    /** 「结构一致」的最大差异占比（实测真镜像 0.006%）。 */
-    structureMaxDiffRatio: 0.001,
-    /** 「非空洞」的下限（实测侧视自我翻转 1.56%）。 */
-    minAsymmetryRatio: 0.005,
-    /** 「左右可区分」的最小红蓝间距（像素；实测 49 px）。 */
-    minRedBlueGapPx: 10,
-  },
-};
 
 /** 视觉门禁的工具入口（**缺了 = 真·依赖未就位**）。 */
 const VISUAL_TOOL_ENTRY = join(ROOT, 'tool-web', 'scripts', 'visual', 'main.ts');
@@ -1645,17 +1617,23 @@ function visualBrowserIssue() {
  * ⚠️ **用参数数组 + `shell: false`**：Windows 的命令行会把 JSON 里的双引号吃掉
  *   → 阈值走**文件**传递，参数里只有路径。
  *
- * @param {string} command 子命令（`compare` / `mirror-guard`）
+ * @param {string} command 子命令（`compare` / `mirror-guard` / `mirror-guard-real`）
+ * @param {string[]} [extraArgs] 额外参数（路径等）
  * @returns {{ ok: boolean, output: string }}
  */
-function runVisualTool(command) {
+function runVisualTool(command, extraArgs = []) {
   const dir = join(ROOT, 'workspace', 'visual');
   mkdirSync(dir, { recursive: true });
   const thresholdFile = join(dir, 'thresholds.json');
   writeFileSync(thresholdFile, JSON.stringify(VISUAL_THRESHOLDS, null, 2), 'utf8');
   const result = spawnSync(
     process.execPath,
-    ['tool-web/scripts/visual/main.ts', command, '--thresholds-file=' + thresholdFile],
+    [
+      'tool-web/scripts/visual/main.ts',
+      command,
+      '--thresholds-file=' + thresholdFile,
+      ...extraArgs,
+    ],
     { cwd: ROOT, shell: false, stdio: 'pipe', windowsHide: true, encoding: 'utf8' },
   );
   if (result.error) {
@@ -1734,6 +1712,91 @@ function stepMirrorGuardFake() {
   return {
     status: 'pass',
     detail: '镜像守门 ① 通过（颜色证据 + 几何证据双证据；见上方数字）。',
+  };
+}
+
+/**
+ * 门禁 ⑫ 镜像守门 ②（叠加比对版；计划 §4.7 / 方案 §5.5.1 ⑥-b）。
+ *
+ * ⚠️ **两层必须分开说**：
+ *   · **层 1（默认 · 永远跑）** = **机制验证**：判据自检 + 端到端接线自检
+ *     （组好的包 → **共享渲染器**出画 → 与**参照栅格**比对 → 翻转即判红）。
+ *     ⚠️ **层 1 不等于「已用真实视频验证过手性」** → 措辞必须如实。
+ *   · **层 2（真实素材层）** = 真片叠加 → 需要**真实源视频** + **MediaPipe 权重**
+ *     → 默认**不跑**（`DANCETOOL_RUN_MIRROR_GUARD_TESTS=1` 才启用）→ **跳过原因必须打印**。
+ *
+ * @returns {StepResult}
+ */
+function stepMirrorGuardReal() {
+  const issue = visualDependencyIssue();
+  if (issue !== undefined) {
+    return { status: 'skip', detail: issue };
+  }
+  // ⚠️ **与门禁 ① / ⑪ 同口径**（审计 AK2 · P2）：浏览器不可用 → 断言跑不了 → **判红**。
+  const browserIssue = visualBrowserIssue();
+  if (browserIssue !== undefined) {
+    return { status: 'fail', detail: browserIssue };
+  }
+
+  // 数据侧：组一个**确定性**的包（`pipeline.assemble` 的产物）+ **参照栅格**。
+  const fixtureDir = join(ROOT, 'workspace', 'mirror-guard');
+  const built = run(
+    'uv run --no-sync python services/pipeline/tests/mirror_guard_fixture.py --out "' +
+      fixtureDir +
+      '"',
+    { quiet: true },
+  );
+  if (!built.ok) {
+    return {
+      status: 'fail',
+      detail:
+        '**镜像守门 ② 的夹具组装失败**（`pipeline/assemble` 的产物或参照栅格没出来）→ ' +
+        '判据无从跑起 → **判红**（不是 skip）。',
+    };
+  }
+  let meta;
+  try {
+    const lastLine = built.output.trim().split(/\r?\n/).pop() ?? '';
+    meta = JSON.parse(lastLine);
+  } catch {
+    meta = undefined;
+  }
+  if (
+    meta === undefined ||
+    typeof meta.fixtures_dir !== 'string' ||
+    typeof meta.material_id !== 'string' ||
+    typeof meta.oracle !== 'string'
+  ) {
+    return {
+      status: 'fail',
+      detail: '**镜像守门 ② 的夹具脚本没有输出可解析的元数据** → 判红（不许猜路径）。',
+    };
+  }
+
+  const result = runVisualTool('mirror-guard-real', [
+    '--fixtures-dir=' + meta.fixtures_dir,
+    '--fixture=' + meta.material_id,
+    '--profile=' + meta.oracle,
+    '--guard-frame=' + String(meta.guard_frame),
+  ]);
+  const layer2 =
+    process.env.DANCETOOL_RUN_MIRROR_GUARD_TESTS === '1'
+      ? '层 2（真实素材层）：**已启用**（`DANCETOOL_RUN_MIRROR_GUARD_TESTS=1`）→ 见 pytest 集成测试的输出。'
+      : '层 2（真实素材层）：**未启用** → 需显式设置 `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1` ' +
+        '+ MediaPipe 权重 + 真实源视频 → **真实素材的手性仍未验证**（跳过原因已打印）。';
+  if (!result.ok) {
+    return {
+      status: 'fail',
+      detail:
+        '**镜像守门 ② 失败**（见上方数字）—— 判据：源与渲染帧的**水平质量曲线**相关分，' +
+        '「水平翻转」明显更吻合即判红（不允许水平翻转；允许 ±1 帧时移）。' + layer2,
+    };
+  }
+  return {
+    status: 'pass',
+    detail:
+      '镜像守门 ②（层 1）通过：判据自检 + 端到端接线自检（组好的包 → 共享渲染器 → 叠加比对 → ' +
+      '翻转即判红）；⚠️ **层 1 是机制验证，不是「已用真实视频验证过手性」**。' + layer2,
   };
 }
 
@@ -3088,6 +3151,7 @@ const STEPS = [
   { id: 'pytest', title: 'Python 单测', run: stepPytest },
   { id: 'gate-visual-regression', title: 'CI 门禁 ① fixture 视觉回归', run: stepVisualRegression },
   { id: 'gate-mirror-guard-fake', title: '门禁 ⑪ 镜像守门 ①（假人偶版 · 颜色 + 几何双证据）', run: stepMirrorGuardFake },
+  { id: 'gate-mirror-guard-real', title: '门禁 ⑫ 镜像守门 ②（叠加比对版 · 判据自检 + 端到端接线自检）', run: stepMirrorGuardReal },
   { id: 'gate-parity', title: 'CI 门禁 ② 跨宿主 parity', run: stepCrossHostParity },
   { id: 'gate-online-renderer', title: 'CI 门禁 ③ 线上渲染器校验', run: stepOnlineRenderer },
   { id: 'gate-doc-example', title: 'CI 门禁 ⑤ 文档示例可校验', run: stepDocExampleSchema },

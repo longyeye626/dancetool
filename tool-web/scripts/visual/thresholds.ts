@@ -32,12 +32,26 @@ export interface MirrorThresholds {
   readonly minRedBlueGapPx: number;
 }
 
+/** 门禁 ⑫（镜像守门 ② · 叠加比对）的阈值。 */
+export interface MirrorRealThresholds {
+  /** 翻转版要比不翻转版高这么多才算「镜像」（相关分）。 */
+  readonly mirrorMargin: number;
+  /** 两条相关分之差至少要这么多；否则「判据分不开」→ 判红。 */
+  readonly minGap: number;
+  /** 前景的亮度阈值（低于它算背景）。 */
+  readonly lumaThreshold: number;
+  /** 质量曲线重采样的长度。 */
+  readonly profileLength: number;
+}
+
 /** 全部阈值。 */
 export interface Thresholds {
   /** 视觉回归的阈值。 */
   readonly visual: VisualThresholds;
-  /** 镜像守门的阈值。 */
+  /** 镜像守门 ① 的阈值。 */
   readonly mirror: MirrorThresholds;
+  /** 镜像守门 ② 的阈值。 */
+  readonly mirrorReal: MirrorRealThresholds;
 }
 
 /**
@@ -69,14 +83,19 @@ export function parseThresholds(json: string): Thresholds {
   const root = parsed as Record<string, unknown>;
   const visualRaw = root.visual;
   const mirrorRaw = root.mirror;
+  const mirrorRealRaw = root.mirrorReal;
   if (typeof visualRaw !== 'object' || visualRaw === null) {
     throw new Error('阈值里缺 visual 段');
   }
   if (typeof mirrorRaw !== 'object' || mirrorRaw === null) {
     throw new Error('阈值里缺 mirror 段');
   }
+  if (typeof mirrorRealRaw !== 'object' || mirrorRealRaw === null) {
+    throw new Error('阈值里缺 mirrorReal 段');
+  }
   const visual = visualRaw as Record<string, unknown>;
   const mirror = mirrorRaw as Record<string, unknown>;
+  const mirrorReal = mirrorRealRaw as Record<string, unknown>;
   return {
     visual: {
       maxDiffRatio: numberField(visual, 'maxDiffRatio'),
@@ -89,6 +108,12 @@ export function parseThresholds(json: string): Thresholds {
       structureMaxDiffRatio: numberField(mirror, 'structureMaxDiffRatio'),
       minAsymmetryRatio: numberField(mirror, 'minAsymmetryRatio'),
       minRedBlueGapPx: numberField(mirror, 'minRedBlueGapPx'),
+    },
+    mirrorReal: {
+      mirrorMargin: numberField(mirrorReal, 'mirrorMargin'),
+      minGap: numberField(mirrorReal, 'minGap'),
+      lumaThreshold: numberField(mirrorReal, 'lumaThreshold'),
+      profileLength: numberField(mirrorReal, 'profileLength'),
     },
   };
 }
