@@ -41,8 +41,10 @@ from pipeline.store import (
 )
 
 from .stages import (
+    JOB_LOG_LEVELS,
     JOB_STATUSES,
     QUEUES,
+    REQUEUE_SOURCES,
     REVIEW_FIELDS,
     STAGES,
     JobStatusTransitionError,
@@ -65,17 +67,20 @@ __all__ = [
     "get_job",
     "get_material",
     "get_setting",
+    "list_job_logs",
     "list_jobs",
     "list_materials",
     "list_requests",
     "list_settings",
     "recover_stale_jobs",
     "register_material",
+    "requeue_job",
     "set_material_status",
     "set_setting",
     "takedown_materials",
     "update_job",
     "update_request",
+    "write_job_log",
 ]
 
 # ⚠️ **审核字段必填清单住在 `stages.REVIEW_FIELDS`**（审计 **BD2** · P3）：
@@ -234,6 +239,7 @@ def update_job(
     progress: float | None = None,
     status: str | None = None,
     expected_status: str | None = None,
+    expected_lease_epoch: int | None = None,
     error: _Unset | str | None = UNSET,
     now: str,
 ) -> dict[str, Any]:
@@ -278,6 +284,8 @@ def update_job(
     :param progress: 进度（0 ~ 1 · `None` = **不写 progress 列**）
     :param status: 目标状态（`None` = **不写 status 列**）
     :param expected_status: **调用方读到的旧 `status`**（写 `status` 时**必填** · 审计 **BD1**）
+    :param expected_lease_epoch: **本次领用的租约世代号**（写 `status` / `stage` 时**必填**
+      · 审计 **BE2**）——“同一作业永不被两个 worker 同时持有”的**权威**线防
     :param error: 错误信息（**未提供** = 不改 · **显式 \`None\`** = 清空 · 审计 **BA5**）
     :param now: 更新时间戳（**由调用方注入**）
     :returns: 更新后的作业行
@@ -331,6 +339,46 @@ def update_job(
         where_clauses.append("status = ?")
         where_params.append(expected_status)
 
+    # ⚠️ **租约世代（`lease_epoch`）的校验**（审计 **BE2** · P3）：
+    # 「同一条作业永不被两个 worker 同时持有」**只比 `status` 是不够的** ——
+    # 「崩溃恢复 → 重新领取」之后，库里的 `status` 又回到**同一个值**（`running`）
+    # → **恢复前**那个持有者（陈旧持有者）拿手里的旧值回写**照样被接受**（BD1 的标题后果仍可达）。
+    # → 写 `status` / `stage` 时**必须**带上「**本次领用的凭据**」（`expected_lease_epoch`）。
+    # ⚠️ **判据 = 「这条作业已经被领用过」**（`lease_epoch > 0`）——
+    #   **从没被领过的作业没有持有者** → 不要求凭据
+    #   （否则「刚建好的作业」连第一次 stage 回写都写不了）。
+    # ⚠️ **校验顺序 = 在状态机之后**：先判「这次迁移**语义上**合不合法」
+    #   （`JobStatusTransitionError`），再判「你**是不是持有者**」（`JobConflictError`）
+    #   → 两类错的**语义**不混（审计 BD1 / BE2 各守一条）。
+    if expected_lease_epoch is not None:
+        if isinstance(expected_lease_epoch, bool) or not isinstance(expected_lease_epoch, int):
+            raise ValueError(f"expected_lease_epoch 不合法：{expected_lease_epoch!r}（必须是整数）")
+        if expected_lease_epoch < 0:
+            raise ValueError(f"expected_lease_epoch 不合法：{expected_lease_epoch!r}（不许为负）")
+    current_epoch = int(current["lease_epoch"])
+    if (status is not None or stage is not None) and current_epoch > 0:
+        if expected_lease_epoch is None:
+            # ⚠️ **缺凭据 = 你不是持有者 = 并发冲突**（**不是** 400）：
+            # 「这条作业已经被别人领走」→ **409**（审计 BD1「同类冲突要有语义 → 409」）。
+            raise JobConflictError(
+                f"并发冲突：作业 {job_id} 已被领用（lease_epoch = {current_epoch}）"
+                "→ 写 status / stage 必须带 expected_lease_epoch（本次领用的凭据）"
+                "（审计 BE2：只比 status 挡不住「恢复 → 重新领取」之后的陈旧持有者 —— "
+                "「同一作业永不被两个 worker 同时持有」要靠租约世代）"
+            )
+        if expected_lease_epoch != current_epoch:
+            raise JobConflictError(
+                f"并发冲突：作业 {job_id} 的租约世代已变"
+                f"（本次期望的旧 lease_epoch = {expected_lease_epoch}，"
+                f"库里现在是 {current_epoch}）"
+                "→ 本次回写被拒（审计 BE2：陈旧持有者的回写必须被拒）"
+            )
+    if expected_lease_epoch is not None:
+        # ⚠️ **租约世代也进 WHERE**（审计 **BE2**）：比较基准 = **调用方领用时拿到的那个号**
+        # → 陈旧持有者**即使 status 同值**也会**影响 0 行** → 当场被拒。
+        where_clauses.append("lease_epoch = ?")
+        where_params.append(expected_lease_epoch)
+
     if progress is not None:
         # ⚠️ **取值域 = 0..1**（计划 §6.2「进度写库：progress 0..1」）→ 仓储层**当场拒**。
         if not 0.0 <= progress <= 1.0:
@@ -355,7 +403,13 @@ def update_job(
     )
     if cursor.rowcount == 0:
         _raise_write_conflict(
-            conn, job_id, current, stage=stage, status=status, expected_status=expected_status
+            conn,
+            job_id,
+            current,
+            stage=stage,
+            status=status,
+            expected_status=expected_status,
+            expected_lease_epoch=expected_lease_epoch,
         )
 
     updated = get_job(conn, job_id)
@@ -371,6 +425,7 @@ def _raise_write_conflict(
     stage: str | None,
     status: str | None,
     expected_status: str | None,
+    expected_lease_epoch: int | None = None,
 ) -> None:
     """**回写影响 0 行** → 判定原因并抛错（**不许静默覆盖**）。
 
@@ -387,13 +442,22 @@ def _raise_write_conflict(
     :param stage: 本次回写指定的 stage（`None` = 未提供）
     :param status: 本次回写指定的状态（`None` = 未提供）
     :param expected_status: **调用方读到的旧状态**（写 `status` 时必填 · 审计 **BD1**）
+    :param expected_lease_epoch: **调用方领用时拿到的租约世代号**（审计 **BE2**）
     :raises JobNotFoundError: 作业不存在时
     :raises StageTransitionError: `stage` 已被别的写者改动时
-    :raises JobConflictError: `status` 已被别的写者改动时
+    :raises JobConflictError: `status` 或**租约世代**已被别的写者改动时
     """
     latest = get_job(conn, job_id)
     if latest is None:
         raise JobNotFoundError(f"作业不存在：{job_id}")
+    if expected_lease_epoch is not None and int(latest["lease_epoch"]) != expected_lease_epoch:
+        # ⚠️ **租约世代变了 = 持有权易主了**（审计 **BE2**）→ 这是**首要**成因。
+        raise JobConflictError(
+            f"并发冲突：作业 {job_id} 的租约世代已变"
+            f"（本次期望的旧 lease_epoch = {expected_lease_epoch}，"
+            f"库里现在是 {latest['lease_epoch']}）"
+            "→ 本次回写被拒（审计 BE2：陈旧持有者的回写必须被拒）"
+        )
     if stage is not None and latest["stage"] != current["stage"]:
         raise StageTransitionError(
             f"并发冲突：作业 {job_id} 的 stage 已被别的写者改动"
@@ -417,6 +481,10 @@ def claim_next_job(
 ) -> dict[str, Any] | None:
     """**原子**领取一条该队列的作业（`queued` → `running`）。
 
+    ⚠️ **同时递增 `lease_epoch`（租约世代）**（审计 **BE2** · P3）→ 返回的行里带
+    `lease_epoch` → 它就是「**本次领用的凭据**」→ **回写时必须带上它**
+    → 「恢复 → 重新领取」之后的**陈旧持有者**的回写**当场被拒**。
+
     ⚠️ **原子性的关键是「一条 `UPDATE … RETURNING`」**（**不许**改写成「先 SELECT 再 UPDATE」
     —— 那是竞态 · 审计方实测会红）。
     ⚠️ **`BEGIN IMMEDIATE` 是额外的加锁保险**（**不是**原子性的必要条件 · 审计 **BA7**）：
@@ -434,11 +502,11 @@ def claim_next_job(
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute(
-            "UPDATE jobs SET status = 'running', updated_at = ?"
+            "UPDATE jobs SET status = 'running', updated_at = ?, lease_epoch = lease_epoch + 1"
             " WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND queue = ?"
             "             ORDER BY created_at, rowid LIMIT 1)"
             " RETURNING id, title, source_kind, source, queue, status, stage, progress, error,"
-            "           out_dir, material_id, created_at, updated_at",
+            "           out_dir, material_id, created_at, updated_at, lease_epoch",
             (now, queue),
         ).fetchone()
     except BaseException:
@@ -457,6 +525,12 @@ def recover_stale_jobs(
 ) -> list[str]:
     """**崩溃恢复**：把「僵死」的 `running` 作业重置为 `queued`（计划 §6.2）。
 
+    ⚠️ **同时递增 `lease_epoch`（租约世代）**（审计 **BE2** · P3）→ **恢复前**那个持有者
+    （陈旧持有者）手里的世代号**立刻作废** → 它的回写**影响 0 行** → **当场被拒**
+    → **同一作业永不被两个 worker 同时持有可提交权**。
+    ⚠️ **「僵死判据」只是启发式**（计划 §6.2）：即便判据**误判**、即便两个 worker
+    **同时**在跑同一条作业，**能提交回写的只有持最新世代号的那一个**。
+
     ⚠️ **这是 `running → queued` 的唯一合法入口**（审计 **BD1** · P2）：
     「`status` 一律不许倒退」是**错的守卫** —— 崩溃恢复**合法地**要退回 `queued`
     （保留 `stage`，从该 stage 续跑）→ 所以把它**显式化成独立入口**
@@ -474,12 +548,118 @@ def recover_stale_jobs(
     if queue not in QUEUES:
         raise ValueError(f"queue 不合法：{queue!r}（取值机 = {QUEUES}）")
     rows = conn.execute(
-        "UPDATE jobs SET status = 'queued', updated_at = ?"
+        "UPDATE jobs SET status = 'queued', updated_at = ?, lease_epoch = lease_epoch + 1"
         " WHERE status = 'running' AND queue = ? AND updated_at <= ?"
         " RETURNING id",
         (now, queue, stale_before),
     ).fetchall()
     return [str(row["id"]) for row in rows]
+
+
+def requeue_job(
+    conn: sqlite3.Connection,
+    job_id: str,
+    *,
+    expected_status: str,
+    now: str,
+) -> dict[str, Any]:
+    """**重试**：把**终态**作业搬回 `queued`（**显式入口** · 审计 **BE3** · P3）。
+
+    ⚠️ **为什么要有它**：单调状态机的**终态出边为空**（`done` / `failed` / `canceled`）
+    → 「重试」在普通回写里**没有合法迁移** → 实现者只可能**绕过状态机**（像
+    `recover_stale_jobs` 那样直接写库）→ **第二个绕过点** → 「终态一旦写入就不许被覆盖」
+    这条承诺被破掉 → 又回到「几层各说各话」。
+    → 所以把它**显式化**（与崩溃恢复**同款**）：**只有这一个入口**能把终态搬回 `queued`。
+
+    ⚠️ **比较基准 = 调用方读到的旧值**（`expected_status`）→ 别人刚改过状态 → **当场拒**。
+
+    ⚠️ **递增 `lease_epoch`**：终态的持有者**陈旧回写**（若它还活着）**也会被拒**
+    （审计 **BE2**）→ 与「崩溃恢复」**同一道防线**。
+
+    ⚠️ **顺带清空 `error`**（审计 **BA5** 口径）：否则重试中的作业仍然显示
+    「失败：boom」→ **状态标签与事实不符**。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :param expected_status: **调用方读到的旧状态**（**只许** `failed` / `canceled`）
+    :param now: 更新时间戳（**由调用方注入**）
+    :returns: 更新后的作业行
+    :raises ValueError: `expected_status` 不在允许的起点里时
+    :raises JobNotFoundError: 作业不存在时
+    :raises JobConflictError: 状态已被别的写者改动时
+    """
+    if expected_status not in REQUEUE_SOURCES:
+        raise ValueError(
+            f"重试只许从 {REQUEUE_SOURCES} 出发：{expected_status!r}"
+            "（审计 BE3：终态出边保持为空 → 重试是显式入口，不许走普通回写）"
+        )
+    cursor = conn.execute(
+        "UPDATE jobs SET status = 'queued', error = NULL, updated_at = ?,"
+        " lease_epoch = lease_epoch + 1"
+        " WHERE id = ? AND status = ?",
+        (now, job_id, expected_status),
+    )
+    if cursor.rowcount == 0:
+        current = get_job(conn, job_id)
+        if current is None:
+            raise JobNotFoundError(f"作业不存在：{job_id}")
+        raise JobConflictError(
+            f"并发冲突：作业 {job_id} 的 status 已被别的写者改动"
+            f"（本次期望的旧 status = {expected_status!r}，库里现在是 {current['status']!r}）"
+            "→ 本次重试被拒（审计 BE3：重试的比较基准也必须是调用方读到的旧值）"
+        )
+    updated = get_job(conn, job_id)
+    assert updated is not None
+    return updated
+
+
+def write_job_log(
+    conn: sqlite3.Connection,
+    *,
+    job_id: str,
+    stage: str | None,
+    level: str,
+    message: str,
+    now: str,
+) -> dict[str, Any]:
+    """**写一条作业日志**（`job_logs` 表 · 方案 §5.4 · T20 起有写入端）。
+
+    ⚠️ **为什么要有它**：作业的**处理过程**（领了哪条 / 跑到哪一步 / 为什么失败）
+    **只存在于 worker 的输出里** → 进程一死就**查不到**「它到底做到哪一步」。
+    → 「崩溃后从上次继续」需要**留痕**才说得清。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :param stage: 当时的 stage（可空）
+    :param level: 日志级别（`info` / `warn` / `error`）
+    :param message: 日志正文
+    :param now: 时间戳（**由调用方注入**）
+    :returns: 写入的那一行
+    :raises ValueError: `level` 不在取值机里时
+    """
+    if level not in JOB_LOG_LEVELS:
+        raise ValueError(f"level 不合法：{level!r}（取值机 = {JOB_LOG_LEVELS}）")
+    cursor = conn.execute(
+        "INSERT INTO job_logs (job_id, stage, level, message, created_at) VALUES (?, ?, ?, ?, ?)",
+        (job_id, stage, level, message, now),
+    )
+    row = conn.execute("SELECT * FROM job_logs WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    assert row is not None
+    return dict(row)
+
+
+def list_job_logs(conn: sqlite3.Connection, job_id: str) -> list[dict[str, Any]]:
+    """列一条作业的日志（**按写入次序**）。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :returns: 日志行列表
+    """
+    rows = conn.execute(
+        "SELECT * FROM job_logs WHERE job_id = ? ORDER BY id",
+        (job_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def register_material(

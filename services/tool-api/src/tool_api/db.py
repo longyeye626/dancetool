@@ -1,6 +1,6 @@
 """**SQLite 的库结构与连接**（方案 §5.4 · 实施计划 §6.1）。
 
-**四张表**（字段**逐条**按方案 §5.4；实施计划 §6.1 的额外字段一并落库）：
+**五张表**（字段**逐条**按方案 §5.4；实施计划 §6.1 的额外字段一并落库）：
 
 * **`jobs`**：id · source · queue · status · stage · progress · error ·
   created_at · updated_at · out_dir（+ §6.1 的 title / source_kind / material_id）
@@ -10,6 +10,8 @@
 * **`requests`**：song · requester · source_channel · status · material_id ·
   created_at · notified_at（+ §6.1 的自增 id）
 * **`settings`**：key · value
+* **`job_logs`**：id · job_id · stage · level · message · created_at
+  （**作业日志** · 方案 §5.4 · **T20 起有写入端**；`job_files` 仍属 **T20-B1**）
 
 （字段以**方案 §5.4** 为准；§6.1 的额外字段以「+」标出。）
 
@@ -78,7 +80,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     out_dir TEXT NOT NULL,
     material_id TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    -- ★ 租约世代（方案 §5.4 · 审计 BE2）：领取 / 崩溃恢复各自 +1
+    -- → 回写必须带「本次领用的凭据」→ 陈旧持有者被拒
+    lease_epoch INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS materials (
@@ -121,7 +126,19 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- ★ 作业日志（方案 §5.4 · T20）：worker 每一次「领取 / 阶段开始 / 阶段完成 /
+-- 失败 / 恢复」都留痕。写入端 = `services/tool-worker`（`repository.write_job_log`）。
+CREATE TABLE IF NOT EXISTS job_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    stage TEXT,
+    level TEXT NOT NULL CHECK ({_in_clause("level", ("info", "warn", "error"))}),
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS jobs_queue_status_idx ON jobs (queue, status, created_at);
+CREATE INDEX IF NOT EXISTS job_logs_job_idx ON job_logs (job_id, id);
 CREATE INDEX IF NOT EXISTS materials_status_idx ON materials (status, created_at);
 """
 

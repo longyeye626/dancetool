@@ -36,6 +36,7 @@ from .models import (
     JobCreate,
     JobOut,
     JobProgressUpdate,
+    JobRetryRequest,
     MaterialOut,
     MaterialRegister,
     MaterialStatusUpdate,
@@ -215,8 +216,31 @@ def create_app(
                     # ⚠️ **比较基准 = 调用方读到的旧 status**（审计 **BD1** · P2）：
                     # 客户端**必须**带上它读到的旧值 → 跨调用间隙的陈旧回写**当场被拒**。
                     expected_status=body.expected_status,
+                    # ⚠️ **租约世代**（审计 **BE2**）：作业**已被领用过**时，
+                    # 写 `status` / `stage` **必须**带上「本次领用的凭据」→ 缺它 **400**。
+                    expected_lease_epoch=body.expected_lease_epoch,
                     # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）→ 显式 null = **清空**。
                     error=(body.error if "error" in body.model_fields_set else repository.UNSET),
+                    now=_now(request),
+                )
+        except Exception as exc:
+            raise _http_error(exc) from exc
+
+    @app.post("/api/jobs/{job_id}/retry", response_model=JobOut)
+    def retry_job(job_id: str, body: JobRetryRequest, request: Request) -> dict[str, Any]:
+        """**重试**：把**终态**作业搬回 `queued`（**显式入口** · 审计 **BE3** · P3）。
+
+        ⚠️ **不许**走普通回写（单调状态机的**终态出边为空** → 普通回写**没有合法迁移**）
+        → 这里走 `repository.requeue_job`（与崩溃恢复**同款**的显式入口）。
+        ⚠️ **必须带 `expected_status`**（调用方读到的旧值）→ 不匹配 **409**。
+        """
+        current_settings = _settings(request)
+        try:
+            with db.session(current_settings.db_path) as conn:
+                return repository.requeue_job(
+                    conn,
+                    job_id,
+                    expected_status=body.expected_status,
                     now=_now(request),
                 )
         except Exception as exc:

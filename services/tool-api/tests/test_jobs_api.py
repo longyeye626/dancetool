@@ -418,9 +418,46 @@ def test_a_job_conflict_is_mapped_to_409() -> None:
 
 
 def test_a_stale_status_write_back_is_reported_as_a_conflict(client: TestClient) -> None:
-    """**陈旧 `status` 回写 → HTTP 409**（审计 **BD4** · P3 · **API 层**）。
+    """**陈旧 `status` 回写 → HTTP 409**（审计 **BE1** · P3 · **API 层** · **真并发冲突**）。
 
-    ⚠️ **反例**：把 `JobConflictError` 的 409 映射删掉 → 冲突变成 **500** → 本用例**红**。
+    ⚠️ **BE1 的要害**：这一条**必须真的走到 `JobConflictError` 那条映射**
+    → 场景 = 「**陈旧基准 + 合法迁移**」：先把作业推到 `running`（合法迁移 `queued → running`），
+    再拿**陈旧的** `expected_status='queued'` 回写 `running`（**也合法**：`queued → running`）
+    → **穿过**状态机 → 落到**比较并交换** → 落空 → **`JobConflictError`** → **409**。
+
+    ⚠️ **反例 ①（BE1 揭出来的洞）**：把目标状态写成 `'done'` → 迁移 `queued → done` **不合法**
+    → 被**状态机先拒**（`JobStatusTransitionError`）→ **走的是另一条映射**
+    → 本用例**红**（旧写法**根本没碰到** `JobConflictError` → 删掉那条映射时**它也不红**）。
+    ⚠️ **反例 ②**：把 `JobConflictError` 的 409 映射删掉 → 冲突变成 **500** → 本用例**红**。
+    ⚠️ **反例 ③**：把 detail 里的「并发冲突」三个字删掉 → 分辨不出是哪一条映射 → 本用例**红**。
+    """
+    job = _new_job(client)
+    first = client.patch(
+        f"/api/jobs/{job['id']}",
+        json={"status": "running", "expected_status": "queued"},
+    )
+    assert first.status_code == 200, first.text
+
+    stale = client.patch(
+        f"/api/jobs/{job['id']}",
+        json={"status": "running", "expected_status": "queued"},
+    )
+    assert stale.status_code == 409, f"陈旧回写必须是 409，不是 500：{stale.text}"
+    assert "并发冲突" in stale.json()["detail"], (
+        f"detail 必须点名「并发冲突」（否则分辨不出是哪一条映射）：{stale.text}"
+    )
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "running"
+
+
+def test_a_status_write_back_that_breaks_the_state_machine_is_reported_as_a_conflict(
+    client: TestClient,
+) -> None:
+    """**非法迁移的陈旧回写 → HTTP 409**（审计 **BE1** · P3 · **API 层** · **另一条映射**）。
+
+    ⚠️ **为什么必须留着这一条**：它守的是 **`JobStatusTransitionError` → 409** 那条映射
+    （删掉那条映射 → 非法迁移变成 **500** → 本用例**红**）。
+    ⚠️ **它与上一条各守一条映射** —— **两条都要在**（审计 **BE1** 的原文：
+    「两条断言各守一条映射，缺一不可」）。
     """
     job = _new_job(client)
     first = client.patch(
@@ -433,7 +470,8 @@ def test_a_stale_status_write_back_is_reported_as_a_conflict(client: TestClient)
         f"/api/jobs/{job['id']}",
         json={"status": "done", "expected_status": "queued"},
     )
-    assert stale.status_code == 409, f"陈旧回写必须是 409，不是 500：{stale.text}"
+    assert stale.status_code == 409, f"非法迁移必须是 409，不是 500：{stale.text}"
+    assert "不许迁移" in stale.json()["detail"], stale.text
     assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "running"
 
 

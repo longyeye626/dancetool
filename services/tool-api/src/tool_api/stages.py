@@ -31,10 +31,12 @@ from __future__ import annotations
 from typing import Any, Final
 
 __all__ = [
+    "JOB_LOG_LEVELS",
     "JOB_STATUSES",
     "JOB_STATUS_TRANSITIONS",
     "MATERIAL_STATUSES",
     "QUEUES",
+    "REQUEUE_SOURCES",
     "REVIEW_FIELDS",
     "STAGES",
     "JobStatusTransitionError",
@@ -69,6 +71,16 @@ JOB_STATUS_TRANSITIONS: Final[dict[str, tuple[str, ...]]] = {
     "failed": (),
     "canceled": (),
 }
+
+#: **「重试」的合法起点**（终态 → `queued` 的**显式入口** · 审计 **BE3** · P3）。
+#:
+#: ⚠️ **不是状态机的边** —— `JOB_STATUS_TRANSITIONS` 的**终态出边保持为空**。
+#: 重试是**第二个「绕过状态机」的入口**（与崩溃恢复同款）→ 落在
+#: `repository.requeue_job` 里。
+REQUEUE_SOURCES: Final[tuple[str, ...]] = ("failed", "canceled")
+
+#: **`job_logs.level` 的取值机**（作业日志的严重程度 · 方案 §5.4）。
+JOB_LOG_LEVELS: Final[tuple[str, ...]] = ("info", "warn", "error")
 
 #: **审核字段必填**（`AGENTS.md` §5 规则 4 的落库位置；**缺一不许登记**）。
 #:

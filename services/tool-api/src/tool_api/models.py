@@ -21,6 +21,7 @@ __all__ = [
     "JobCreate",
     "JobOut",
     "JobProgressUpdate",
+    "JobRetryRequest",
     "MaterialOut",
     "MaterialRegister",
     "MaterialStatusUpdate",
@@ -95,6 +96,9 @@ class JobOut(BaseModel):
     material_id: str | None = None
     created_at: str
     updated_at: str
+    # ⚠️ **租约世代**（审计 **BE2**）：客户端要写 `status` / `stage` 就得**带上它**
+    # → 「同一条作业永不被两个 worker 同时持有」需要客户端**知道当前世代号**。
+    lease_epoch: int = 0
 
 
 class JobProgressUpdate(BaseModel):
@@ -110,9 +114,23 @@ class JobProgressUpdate(BaseModel):
     status: JobStatusName | None = None
     # ⚠️ **期望旧值**（写 `status` 时必填 · 审计 **BD1**）—— 缺它 → **400**（当场拒）。
     expected_status: JobStatusName | None = None
+    # ⚠️ **租约世代**（写 `status` / `stage` 时必填 · 审计 **BE2**）——
+    # 「本次领用的凭据」→ 缺它 → **400**（作业已被领用过时）。
+    expected_lease_epoch: int | None = Field(default=None, ge=0)
     # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）：路由层用 `model_fields_set` 区分
     # → `{"error": null}` = **清空**；**没写 `error`** = **不改**。
     error: str | None = None
+
+
+class JobRetryRequest(BaseModel):
+    """**重试**的请求体（`POST /api/jobs/{id}/retry` · 审计 **BE3**）。
+
+    ⚠️ **必须带 `expected_status`**（调用方读到的旧值）→ 比较基准 = **调用方看到的旧值**
+    → 别人刚改过状态 → **409**（当场拒，不静默覆盖）。
+    ⚠️ **只许** `failed` / `canceled`（终态出边保持为空 → 重试是**显式入口**）。
+    """
+
+    expected_status: Literal["failed", "canceled"]
 
 
 class MaterialRegister(BaseModel):
