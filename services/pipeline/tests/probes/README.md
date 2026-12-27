@@ -1,13 +1,16 @@
 # 跨层探针（**为什么放在这里**）
 
-本目录是 **Python 测试树**里的**跨层探针**：它用 **node** 直接加载**仓内**的
-`packages/material/src/core/index.ts`（共享层的真解析器 `parseMaterial`），
-去读 `services/pipeline` **组出来的**素材包 → 证明「产物能被共享层读」是**实测**，
-不是承诺。
+本目录是 **Python 测试树**里的**跨层探针**：它们用 **node** 直接加载**仓内**的
+TypeScript 源码，去验证**跨层**的事实：
+
+| 探针 | 加载谁 | 验证什么 |
+|---|---|---|
+| `core-read-probe.mjs` | `packages/material/src/core/index.ts`（共享层的真解析器 `parseMaterial`） | `services/pipeline` **组出来的**素材包**能被共享层读** → 「产物合法」是**实测**，不是承诺 |
+| `camera-pose-probe.mjs` | `packages/material/src/player/camera.ts`（`resolveCameraPose`） | 守门断言 ⑥-a 的**渲染侧**那一段：「世界 +X 落在画面右侧」是**渲染器的事实** → 自己重算一遍 = 「用同一个式子自证」 |
 
 ## 为什么放在 `services/pipeline/tests/probes/`（而不是 `packages/material/` 或 `scripts/`）
 
-1. **它服务的是「管线 → 共享层」这条边界**：被测对象是 **`pipeline.assemble` 的产物**
+1. **它服务的是「管线 → 共享层 / 渲染层」这条边界**：被测对象是 **`pipeline.assemble` 的产物**
    → 探针与**被测对象**同属一个测试树 → 「谁在用它、为什么用」一眼可见。
 2. **它不是共享层的一部分**：探针**不受** `AGENTS.md` §4 的红线约束（共享层禁止事项）——
    它要读文件系统、跑子进程，**共享层不许做这些**。
