@@ -107,7 +107,12 @@ def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, repository.JobConflictError):
         # ⚠️ **并发冲突也要有语义**（审计 **BC1** / **BD1** · P2）：「拿陈旧 status 回写」被拒
         # → **409**（**不是** 500 · **不是**静默覆盖）。
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        # ⚠️ **detail 带上机器可读的拒因码**（审计 **BH2** · P3）：`[<reason>]` 前缀
+        # → 守门断言打**码**（**不锁中文措辞**）→ 措辞打磨不该让守门变红。
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"[{exc.reason}] {exc}",
+        )
     if isinstance(exc, sqlite3.IntegrityError):
         # ⚠️ **同类冲突要有语义**（审计 **BA3**）：id 撞了 → **409**，**不是** 500。
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))

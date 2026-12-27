@@ -845,13 +845,21 @@ def test_the_terminal_state_set_is_exactly_three_and_every_one_of_them_has_no_ou
 def test_the_missing_credential_diagnosis_names_the_lease_and_differs_from_a_generation_mismatch(
     tmp_path: Path,
 ) -> None:
-    """**缺凭据当场拒**的**诊断分支**必须守（审计 **BG3** · P3）。
+    """**缺凭据当场拒**的**诊断分支**必须守（审计 **BG3** · P3 · **BH2** 整改）。
 
     ⚠️ **为什么它是判据**：两种拒因（「**没带凭据**」与「**世代不符**」）**语义不同**
-    → 诊断文案必须**区分得开** → 否则排障信息失真（**不产出错误数据**）。
+    → 诊断必须**区分得开** → 否则排障信息失真（**不产出错误数据**）。
 
-    ⚠️ **反例**：把 `_raise_write_conflict` 里那条「缺凭据」的分支改成 `if False:`
-    → 拒的行为不变、只丢文案 → 本用例**红**（文案里不再点名「已被领用 / expected_lease_epoch」）。
+    ⚠️ **守的是「结构性事实」，不是中文措辞**（审计 **BH2** · P3）：
+    · **拒因码**（`JobConflictError.reason` · 机器可读）→ 两种拒因**可区分**；
+    · **字段名** `expected_lease_epoch`（调用方**必须带上的那个字段**）；
+    · **错误类型**（`JobConflictError` → **409** · 不许退化成 `ValueError` / 500）。
+    ⚠️ **中文措辞不许写进断言** → 措辞打磨不该让守门变红（**BH2** 的原病灶）。
+
+    ⚠️ **反例 ①**：把 `_raise_write_conflict` 里那条「缺凭据」的分支改成 `if False:`
+    → 拒的行为不变、只丢诊断 → 本用例**红**（拒因码退化成 `write_conflict`
+    · 诊断里不再点名 `expected_lease_epoch`）。
+    ⚠️ **反例 ②**：把诊断文案改成**不含字段名的通用文案** → 本用例**红**。
     """
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
@@ -860,32 +868,46 @@ def test_the_missing_credential_diagnosis_names_the_lease_and_differs_from_a_gen
     with db.session(db_path) as conn:
         assert claim_next_job(conn, queue="inference", now=NOW) is not None
 
-    # ① 没带凭据 → 文案必须点名「已被领用」与「expected_lease_epoch」
+    # ① 没带凭据 → 拒因码 = 缺凭据 · 诊断点名 expected_lease_epoch
     with db.session(db_path) as conn, pytest.raises(repository.JobConflictError) as missing:
         update_job(conn, "job_lease", progress=0.5, now=LATER)
-    message = str(missing.value)
-    assert "已被领用" in message, f"缺凭据的诊断必须点名「已被领用」：{message}"
-    assert "expected_lease_epoch" in message, (
-        f"缺凭据的诊断必须点名「expected_lease_epoch」：{message}"
+    missing_error = missing.value
+    assert type(missing_error) is repository.JobConflictError, (
+        f"缺凭据必须抛 JobConflictError（409），实际 {type(missing_error).__name__}"
     )
-    assert "凭据" in message, f"缺凭据的诊断必须点名「凭据」：{message}"
+    assert missing_error.reason == repository.CONFLICT_REASON_MISSING_CREDENTIAL, (
+        f"缺凭据的拒因码必须是 {repository.CONFLICT_REASON_MISSING_CREDENTIAL}，"
+        f"实际 {missing_error.reason!r}"
+    )
+    assert "expected_lease_epoch" in str(missing_error), (
+        f"缺凭据的诊断必须点名字段名 expected_lease_epoch：{missing_error}"
+    )
 
-    # ② 世代不符 → 文案必须说「租约世代已变」，且**不得**与 ① 混淆
+    # ② 世代不符 → 拒因码 = 世代不符 · **与 ① 可区分**（靠码，不靠措辞）
     with db.session(db_path) as conn, pytest.raises(repository.JobConflictError) as mismatch:
         update_job(conn, "job_lease", progress=0.5, expected_lease_epoch=0, now=LATER)
-    mismatch_message = str(mismatch.value)
-    assert "租约世代已变" in mismatch_message, (
-        f"世代不符的诊断必须说「租约世代已变」：{mismatch_message}"
+    mismatch_error = mismatch.value
+    assert type(mismatch_error) is repository.JobConflictError, (
+        f"世代不符必须抛 JobConflictError（409），实际 {type(mismatch_error).__name__}"
     )
-    assert "已被领用" not in mismatch_message, (
-        f"两种拒因必须区分得开（世代不符 ≠ 没带凭据 · 审计 BG3）：{mismatch_message}"
+    assert mismatch_error.reason == repository.CONFLICT_REASON_LEASE_GENERATION_MISMATCH, (
+        f"世代不符的拒因码必须是 {repository.CONFLICT_REASON_LEASE_GENERATION_MISMATCH}，"
+        f"实际 {mismatch_error.reason!r}"
+    )
+    assert mismatch_error.reason != missing_error.reason, (
+        "两种拒因必须**可区分**（缺凭据 ≠ 世代不符 · 审计 BG3 / BH2）"
     )
 
 
 def test_the_api_missing_credential_detail_names_the_lease(client: TestClient) -> None:
-    """**API 层**：缺凭据的 **detail** 必须点名「已被领用」（审计 **BG3** · P3）。
+    """**API 层**：409 的 **detail** 必须带**机器可读的拒因码** + 字段名（审计 **BG3** / **BH2**）。
 
-    ⚠️ **反例**：把那条诊断分支改掉 → detail 退化成通用文案 → 本用例**红**。
+    ⚠️ **守的是「结构性事实」**：**HTTP 状态码**（409）+ **拒因码**（**不锁措辞**）
+    + **字段名** `expected_lease_epoch` + **与另一条拒因可区分**。
+
+    ⚠️ **反例 ①**：把那条诊断分支改掉（`if False:`）→ detail 退化成通用文案
+    → 拒因码不再是「缺凭据」· 字段名也不在 → 本用例**红**。
+    ⚠️ **反例 ②**：把诊断文案改成**不含字段名的通用文案** → 本用例**红**。
     """
     job = _api_job(client)
     job_id = str(job["id"])
@@ -896,9 +918,29 @@ def test_the_api_missing_credential_detail_names_the_lease(client: TestClient) -
 
     response = client.patch(f"/api/jobs/{job_id}", json={"progress": 0.9})
     assert response.status_code == 409, response.text
-    detail = response.json()["detail"]
-    assert "已被领用" in detail, f"detail 必须点名「已被领用」：{detail}"
-    assert "expected_lease_epoch" in detail, f"detail 必须点名「expected_lease_epoch」：{detail}"
+    detail = str(response.json()["detail"])
+    assert repository.CONFLICT_REASON_MISSING_CREDENTIAL in detail, (
+        "409 的 detail 必须带机器可读的拒因码 "
+        f"{repository.CONFLICT_REASON_MISSING_CREDENTIAL}：{detail}"
+    )
+    assert "expected_lease_epoch" in detail, (
+        f"409 的 detail 必须点名字段名 expected_lease_epoch：{detail}"
+    )
+
+    # ② 世代不符 → 同一端点、同一状态码，但**拒因码不同**（可区分）
+    stale = client.patch(
+        f"/api/jobs/{job_id}",
+        json={"progress": 0.9, "expected_lease_epoch": 0},
+    )
+    assert stale.status_code == 409, stale.text
+    stale_detail = str(stale.json()["detail"])
+    assert repository.CONFLICT_REASON_LEASE_GENERATION_MISMATCH in stale_detail, (
+        "409 的 detail 必须带拒因码 "
+        f"{repository.CONFLICT_REASON_LEASE_GENERATION_MISMATCH}：{stale_detail}"
+    )
+    assert repository.CONFLICT_REASON_MISSING_CREDENTIAL not in stale_detail, (
+        f"两种拒因必须可区分（世代不符的 detail 里不许出现缺凭据的码）：{stale_detail}"
+    )
 
 
 # ── BG4：「只刷 `updated_at` 也要凭据」 ──────────────────────────────────────
@@ -914,10 +956,17 @@ def test_a_write_that_only_refreshes_the_updated_at_also_needs_the_credential(
     → 非持有者刷新它 → 能把**僵死判据顶掉** → 别人正在跑的作业被误判成僵死 → 被重置
     → **不报错**。
 
+    ⚠️ **BH1（P3）**：这条被拒路径的**诊断**也必须有守门 → 诊断必须带
+    **机器可读的拒因码** + 点名**字段名** `expected_lease_epoch`
+    → 且**与「租约世代已变」那条可区分**（靠拒因码，**不靠措辞**）。
+
     ⚠️ **反例 ①**：把 `needs_credential` 里的 `or not written_columns` 去掉
     → 本用例**红**。
     ⚠️ **反例 ②**：只在 `update_job` 里去掉（`_raise_write_conflict` 保留）
     → 本用例**红**。
+    ⚠️ **反例 ③（BH1）**：把 `_raise_write_conflict` 里那条「缺凭据」的分支改成
+    `if False:` → 拒的行为不变、只丢诊断 → 本用例**红**。
+    ⚠️ **反例 ④（BH1）**：把诊断文案改成**不含字段名的通用文案** → 本用例**红**。
     """
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
@@ -930,8 +979,25 @@ def test_a_write_that_only_refreshes_the_updated_at_also_needs_the_credential(
         before = repository.get_job(conn, "job_lease")
     assert before is not None
 
-    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError) as rejected:
         update_job(conn, "job_lease", now=LATER)
+
+    # ⚠️ **BH1**：这条被拒路径的**诊断**必须有守门（拒因码 + 字段名 + 与另一条可区分）。
+    rejected_error = rejected.value
+    assert rejected_error.reason == repository.CONFLICT_REASON_MISSING_CREDENTIAL, (
+        "「只刷 updated_at」的拒因码必须是 "
+        f"{repository.CONFLICT_REASON_MISSING_CREDENTIAL}，实际 {rejected_error.reason!r}"
+        "（审计 BH1）"
+    )
+    assert "expected_lease_epoch" in str(rejected_error), (
+        "「只刷 updated_at」的诊断必须点名字段名 expected_lease_epoch："
+        f"{rejected_error}（审计 BH1）"
+    )
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError) as mismatch:
+        update_job(conn, "job_lease", now=LATER, expected_lease_epoch=0)
+    assert mismatch.value.reason != rejected_error.reason, (
+        "「只刷 updated_at」的诊断必须与「租约世代已变」**可区分**（审计 BH1）"
+    )
 
     with db.session(db_path) as conn:
         after = repository.get_job(conn, "job_lease")

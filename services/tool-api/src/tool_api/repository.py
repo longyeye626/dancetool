@@ -57,6 +57,10 @@ from .stages import (
 )
 
 __all__ = [
+    "CONFLICT_REASON_LEASE_GENERATION_MISMATCH",
+    "CONFLICT_REASON_MISSING_CREDENTIAL",
+    "CONFLICT_REASON_STATUS_CONFLICT",
+    "CONFLICT_REASON_WRITE_CONFLICT",
     "DuplicateMaterialError",
     "JobConflictError",
     "JobNotFoundError",
@@ -134,13 +138,42 @@ class JobNotFoundError(RuntimeError):
     """作业不存在。"""
 
 
+#: **并发冲突的机器可读拒因码**（审计 **BH2** · P3 · **守门断言的锚点**）。
+#:
+#: ⚠️ **为什么要有它**：守门断言若写成「诊断必须**逐字**长这样」
+#: → 将来做**正常的措辞打磨**会被守门拦住 → 实施方要么不改措辞、要么**改断言**
+#: → 后者就是「**守门被静默收窄**」那条路的入口（审计 **BG2 / BG5** 同族）。
+#: → 所以拒因必须有**机器可读的一份**（`reason`）→ 断言打**它**，**不打措辞**。
+#:
+#: ⚠️ **改这一份 = 改口径** → 必须**同批**改守门断言（`tests/test_job_lease.py` 的诊断用例）。
+CONFLICT_REASON_WRITE_CONFLICT: Final[str] = "write_conflict"
+#: **租约世代已变**（调用方带了凭据，但那个号已经作废）。
+CONFLICT_REASON_LEASE_GENERATION_MISMATCH: Final[str] = "lease_generation_mismatch"
+#: **缺凭据**（这条作业已被领用，调用方**没带** `expected_lease_epoch`）。
+CONFLICT_REASON_MISSING_CREDENTIAL: Final[str] = "missing_lease_credential"
+#: **status 已被别的写者改动**。
+CONFLICT_REASON_STATUS_CONFLICT: Final[str] = "status_conflict"
+
+
 class JobConflictError(RuntimeError):
     """**并发冲突**：回写时旧值已被别的写者改动 → **当场拒绝**（不许静默覆盖）。
 
     ⚠️ **谁抛它**：`repository.update_job` 的**比较并交换**落空时（审计 **BC1** · P2）——
     典型场景 = 「拿旧 `status` 回写」→ **影响 0 行** → **当场拒绝**，
     **不许**把别人的推进成果（`running`）写回旧值（`queued`）。
+
+    ⚠️ **`reason` = 拒因的机器可读码**（审计 **BH2** · P3）：它让「两种拒因**可区分**」
+    这条判据**不依赖中文措辞** → 守门断言打**它**（`tests/test_job_lease.py`）。
     """
+
+    def __init__(self, message: str, *, reason: str = CONFLICT_REASON_WRITE_CONFLICT) -> None:
+        """建一条并发冲突。
+
+        :param message: 诊断正文（**给人看** · 措辞可以改）
+        :param reason: **拒因码**（**给机器看** · 守门断言打它）
+        """
+        super().__init__(message)
+        self.reason = reason
 
 
 class MaterialNotFoundError(RuntimeError):
@@ -497,7 +530,8 @@ def _raise_write_conflict(
             f"并发冲突：作业 {job_id} 的租约世代已变"
             f"（本次期望的旧 lease_epoch = {expected_lease_epoch}，"
             f"库里现在是 {latest['lease_epoch']}）"
-            "→ 本次回写被拒（审计 BE2：陈旧持有者的回写必须被拒）"
+            "→ 本次回写被拒（审计 BE2：陈旧持有者的回写必须被拒）",
+            reason=CONFLICT_REASON_LEASE_GENERATION_MISMATCH,
         )
     needs_credential = bool(_CREDENTIAL_SCOPE.intersection(written_columns)) or not written_columns
     if needs_credential and expected_lease_epoch is None and int(latest["lease_epoch"]) > 0:
@@ -511,7 +545,8 @@ def _raise_write_conflict(
             f"→ 写 {written} 必须带 expected_lease_epoch"
             "（本次领用的凭据）"
             "（审计 BE2 / BF1：同一作业永不被两个 worker 同时持有，要靠租约世代；"
-            "BF1：凭据要求覆盖任何写 jobs 行的路径 —— progress / error 也不许裸奔）"
+            "BF1：凭据要求覆盖任何写 jobs 行的路径 —— progress / error 也不许裸奔）",
+            reason=CONFLICT_REASON_MISSING_CREDENTIAL,
         )
     if stage is not None and latest["stage"] != current["stage"]:
         raise StageTransitionError(
@@ -523,7 +558,8 @@ def _raise_write_conflict(
         raise JobConflictError(
             f"并发冲突：作业 {job_id} 的 status 已被别的写者改动"
             f"（本次期望的旧 status = {expected_status!r}，库里现在是 {latest['status']!r}）"
-            "→ 本次回写被拒（审计 BD1：陈旧回写必须被拒，不许把状态写回旧值）"
+            "→ 本次回写被拒（审计 BD1：陈旧回写必须被拒，不许把状态写回旧值）",
+            reason=CONFLICT_REASON_STATUS_CONFLICT,
         )
     raise JobConflictError(f"并发冲突：作业 {job_id} 的回写影响 0 行 → 本次回写被拒")
 
@@ -669,7 +705,8 @@ def requeue_job(
         raise JobConflictError(
             f"并发冲突：作业 {job_id} 的 status 已被别的写者改动"
             f"（本次期望的旧 status = {expected_status!r}，库里现在是 {current['status']!r}）"
-            "→ 本次重试被拒（审计 BE3：重试的比较基准也必须是调用方读到的旧值）"
+            "→ 本次重试被拒（审计 BE3：重试的比较基准也必须是调用方读到的旧值）",
+            reason=CONFLICT_REASON_STATUS_CONFLICT,
         )
     updated = get_job(conn, job_id)
     assert updated is not None
@@ -736,7 +773,8 @@ def clear_job_error(
         raise JobConflictError(
             f"并发冲突：作业 {job_id} 的 status 已被别的写者改动"
             f"（本次期望的旧 status = {expected_status!r}，库里现在是 {current['status']!r}）"
-            "→ 本次清错被拒（审计 BG1：比较基准必须是调用方读到的旧值）"
+            "→ 本次清错被拒（审计 BG1：比较基准必须是调用方读到的旧值）",
+            reason=CONFLICT_REASON_STATUS_CONFLICT,
         )
     updated = get_job(conn, job_id)
     assert updated is not None
