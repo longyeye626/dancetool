@@ -11860,3 +11860,301 @@ x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = fa
 - **AST 级守卫仍不声称**能挡住**运行时反射 / 动态导入**；**全量白名单仍不声称**能挡住
   **运行期动态绑定**。
 - **只 commit、未 push**。
+## 0.68 第五十轮结论摘要 · **施工指令**（第五十轮 · T18-A 批次的实施审计）
+
+> **被审对象**：4 个提交 `18bf681`（**AV1**：口径合并 + 前提断言 · §11 三步）· `08d48ad`（**AV2 ~ AV6** · 只落测试层）· `77ca618`（**T18-A**：组包 `pipeline/assemble.py`）· `b77a777`（登记）。基线 = `1a02e2e`（第四十九轮审计报告）。HEAD = `b77a777`。
+> **分支**：`feat/t16-formation` —— **只 commit、未 push**（审计方实测：`git branch -a` 只有 `origin/main` 与本地分支，**本分支不在远端**；`git log --name-only 1a02e2e..HEAD` **无任何 `workspace/` 文件**）。
+> **编号段**：`AW`（审计方全仓扫描 `\bAW\d*\b` → **0 处命中**）。新章节占用 **§0.68** / **§7AD** / **附录 HH**（三者均经全仓扫描确认**未占用**）。
+> **纪律**：**不采信实施方自检** —— 门禁、契约、变异、逐提交二分、跨层解析、**AV1 容差**全部由审计方**自己重跑 / 自己造探针**；探针与临时 worktree 全在 `workspace/audit_aw/`（已 gitignore，结束前清理）。
+> ⚠️ **审计方第一轮探针的一处自我纠错（如实登记）**：审计方首版「`AUDIT.md` 逐字节比对」把 **git blob（LF）** 与**工作树文件（CRLF）**相比 → 报「首个差异字节 109」→ **该结论作废**（`core.autocrlf=true` 导致）；改为 **blob 对 blob** 后结论见 §0.68.3。
+
+### 0.68.1 一句话结论 + **施工指令**
+
+**✅ 通过 → 可以开 T18-B。**
+
+**AV1 ~ AV6 六条限期项逐条实测闭环**：每条都有**非恒真**的反例；审计方**自建 28 条有效变异 → 26 红 / 2 存活**，两条存活已**自建缺失的反例**证明是**真实守门洞**（见 **AW2**）。**T18-A 组包**：审计方**自己组了一个包**（不复用实施方的夹具），**两条独立校验器**（仓内 Pydantic 生成物 + 仓内 ajv）**均通过**，**共享层的真解析器**读得懂，**两条负控制**的错误类型正确。
+
+**三条新登记的 P3（`AW1` ~ `AW3`）** —— **均不阻断 T18-B 开工**：
+
+| 编号 | 级别 | 一句话 | 阻断? |
+|---|---|---|---|
+| **AW1** | **P3** | 组包器的「契约校验」**止于 schema 层** → 会产出**共享层解析器当场拒收**的包（硬校验 ⑦ / ⑪） | ❌ 不阻断 |
+| **AW2** | **P3** | 两条守卫的**递归覆盖面无人守** → 实施方登记的「2 条无效变异」**其实是真实的守门洞** | ❌ 不阻断 |
+| **AW3** | **P3** | 跨层探针依赖 node 的**实验性**标志 `--experimental-strip-types`（**且冗余**）→ 引入仓内**第二种 TS 执行机制** | ❌ 不阻断 |
+
+⚠️ **AV1 的容差裁决（审计方被点名要自己推的那一条）**：**容差 `1e-6 m` 不会误伤真实数据** —— 审计方用 MediaPipe 口径的 **float32 全链路模拟**（240 组：不同身高 × 不同姿态）实测，生产口径下**管线看到的局部 `hips` 水平分量最大 = 2.3283e-10 m** → 对容差 `1e-6 m` 有 **4300 倍余量**（`scale` 取 0.85 ~ 1.42 时仍有 **3025 ~ 5053 倍**）→ **不构成假红，不登记为限期项**（详见 §0.68.5）。
+
+### 0.68.2 门禁 —— 审计方**自己重跑**（与实施方自报**逐字比对**）
+
+| 门禁 | 审计方实测输出 | 与自报 |
+|---|---|---|
+| `uv run ruff format --check services scripts` | **40 files already formatted**（exit 0） | ✅ **逐字一致** |
+| `uv run ruff check services scripts` | **All checks passed!**（exit 0） | ✅ **逐字一致** |
+| `uv run pytest -q` | **572 passed, 2 skipped, 3 warnings**（exit 0） | ✅ **逐字一致** |
+| `node scripts/check.mjs` | **19 通过 / 2 跳过 / 0 失败**（exit 0） | ✅ **逐字一致** |
+
+- **跳过项均打印原因**（实测输出）：pytest 的 2 条 = `DANCETOOL_RUN_FFMPEG_TESTS=1` / `DANCETOOL_RUN_MEDIAPIPE_TESTS=1` 两个**可选集成测试**；门禁的 2 条 = 「产品端 `web/` 未实现 / `CDN_BASE_URL` 未配置」的**依赖未就位** → **无「静默通过」**。
+- **门禁 ⑫（镜像守门 ② · 真实视频叠加版）** 仍登记为「**落在 T18**」→ 实施方把它划进 **T18-B** 与「T18-B 尚未开工」的登记**自洽**。
+- **`--passWithNoTests` 残留检查**：全仓扫描 → 只在**文档**里作为「已去掉」的记录出现；两个包的 `test` 脚本实际为 `vitest run`（**无该标志**）✅。
+
+### 0.68.3 契约零变化 / 红线未动（审计方**逐行 / 逐字节**核对）
+
+| 判据 | 审计方实测 |
+|---|---|
+| `git diff --name-status 1a02e2e HEAD -- schema packages scripts fixtures services/pipeline/src/pipeline/generated uv.lock` | **空** ✅ |
+| `schema_version` | 仍为 **1**（`assemble.SCHEMA_VERSION = 1`，schema `const: 1`）✅ |
+| fixture PNG | `git diff --name-status … -- '*.png'` **空** ✅（28 张未动） |
+| `AGENTS.md` §2 决策表 **R1 ~ R21** | 抽出 **21 行逐行比对 → 完全一致** ✅ |
+| `AGENTS.md` §4 依赖白名单 | **整段逐字一致**（行尾归一后）✅ |
+| `AGENTS.md` §9 checklist | 66 → **66 条**；**1 换 1**（旧句「走位（root）= 髋部在地面上的水平投影」→ 新句「走位（root）= 角色在世界坐标里的位置」）→ **正是 AV1 的口径合并**，非「删条目」 ✅ |
+| `AUDIT.md` 第四十九轮原文 | **HEAD 的 blob 以基线 blob 为完整前缀**（`startswith` = True，只追加 **10750 B**）→ **原文一字未改** ✅ |
+| **实现改动是否越界** | `transform.py` / `stage_rotation.py` **逐字节未改**；`formation.py` **只增** 2 个函数 + 2 个常量，**无任何既有函数体改动**；`joints.py` **只增** 2 个常量（AST 级比对，去 docstring 后逐函数比较）✅ |
+
+⚠️ **「不许改 `to_world` 公式」这一条**：审计方用 **AST 级比对**（去 docstring 后逐函数 `ast.dump` 比较）核实 —— `transform.py` 与基线**逐字节相同** → **`world = root + scale × local` 的公式可证未被改动** ✅（第四十五轮 AR2 的裁决**未被回退**）。
+
+### 0.68.4 AV1 ~ AV6 六条限期项逐条实测
+
+| 编号 | 判据 | 审计方**自建**的证据 | 结论 |
+|---|---|---|---|
+| **AV1** | root 口径**合并成唯一一句** + 旧句降级为**推论** + **前提写成代码级断言** | **规格三处 + 红线 + 计划**逐处核对：`实施方案.md` §3.2（§631-638）、§5.5.4（§2386-2394，**明写「旧句……不再是并列的第二句定义」**）、§13.16 变更记录（§3914-3916）、`AGENTS.md` §3.1 / §9、`后台工具实施计划.md` §5.3 ⑥（§3164-3172）+ §994-1003 → **五处互相一致** ✅。**断言**：生产口径样本**放行**、非退化样本**拒绝**（§0.68.5）✅ | ✅ **已清** |
+| **AV2** | 白名单判据扩到「模块层**所有绑定**」+ **嵌套 def / 类方法** | 自建变异 **B1**（模块层 `tilt_world = lambda`）→ **红**；**B2**（函数体内嵌套 `def mark_bad`）→ **红**；**B3**（类里加方法 `orient_root`）→ **红**；**B4**（判据退回「只看模块层 def/class」）→ **红** ✅ | ✅ **已清** |
+| **AV3** | AT5 判据扩到「返回路径上不许有任何加工」；反例**从零构造** | **C1**（`/ 1.7` 改名 + 除法）→ **红（7 条挂）**；**C2**（乘法藏进 `lambda` 助手）→ **红**；**C3**（内联常数 `1.7`）→ **红**。⚠️ 审计方**逐条核实「红得是不是守卫抓的」**：C2 用的是**函数体内的 `lambda`**（不是模块层绑定）→ **不触发 AV2 的白名单** → **红只能来自 AV3 的算术判据** ✅（第四十九轮 AV3「红得不是守卫」的病灶**未复现**） | ✅ **已清** |
+| **AV4** | 回灌守卫认**任何名字 + `**kwargs` + 元组**；扫描**递归** | 自建**新模块**三种写法各一条：**D1**（别名 `as _rfh`）→ **红**；**D2**（`**kwargs`）→ **红**；**D3**（元组 / 下标）→ **红** ✅。⚠️ 但「递归」这一半**无人守** → 见 **AW2** | ✅ **已清**（递归覆盖面见 AW2） |
+| **AV5** | 「不读节拍产物」改**全量扫 + 允许名单** | **E1**（新增模块 `import pipeline.beats`）→ **红**；**E3**（允许名单放宽）→ **红** ✅。⚠️ 但「递归」这一半**无人守** → 见 **AW2** | ✅ **已清**（递归覆盖面见 AW2） |
+| **AV6** | AU3 反例**必须合法可导入** | 审计方**自己 import 一次**验证：`test_transform.py` / `test_pose.py` / `test_confidence.py` 三条反例均把多行 import 放在 `from __future__` **之后**（`test_transform.py:580-591`）→ **可编译**；自建变异 **F1**（改回「future 之前」）→ **红** ✅ | ✅ **已清** |
+
+### 0.68.5 **AV1 的容差裁决**（审计方被点名「不要采信实施方选的容差值，自己推」）
+
+**问题**：`ROOT_PROJECTION_TOLERANCE_M = 1e-6`（**1 微米**）会不会**误伤真实数据**（真素材组不出包 = 假红）？
+
+**审计方的做法**：不复用实施方的任何夹具，自建 **MediaPipe 口径的 float32 全链路模拟** —— ① 造**非对称**的真实体量骨架（打破任何对称性，否则 float32 的抵消会把噪声底测成 0 —— 审计方第一版正是栽在这里，已自我纠正）；② 按 MediaPipe `pose_landmark_to_world_landmark` 的口径做 **origin = 髋中点**（float32）、**world = R @ (p − origin)**（float32）；③ 交给仓内 `joints.map_frame`（**轴映射 + `hips = midpoint(l_hip, r_hip)`**）；④ 量管线**实际看到**的局部 `hips` 水平分量。
+
+| 采样 | 局部 `hips` 水平分量**最大** | 断言实际看到的量（`scale` × 局部 hips） | 对容差 `1e-6 m` 的余量 |
+|---|---|---|---|
+| **240 组**（身高 0.8 ~ 1.4 × 40 个随机种子） | **2.3283e-10 m** | `scale = 0.85` → 1.979e-10 m | **5053 倍** |
+| 同上 | 同上 | `scale = 1.00` → 2.328e-10 m | **4295 倍** |
+| 同上 | 同上 | `scale = 1.42` → 3.306e-10 m | **3025 倍** |
+
+- **落盘（float32 `.bin`）的额外误差**：实测 **0.0e+00 m**（`0.5 m` 处的 float32 ULP = 6.0e-8 m，仍比容差小 **16 倍**）。
+- **容差边界实测**（局部 hips 水平偏移 → 放行 / 拒绝）：`0` / `1e-9` / `1e-8` / `1e-7` / `3e-7` / `9e-7` → **放行**；**`1.1e-6` → 拒绝**；`1e-5` / `1e-3` / `5e-3` → **拒绝**。
+- **回灌几何复核**（审计方**自己**建模「每次都从当前世界帧反算 root 再回灌」）：**生产口径**（局部 hips ≡ `(0,0,0)`）→ 偏移 **0.000000 m**，**幂等的 no-op**；**非退化**（局部 hips = `(0.005, −0.025, −0.005)` · `scale = 2`）→ 累计位移 **0 → 0.014142 → 0.028284 m**（**逐次加倍 = 不幂等**）→ **与实施方登记的数值一致** ✅。
+
+**裁决**：
+
+1. **容差 `1e-6 m` 不会误伤 MediaPipe 生产数据**（**4300 倍余量**）→ **不构成假红** → **不登记为限期项**。实施方选的容差值**可接受**（审计方**独立复算后同意**，不是采信）。
+2. ⚠️ **但它是一条【绝对】容差**，**不随 `scale` 缩放** → 若将来接入**噪声更大的非 MediaPipe 姿态源**，需重新评估（建议改成「相对 `scale` 的容差」或放宽到 `1e-4 m` = 0.1 mm）。**建议**（非限期项）。
+3. ⚠️ **本仓无真实 MediaPipe 模型**（集成测试需 `DANCETOOL_RUN_MEDIAPIPE_TESTS=1` + 模型文件）→ 上述结论建立在**模拟**上 → 登记为**未验证项**（见 §0.68.11），**不是**已实测。
+4. **断言挂在组包路径上是否合适**：**合适** —— schema 的 `choreo` 说明写明「**full 成员取其 body 轨 hips 的水平投影**」，共享层 `FullTrack.getRoot` 也**正是**读 `hips` 的水平投影（`packages/material/src/core/track.ts:354-359`）→ 「root ≡ 髋部投影」**就是包内读侧口径** → 断言守的**正是**这个前提 → 前提破了，两个读法（root 轨 vs hips 投影）会**各说各话**（且**不报错**）。
+
+### 0.68.6 T18-A 组包（`pipeline/assemble.py`）逐条实测
+
+**审计方自己组了一个包**（探针 `AW1`，**不复用**实施方的 `test_assemble.py` 夹具 / 助手；自带 `PackageSpec` / `MemberSpec` / `FullFrame` / `BeatGrid` / `RootSample`）：
+
+| 判据 | 审计方实测 | 结论 |
+|---|---|---|
+| 产物结构 | `workspace/materials/demo_song__music_show__edit01/` = `package.json` + `motion/center.bin`（**6160 B** = 20 帧 × 77 × 4）+ `motion/left.root.bin`（**180 B** = 15 帧 × 3 × 4） | ✅ |
+| ① **过 schema 校验（两条独立校验器）** | **仓内 ajv**（`Ajv2020` + `ajv-formats`，与 `scripts/check.mjs` 同款）→ `ajvValid: true`，**0 errors**；**仓内 Pydantic 生成物** `Material.model_validate` → **OK** | ✅ |
+| ② **必填字段齐全** | `schema_version` / `id` / `song.version_type` / `source.url` / `source.kind` / `source.license` / `beats` / `choreo.tracks` / `choreo.fps` / `choreo.frame_count` 全在；**full 轨带 `skeleton`、root 轨不带** | ✅ |
+| ③ `beats.beats[]` **非空** | **20 项** | ✅ |
+| ④ `stage_rotation` **写进包** + **值语义** | 包内 `1.5707963267948966`（= `+π/2`）；**档位语义在上游已钉死并有专测**：`ingest.STAGE_ROTATION_PRESETS` 的 `dancer_left = +π/2` / `dancer_right = −π/2`（`test_ingest.py:172-195`），`stage_rotation.py` 另有一条「`dancer_right` 写成 `+π/2` 必红」的用例 → 组包器**原样透传** | ✅ |
+| ⑤ `facing_overrides[]` **四字段** + **绝对秒** | 包内 = `{member_id, start, end, reason}` **恰好四项**（`additionalProperties: false` 由 schema 兜住），秒值为**全局帧基准**的绝对秒（帧→秒的换算**只在一处**，由调用方负责） | ✅ |
+| ⑥ `grid.cues` **收到了** `annotations.cues` | 包内 = `[{t: 0.25, type: cue, note: 半拍}]` —— **`type = cue` / `note = 半拍`** ✅ |
+| ⑦ `choreo.members[]` 才有 name / role | `members = [{member_id, name, role}, {member_id, name}]`；**track 的键** = `[data, kind, member_id, skeleton, start_index]` / `[data, kind, member_id, root_format, root_layout, start_index]` → **track 不带 name / role** ✅ |
+| ⑧ **无音频 / 无原始视频 / 无真人画面**；凭证**只记相对路径** | 包 JSON 全文扫描 `.mp4/.mp3/.wav/.avi/.mov/.webm/.jpg/.png/data:video/data:image` → **0 命中**；`source.license_evidence = license/authorization.eml`（**相对路径**），且产物目录里**没有** `license/` 实体 ✅ |
+| **二进制布局** | full 轨 **stride 77**（`len = 帧数 × 77 × 4` 实测相符）；root 轨 **stride 3**（`x, z, facing` 实测 = `(−0.8, 0.4, 0.0)`，第三格 = facing）；**root 轨无 `skeleton`** ✅ |
+| **关节顺序逐个比对**（不看实施方的期望表） | `schema` 的 `skeleton.joint_names.prefixItems`（19 个 `const`）**==** `pipeline.joints.JOINT_NAMES` **==** 包内 `skeleton.joint_names` → **三者逐个一致**；`joint_roles` / `joint_parents` 的**键集合** == schema 的 `required` 19 个 ✅ |
+| **facing 落位的守卫是否「对着字节布局」** | ✅ **已是字节布局断言**（`test_formation.py:257-283` 用 `pack_full_track` / `pack_root_track` + `struct.unpack` 定位，**不再**是「禁字面量 77」）；审计方自建绕过 **AW-G1**（把 root 轨的 `x` / `z` **落位互换**）→ **红（2 条挂）** → **原「写成 `19*3+19+1` 就能绕过」的洞已闭** |
+| **轨长校验** | ① 组包器：轨长与 `frame_count − start_index` 不符 → **报错**（「不一致 = 数据损坏 → 解析期即报错，不补帧、不兜底」）；② 共享层：截断 `.bin` → **`TrackDataError`**（实测消息含「期望 20 帧 … 实际 6144 字节」）✅ |
+| **确定性** | 两次组包 → `package.json` / 两个 `.bin` **逐字节相同**；`assemble.py` 全文**无** `random` / `time` / `datetime` / `uuid` 调用（仅 docstring 提及）✅ |
+| **跨层：共享层的真解析器** | 审计方**自建**探针（**不复用**实施方的 `probes/*.mjs`）：`import.meta.resolve` 实测加载的是 **`file:///D:/dancetool/packages/material/src/core/index.ts`**（**仓内那份 TS**，不是替身）→ 读得懂（`ok: true`，`tracks: 2`）✅ |
+| **负控制 ①**：截断 `.bin` | → **`TrackDataError`**（类型正确）✅ |
+| **负控制 ②**：`schema_version = 2` | → **`UnsupportedSchemaVersionError`**（类型正确）✅ |
+
+### 0.68.7 审计方**自建**变异矩阵（**28 条有效变异**）
+
+> 口径：每条 = **改真实源码**（字节级改写，保留行尾）→ 跑**全套** `pytest -q` → `git checkout --` 还原 + 清 `__pycache__`。探针与变异集**全部自建**（`workspace/audit_aw/mutate_aw.py`），**不复用**实施方的任何变异脚本。结束时 `git status --short --untracked-files=all` **为空**、`git diff --stat` **为空** ✅。
+
+| # | 变异 | 结果 | 抓它的守卫 |
+|---|---|---|---|
+| A1 / A2 / A3 / A4 | 前提断言恒真 / 容差放大到 `1e9` / 组包不逐帧核对 / 断言不抛错 | 🔴 ×4 | AV1 |
+| B1 / B2 / B3 / B4 | 模块层赋值 / 嵌套 `def` / 类方法 / 白名单判据退回 | 🔴 ×4 | AV2 |
+| C1 / C2 / C3 | 改名 + 除法 / 乘法藏进 `lambda` / 内联常数 | 🔴 ×3 | AV3 |
+| D1 / D2 / D3 | 别名 / `**kwargs` / 元组 三种回灌（新模块） | 🔴 ×3 | AV4 |
+| **D4** | **回灌守卫扫描 `rglob` → `glob`** | 🟢 **存活** | —— → **AW2** |
+| E1 / E3 | 新模块导入 beats / 允许名单放宽 | 🔴 ×2 | AV5 |
+| **E2** | **节拍守卫扫描 `rglob` → `glob`** | 🟢 **存活** | —— → **AW2** |
+| F1 | AU3 反例改回「future 之前」（非法 Python） | 🔴 | AV6 |
+| G1 ~ G9 | root 轨 x/z 落位互换 / 轨长校验失效 / 丢 `annotations.cues` / 塞时间戳 / track 带 name·role / 丢 `stage_rotation` / full stride 改 76 / root 轨带 skeleton / `beats.beats` 改空 | 🔴 ×9 | T18-A |
+
+**合计：28 条有效变异 → 26 红 / 2 存活**。两条存活**不是无效变异** —— 审计方为它们**自建了缺失的反例**（探针 `AW10`，子包 = `pipeline/generated/`）：
+
+| 场景 | 结果 |
+|---|---|
+| **控制组 C1**：守卫**未**收窄 + 子包里有「导入 beats」的模块 | 🔴 **红**（守得住） |
+| **洞 H1**：节拍守卫收窄成 `glob` + **同一个**子包模块 | 🟢 **存活**（**守不住**） |
+| **控制组 C2**：守卫**未**收窄 + 子包里有「回灌 root」的模块 | 🔴 **红**（守得住） |
+| **洞 H2**：回灌守卫收窄成 `glob` + **同一个**子包模块 | 🟢 **存活**（**守不住**） |
+
+→ 守卫的**递归覆盖面**（实施方在附录 GG 明写「扫描改 **`rglob`**（子包也在范围内）」、「**全量扫**」）**没有任何测试守着** → 一次无害的重构就能把两条守卫削成**半盲**，而门禁**照样绿** → 详见 **AW2**。
+
+### 0.68.8 逐提交可二分（审计方 **worktree 隔离** + **导入来源断言**）
+
+| 提交 | pytest（worktree 内） | exit | 「导入的是 worktree 内源码」断言 |
+|---|---|---|---|
+| `1a02e2e`（基线） | **527 passed / 2 skipped** | 0 | ✅ 落在 worktree 内 |
+| `18bf681` | **533 passed / 2 skipped** | 0 | ✅ |
+| `08d48ad` | **547 passed / 2 skipped** | 0 | ✅ |
+| `77ca618` | **572 passed / 2 skipped** | 0 | ✅ |
+| `b77a777`（HEAD） | **572 passed / 2 skipped** | 0 | ✅ |
+
+**逐提交可二分：属实** ✅（审计方**显式设 `PYTHONPATH` 指向 worktree 的 `src`** 并**打印 `pipeline.__file__` / `pipeline.formation.__file__` 断言**它落在 worktree 内 → 排除「主仓污染」）。
+
+⚠️ **审计方的一处方法论修正（如实登记）**：worktree 里 `pytest` 首跑 **17 ~ 22 条失败** —— 根因是 **worktree 没有 `node_modules`**（`test_contract_cross_layer.py` 的 **ajv 探针**找不到包），**不是**代码问题 → 审计方给每个 worktree 建 **`node_modules` 的 junction**（指向主仓）后**五个提交全绿**。**这个坑对「逐提交可二分」这一判据本身是致命的**：不做这一步，任何人都会得到「逐提交不全绿」的**假结论**。
+
+
+> ⚠️⚠️ **审计方自己造成的一次环境事故（如实登记 · 已修复 · 必须留档）**：用 junction 把主仓的 `node_modules` 接进 worktree 之后，`git worktree remove --force` **顺着 junction 删进了真实目录** → `node_modules/.pnpm/rolldown@1.4.0/**` 与 `@rolldown+binding-win32-x64-msvc@1.4.0/**` 的**内容被清空** → `pnpm -F @material/material test`（vitest）报「**Cannot find native binding**」→ **TS 单测 + 门禁 ⑩ 视觉回归 + 门禁 ⑪ 镜像守门 ①** 三项同时变红（**汇总从 19 通过 / 0 失败 掉到 16 通过 / 3 失败**）。**修复**：`pnpm install --frozen-lockfile --force --offline`（从本地 store 重铺 **76 个包**，**锁文件未变**）→ **门禁恢复 19 通过 / 2 跳过 / 0 失败**（审计方已复跑四道门禁确认）。**留档的教训**：**Windows 上绝不能用 junction 给 worktree 补 `node_modules`**（`git worktree remove` 会顺着链接删进真实目录）→ 要么**把 `node_modules` 整个拷进 worktree**，要么**让 worktree 里的 pytest 不依赖 ajv 探针**。**本次事故全程只影响 `node_modules`（gitignore 的产物），未触及任何受版本控制的文件**（`git status` 自证：全程只有 `AUDIT.md` 与计划头部指针两处改动）。
+
+### 0.68.9 发现清单（编号段 `AW`）
+
+#### **AW1 · P3** —— 组包器的「契约校验」**止于 schema 层** → 会产出**共享层解析器当场拒收**的包
+
+- **触发条件**：组包输入的 `annotations.facing_overrides[]` 里 ① `member_id` 指向**不存在的轨**（schema 描述明写「**必须对应某条 `choreo.tracks[].member_id`** …… **由解析器硬校验**」），或 ② **零长度区间**（`start == end`；schema 描述明写「`start ≤ end` 无法用 JSON Schema 表达 → **由解析器硬校验**」）。
+- **观察**：组包器**报「成功」**，包已落进 `workspace/materials/<material_id>/`；**共享层的真解析器读同一个包 → `HardCheckError`**。
+- **影响**：① **失败点被推后** —— 问题在「导入 / 入库」才炸，而不是在组包那一刻；② **违反 `assemble.py` 自己的原则**（模块 docstring：「成员 id 一旦带别的字符，包内路径就**校验不过** → 在组包期就**报错**，而不是产出一个非法包」）；③ `validate_package()` 的 docstring（「用仓内生成的 Pydantic 模型校验一个包（**与 schema 同源**）」）会让人以为「过了 = 包合法」——**实际上共享层的硬校验还没过**。
+- **等级判定**：**P3 而非 P2** —— 因为共享层**会当场报错**（不是「照着实现就会出错、且不报错」的 P2）。
+- **证据（探针 `AW8b`，隔离目录，避免互相覆盖）**：
+  - 组包器：`ghost_member`（`member_id = ghost`）→ **成功**；`zero_len`（`start == end`）→ **成功**；
+  - 共享层真解析器（`parseMaterial`）：`ghost_member` → **`HardCheckError`**；`zero_len` → **`HardCheckError`**；
+  - 硬校验的位置：`packages/material/src/core/read.ts:270-277`（⑦ 零长度区间）与 `read.ts:322-331`（⑪ `facing_overrides` 指向真实成员）。
+- **整改落点**：`services/pipeline/src/pipeline/assemble.py` 的 `_validate_spec` —— 补两条**写入侧**校验（① `facing_overrides[].member_id` ∈ 成员集合；② `start < end`）；`services/pipeline/tests/test_assemble.py` —— 补两条**反例**（断言组包器**报错**，而不是只断言包能读）。
+
+#### **AW2 · P3** —— 两条守卫的**递归覆盖面无人守** → 实施方登记的「2 条无效变异」**其实是真实的守门洞**
+
+- **触发条件**：把 `services/pipeline/tests/source_guards.py` 的 `assert_no_module_reads_beats` 里的 `root.rglob` 改成 `root.glob`；或把 `services/pipeline/tests/test_formation.py:523` 的 `SRC_DIR.rglob` 改成 `SRC_DIR.glob`。
+- **观察**：**全套 572 条用例照样全绿** → **没有任何测试**要求这两条守卫**递归**。
+- **影响**：一旦被收窄，**子包**（今天有 `pipeline/generated/`）里的违规**静默逃逸** —— 「导入节拍产物」与「把 hips 投影回灌给 `to_world`」这两条**红线级**禁令在子包里**全部失守**，**且门禁照绿**。
+- **证据**：变异 **AW-D4**（回灌守卫收窄）→ **存活**（572 passed）；变异 **AW-E2**（节拍守卫收窄）→ **存活**（572 passed）；探针 `AW10` 的**自建反例**：控制组 C1 / C2（未收窄 + 子包违规模块）→ **红**；洞 H1 / H2（收窄 + **同一个**子包模块）→ **存活**。
+- **与实施方登记的关系**：附录 GG.3 把这两条列为「**首轮变异**（把 `rglob` 改成 `glob` ……）**改法没有真正破坏约束** → **不算有效变异** → 已换成忠实的改法重跑」。**审计方判定：该分类不成立** —— 这两条变异**确实破坏了一条被明写的约束**（「扫描改 `rglob`（子包也在范围内）」/「**全量扫**」），而且**破坏后没有任何测试会红** → 它们是**真实的守门洞**，不是「无效变异」。
+- **等级判定**：**P3** —— 今天 `pipeline/generated/` 里**没有**实际的违规代码（控制组实测：子包违规**能被抓住**）→ 不是「现在就在出错」；但「**登记了 ≠ 会被验**」。
+- **整改落点**：`services/pipeline/tests/test_source_guards.py` 的 `test_the_beat_import_guard_catches_a_brand_new_module` —— 反例模块**改放进子目录**（如 `package / sub / evil.py`）→ 收窄立刻变红；`services/pipeline/tests/test_formation.py` 的三条回灌反例 —— 反例模块**放进子目录**并让被测入口**扫描一个目录**（而不是直接传文件列表），使「扫描范围」也进入断言。
+
+#### **AW3 · P3** —— 跨层探针依赖 node 的**实验性**标志 `--experimental-strip-types`（**且冗余**）→ 引入仓内**第二种 TS 执行机制**
+
+- **触发条件**：Node 移除 `--experimental-strip-types` 这个实验标志（Node 已把类型剥离在 22.18 / 23.6 转为**默认开启**，该标志随时可能被删）。
+- **观察**：`services/pipeline/tests/test_assemble.py:199-208` 显式传 `--experimental-strip-types`；而**仓内已有**不需要任何标志就能 import `.ts` 的先例 —— `scripts/check.mjs` 直接从 `../tool-web/scripts/visual/paths.ts` 导入，而 npm 脚本是**裸** `node scripts/check.mjs`。
+- **影响**：标志被删 → `node --experimental-strip-types …` → **bad option** → **3 条跨层用例硬失败**（`test_assemble.py` 明确选择「**没有 node 就判失败而不是静默跳过**」→ 不会假绿，但会**因与业务无关的原因把 CI 变红**）。
+- **证据**：审计方在 **node 26.13.0** 上实测该标志**仍被接受**（正例与两条负控制全部跑通）→ 今天**不是**故障；但**冗余**是确定的：`package.json` 的 `engines.node` 要求 `>=22.18`（该版本起类型剥离默认开启）+ `scripts/check.mjs` 的裸 `node` 先例。
+- **次要问题**：这三件套落在 **`services/pipeline/tests/probes/`**（**Python 测试树**里）→ 仓内出现**第二种 TS 执行机制**（仓内已有 **vitest**（`packages/material`）+ `scripts/check.mjs` 的裸 `node` 导入 `.ts`）→ 「为什么不是 vitest / 为什么不是 check.mjs」**没有落点**。
+- **等级判定**：**P3** —— 在仓内**已声明**的 node 下限之内，**不构成当下故障**。
+- **整改落点**：`services/pipeline/tests/test_assemble.py:199-208` —— **删掉 `--experimental-strip-types`**（node ≥ 22.18 默认开启类型剥离）→ 探针只依赖 `node:module` 的 `registerHooks`（**22.15 起的稳定 API**）；并在 `services/pipeline/tests/probes/` 下补一句「**为什么放在这里、为什么不用 vitest**」的说明。
+
+### 0.68.10 判据核对表（逐条 · 含「实施方登记是否属实」）
+
+| 判据 | 审计方结论 |
+|---|---|
+| AV1（口径合并 + 前提断言） | ✅ **已清**（五处文档一致；断言放行 / 拒绝实测）；容差**经独立复算同意**（§0.68.5） |
+| AV2（白名单扩面） | ✅ **已清**（B1 ~ B4 全红） |
+| AV3（AT5 判据 + 反例从零构造） | ✅ **已清**（C1 ~ C3 全红，且**核实「红得是守卫抓的」**） |
+| AV4（回灌守卫扩面） | ✅ **已清**（D1 ~ D3 全红）；**递归覆盖面**见 **AW2** |
+| AV5（节拍守卫全量扫 + 允许名单） | ✅ **已清**（E1 / E3 全红）；**递归覆盖面**见 **AW2** |
+| AV6（反例合法可导入） | ✅ **已清**（审计方**自己 import 一次**验证；F1 红） |
+| T18-A 组包（十条硬口径） | ✅ **已清**（§0.68.6 逐条实测；**两条独立校验器** + **共享层真解析器** + **两条负控制**） |
+| 门禁四项 | ✅ **逐字一致**（§0.68.2） |
+| 契约零变化 / `schema_version = 1` / fixture 未动 / R1 ~ R21 未动 | ✅ 全部实测通过（§0.68.3） |
+| `to_world` 公式未被改动（AR2 不回退） | ✅ **`transform.py` 逐字节未改**（AST 级比对） |
+| 逐提交可二分 | ✅ **属实**（§0.68.8，含导入来源断言 + **node_modules junction** 这一方法论修正） |
+| `AUDIT.md` 第四十九轮原文未被改写 | ✅ **逐字节**（HEAD blob **以基线 blob 为完整前缀**，只追加 10750 B） |
+| 新章节未撞号 | ✅ `§0.68` / `§7AD` / `附录 HH` 均未占用（本轮占用 `AW` 段） |
+| 登记：T18-B 尚未开工 | ✅ **属实**（`pipeline/candidates.py` **不存在**；门禁 ⑫ 仍登记「落在 T18」） |
+| 登记：真实素材未跑 | ✅ **属实**（本仓无 MediaPipe 模型；集成测试被跳过并打印原因） |
+| 登记：AST 守卫不挡动态导入 | ✅ **属实**（`module_imported_names` 是 **AST 级**（`source_guards.py:133`）→ `importlib.import_module(...)` 天然逃逸） |
+| 登记：白名单不挡运行期动态绑定 | ✅ **属实**（`getattr(mod, ...)` 不是绑定名 → AST 判据天然看不见） |
+| 登记：只 commit、未 push | ✅ **属实**（`git branch -a` → 本分支**不在远端**；`git log --name-only` **无 `workspace/`**） |
+| 登记：契约零变化 / 未新增依赖 | ✅ **属实**（含 `uv.lock` 的差分为**空**） |
+| 登记：附录 GG.3「2 条首轮变异**改法没有真正破坏约束** → 不算有效变异」 | ❌ **不属实** → 两条**都是真实的守门洞**（见 **AW2**） |
+
+### 0.68.11 本轮**未验证项**（如实登记，不装作审过）
+
+| 未验项 | 原因 |
+|---|---|
+| **真实 MediaPipe 输出**上的 AV1 前提偏差与容差余量 | 本仓**无模型文件**（集成测试需 `DANCETOOL_RUN_MEDIAPIPE_TESTS=1` + 模型）→ 审计方用 **MediaPipe 口径的 float32 全链路模拟**替代（240 组），结论为**模拟**而非**真实素材实测**（§0.68.5） |
+| **真实素材组包**（端到端：视频 → MP → 管线 → 组包） | 同上；本轮全部用**合成关节序列** |
+| **镜像守门 ②**（与源视频左右叠加） | 属 **T18-B**（门禁 ⑫ 仍登记「落在 T18」）→ 本批不涉及 |
+| `web/` 产品端两道门禁（跨宿主 parity / 线上渲染器校验） | **依赖未就位**（产品端未实现 / `CDN_BASE_URL` 未配置）→ 门禁自身**已打印原因**，非静默通过 |
+| 实施方自报的 **11 条变异 → 11 红** | 审计方**不复用**其变异集；已用**自建的 28 条**独立复核（26 红 / 2 存活，两条存活已自建反例） |
+| `check.mjs` 门禁在**别的 node 版本**上的行为 | 本机 node **26.13.0**；仓内 `engines.node` 要求 `>=22.18` 但**未被强制**（无 `engine-strict`）→ 审计方**只**在 node 26.13.0 上实测过 |
+
+### 0.68.12 给实施方的**最小动作清单**
+
+| 编号 | 级别 | 动作 | 落点 | 期限 |
+|---|---|---|---|---|
+| **AW1** | **P3** | 组包器补**两条写入侧**校验（`facing_overrides[].member_id` ∈ 成员集合；`start < end`）+ 两条反例（断言组包器**报错**） | `services/pipeline/src/pipeline/assemble.py`（`_validate_spec`）· `services/pipeline/tests/test_assemble.py` | T18-B 开工当周 |
+| **AW2** | **P3** | 两条守卫的**递归覆盖面**加反例（反例模块放进**子目录**；被测入口**扫描一个目录**而不是直接传文件列表）→ 让 `rglob` → `glob` 的收窄**必红** | `services/pipeline/tests/test_source_guards.py` · `services/pipeline/tests/test_formation.py` | T18-B 开工当周 |
+| **AW3** | **P3** | 跨层探针**删掉 `--experimental-strip-types`**（node ≥ 22.18 默认开启类型剥离；`scripts/check.mjs` 已有裸 `node` 导入 `.ts` 的先例）+ 补一句「为什么放在 `tests/probes/`、为什么不用 vitest」 | `services/pipeline/tests/test_assemble.py:199-208` · `services/pipeline/tests/probes/` | T18-B 开工当周 |
+| （建议）**AV1 容差** | — | 容差是**绝对值**、不随 `scale` 缩放 → 将来接入**非 MediaPipe** 姿态源时重新评估（建议相对 `scale` 或放宽到 `1e-4 m`）；**当前值不改** | `services/pipeline/src/pipeline/formation.py`（`ROOT_PROJECTION_TOLERANCE_M`） | 接入新姿态源之前 |
+
+### 0.68.13 落点表（本轮发现的落点汇总）
+
+| 编号 | 级别 | 落在哪 | 落点文件 |
+|---|---|---|---|
+| AW1 | P3 | 组包器的**写入侧**校验（止于 schema 层） | `services/pipeline/src/pipeline/assemble.py`（`_validate_spec`）· `services/pipeline/tests/test_assemble.py` |
+| AW2 | P3 | 两条守卫的**递归覆盖面**无人守 | `services/pipeline/tests/test_source_guards.py` · `services/pipeline/tests/test_formation.py` |
+| AW3 | P3 | 跨层探针的**实验性** node 标志 + 第二种 TS 执行机制 | `services/pipeline/tests/test_assemble.py` · `services/pipeline/tests/probes/` |
+
+---
+
+## 7AD 本轮**未清项台账**（第五十轮 · 编号段 `AW` · 2026-12-27）
+
+> 📌 **本节由审计方创建**（第五十轮新开编号段 `AW`）。第四十九轮的台账在 **§7AB**（审计方）与 **§7AC**（实施方）—— 本节**不覆盖**它们，只登记**第五十轮新发现**。
+> ⚠️ **第四十九轮原文（审计方的 §0.67 / §7AB / 附录 FF）一字未改**（审计方实测：HEAD 的 blob **以基线 blob 为完整前缀**）。
+
+| 编号 | 级别 | 内容 | 期限 | 状态 |
+|---|---|---|---|---|
+| **AW1** | **P3** | 组包器的「契约校验」**止于 schema 层** → ① `facing_overrides[].member_id` 指向不存在的轨、② **零长度**覆盖区间 → 组包器**报成功**、包已落盘，而**共享层解析器读同一个包抛 `HardCheckError`**（硬校验 ⑦ / ⑪）→ **失败点被推后**、违反 `assemble.py` 自己的「组包期就报错」原则 | T18-B 开工当周 | ⏳ **未清** |
+| **AW2** | **P3** | 两条守卫的**递归覆盖面无人守**：`assert_no_module_reads_beats` 的 `rglob` → `glob`、回灌守卫的 `SRC_DIR.rglob` → `SRC_DIR.glob` → **全套 572 条照样全绿**；审计方**自建反例**证明收窄后**子包**（`pipeline/generated/`）里的「导入节拍」与「回灌 root」**双双逃逸**（控制组 RED / 洞 SURVIVED）→ 实施方登记的「2 条无效变异」**分类不成立**，它们是**真实的守门洞** | T18-B 开工当周 | ⏳ **未清** |
+| **AW3** | **P3** | 跨层探针（`services/pipeline/tests/probes/*.mjs`）依赖 node 的**实验性**标志 `--experimental-strip-types`（**冗余**：node ≥ 22.18 默认开启类型剥离，`scripts/check.mjs` 已有裸 `node` 导入 `.ts` 的先例）→ 标志被删则 3 条跨层用例**硬失败**；且仓内因此出现**第二种 TS 执行机制**（已有 vitest + check.mjs） | T18-B 开工当周 | ⏳ **未清** |
+| **AV1 容差** | — | `ROOT_PROJECTION_TOLERANCE_M = 1e-6 m` 经审计方**独立复算**：生产口径噪声底 **2.33e-10 m** → **4300 倍余量** → **不误伤真实数据、不构成假红** → **不登记为限期项**；但它是**绝对值**、不随 `scale` 缩放 → 接入**非 MediaPipe** 姿态源前需重评 | 接入新姿态源之前 | ✅ **已裁决**（非限期项） |
+| **AT1 ~ AT6 / AV1 ~ AV6** | — | 第四十九轮的六条限期项 | — | ✅ **本轮逐条复核：全部闭环** |
+| **AP1 / AP2 ~ AP4** | P2 / P3 | 沿用上轮登记（音乐真中断 / 漂移 / 跳号 / 可检测区间） | T18 / T23 前 | ⏳ **沿用上轮登记**（**本轮未复核**） |
+| **时序平滑（方案第 ⑦ 步）** | — | 未落地（属 `transform.py`） | T17 之后单独排期 | ⏳ **沿用上轮登记** |
+| **`candidates.py` / 镜像守门 ② / §5.5.1 ① ~ ⑧ 的端到端断言** | — | 属 **T18-B** | T18-B | ⏳ **沿用上轮登记**（实施方**如实登记** ✓） |
+
+---
+
+## 附录 HH：**第五十轮 · 审计方实测台账**（T18-A 批次 · 2026-12-27）
+
+> **本附录是审计方自己的实测留痕** —— 探针全部**自建**（**不复用**实施方的 `services/pipeline/tests/*` 助手与 `workspace/` 里的任何脚本），放在 `workspace/audit_aw/`（已 gitignore，**结束前清理**）；变异**逐条还原**（`git checkout --` + 清 `__pycache__`），结束时 `git status --short --untracked-files=all` **为空**、`git diff --stat` **为空**（审计方自查 ✅）。
+
+### HH.1 探针清单（自建）
+
+| 探针 | 做什么 | 关键实测结果 |
+|---|---|---|
+| `AW1` / `probe_aw1_assemble.py` | **自己**组一个包并逐项核对 | 两条独立校验器（ajv + Pydantic）**均通过**；二进制 stride **77 / 3**；关节顺序**三方逐个一致**；`cues` / `facing_overrides` / `members` / `stage_rotation` 逐项对上；**两次组包逐字节相同**；音频/视频/画面扫描 **0 命中** |
+| `AW2` / `probe_aw2_crosslayer.mjs` | **自己**的跨层探针（不复用实施方三个 `.mjs`） | 加载的是 **`file:///D:/dancetool/packages/material/src/core/index.ts`**（**仓内那份 TS**）；正例 `ok`；截断 `.bin` → **`TrackDataError`**；`schema_version = 2` → **`UnsupportedSchemaVersionError`** |
+| `AW3` / `probe_aw3_ajv.mjs` | 第二条独立校验器（仓内 ajv） | `ajvValid: true`，**0 errors** |
+| `AW4` / `AW4b` | AV1 的**前提断言** + **容差的噪声底** | 生产口径**放行** / 非退化**拒绝**；容差边界 `9e-7` 放行 / `1.1e-6` 拒绝；**240 组 float32 模拟 → 局部 hips 最大 2.3283e-10 m（4300 倍余量）**；回灌：生产口径**偏移 0、幂等**，非退化**累计 0 → 0.014142 → 0.028284 m（不幂等）** |
+| `AW6` / `probe_aw6_docs.py` | 文档逐字节 / 逐行比对 | `AUDIT.md` **HEAD blob 以基线 blob 为完整前缀**；`AGENTS.md` **R1 ~ R21 21 行逐行一致**、**§4 整段一致**、**§9 66→66（1 换 1 = AV1 口径合并）** |
+| `AW7c` / `probe_aw7c_bisect.py` | 逐提交 worktree 二分 | 5 个提交**全绿**（527 / 533 / 547 / 572 / 572），**导入源全部落在各自 worktree 内**；⚠️ 必须给 worktree 建 **`node_modules` junction**，否则 ajv 探针失败 → **假结论** |
+| `AW8b` / `probe_aw8b_layers.py` | 「schema 放行、解析器拒收」的样本 | 组包器对 **悬空 `member_id`** 与 **零长度区间** 都**报成功**；共享层**两条都抛 `HardCheckError`** → **AW1** |
+| `AW9` / `probe_aw9_astdiff.py` | 被改源码的 **AST 级「只增不改」**核对 | `transform.py` / `stage_rotation.py` **逐字节未改**；`formation.py` **只增** 2 函数 + 2 常量、**无既有函数体改动**；`joints.py` **只增** 2 常量 |
+| `AW10` / `probe_aw10_holes.py` | 两条「存活」变异的**自建缺失反例** | 控制组 C1 / C2（未收窄 + 子包违规）→ **红**；洞 H1 / H2（收窄 + 同一个子包模块）→ **存活** → **AW2** |
+| `mutate_aw.py` | **28 条**自建变异（逐条还原） | **26 红 / 2 存活**（AW-D4 / AW-E2） |
+
+### HH.2 变异矩阵全表（28 条）
+
+见 §0.68.7（逐条含「抓它的守卫」）。**存活 2 条**：AW-D4（回灌守卫 `rglob` → `glob`）、AW-E2（节拍守卫 `rglob` → `glob`）→ 两者已由探针 `AW10` **证明是真实守门洞** → **AW2**。
+
+### HH.3 与实施方自报的**逐条比对**
+
+| 实施方自报 | 审计方复核 |
+|---|---|
+| `assemble.py` **616 行** / `test_assemble.py` **762 行** / `test_root_projection.py` **184 行** / `probes/*.mjs` **3 个** | ✅ **行数与文件数逐个属实**（审计方实测） |
+| 产物 `workspace/materials/demo_song__music_show__edit01/`（`package.json` + `motion/center.bin` **1540 B** + `motion/left.root.bin` **60 B**） | ✅ **属实**（审计方**自己**组的包形状一致；字节数随帧数不同 —— 实施方的 1540 B = **10 帧** × 77 × 4、60 B = **5 帧** × 3 × 4） |
+| pytest **572 passed / 2 skipped** | ✅ **完全一致** |
+| 门禁 **19 通过 / 2 跳过 / 0 失败** | ✅ **完全一致** |
+| 契约零变化 / `schema_version = 1` / fixture 未动 / R1 ~ R21 未动 | ✅ **完全一致** |
+| 逐提交可二分 | ✅ **属实**（审计方独立用 worktree + **导入来源断言** + `node_modules` junction 复现） |
+| 自建变异 **11 条 → 11 红 / 0 存活** | ⚠️ **不采信、不复用**；审计方自建 **28 条 → 26 红 / 2 存活**（两条存活已证明是**真实守门洞** → **AW2**） |
+| 「另 2 条首轮变异**改法没有真正破坏约束** → 不算有效变异」 | ❌ **分类不成立**（见 **AW2**） |
+| AV1 的自测数值（生产口径偏移 **0**、幂等；非退化 **0.014142 m**、不幂等） | ✅ **完全一致**（审计方**自己**复算） |
+| 「T18-B 尚未开工 / 真实素材未跑 / AST 守卫不挡动态导入 / 白名单不挡运行期动态绑定 / 未 push」 | ✅ **五条全部属实** |
