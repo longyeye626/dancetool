@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
@@ -574,3 +575,80 @@ def test_the_execution_plan_lists_the_same_candidate_kinds_as_the_implementation
 
     assert "朝向分段" in text, "计划里没有「朝向分段」"
     assert "歌曲段落" in text, "计划里没有「歌曲段落」"
+
+
+def test_the_candidates_module_itself_declares_that_song_sections_are_not_produced() -> None:
+    """**代码这一方**也必须写明「歌曲段落 v1 不产出」（AX1 的**四方一致**）。
+
+    ⚠️ **为什么这条要紧**：AX1 的根因是「**只有派生文档改了，唯一真相源没改**」→
+    反过来也一样危险：只有真相源改了、**代码里的注释没改** → 下一个读代码的人
+    照样会把「朝向分段」候选读成「段落候选」→ **各说各话、都不报错**。
+
+    ⚠️ **判据分型**：**拒绝型**（不许丢掉那句口径）。
+
+    **若把模块 docstring 里「歌曲段落 v1 不产出」那句删掉**，这条立刻变红。
+    """
+    docstring = ast.get_docstring(ast.parse(CANDIDATES_SOURCE.read_text(encoding="utf-8")))
+    assert docstring is not None, "候选模块必须有模块级 docstring"
+
+    assert "歌曲段落" in docstring, "候选模块的 docstring 必须提到「歌曲段落」"
+    assert "不产出" in docstring, "候选模块的 docstring 必须写明「歌曲段落 v1 不产出」"
+    assert CANDIDATE_FACING_BLOCK in docstring, (
+        "候选模块的 docstring 必须写明「朝向分段」的类别代号"
+    )
+
+
+def test_the_execution_plan_never_calls_the_facing_block_candidate_a_song_section() -> None:
+    """**计划 §10.1 的候选来源表**不许把「朝向分段」与「歌曲段落」混为一谈（AX1）。
+
+    ⚠️ **为什么这条要紧**：计划 §10.1 是**候选抽屉**（阶段 ⑦）那张表的来源
+    → 它写着「段落 = 动作能量分段」时，人就会把「朝向分段」候选当段落边界确认
+    → **错的段落边界静默进包**（读侧不校验 sections）。
+
+    ⚠️ **判据分型**：**拒绝型**（表格里不许有一行叫「段落」）。
+
+    **若把 §10.1 的「朝向分段」那一行改回「段落」**，这条立刻变红。
+    """
+    lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+    index = next(
+        (i for i, line in enumerate(lines) if line.strip().startswith("### 10.1 候选来源")),
+        None,
+    )
+    assert index is not None, "计划里找不到 §10.1（候选来源）"
+
+    table: list[str] = []
+    for line in lines[index:]:
+        if line.strip().startswith("### 10.2"):
+            break
+        table.append(line)
+
+    bare_section_rows = [line for line in table if re.match(r"^\|\s*段落\s*\|", line)]
+    assert bare_section_rows == [], (
+        f"计划 §10.1 不许有一行叫「段落」（那是歌曲段落）：{bare_section_rows}"
+    )
+
+    assert any("朝向分段" in line for line in table), "计划 §10.1 必须有「朝向分段」这一行"
+    assert any("歌曲段落" in line and "不产出" in line for line in table), (
+        "计划 §10.1 必须登记「歌曲段落 v1 不产出候选」"
+    )
+
+
+def test_the_plan_and_the_spec_both_say_that_song_sections_are_not_produced() -> None:
+    """**规格与计划**都必须写明「歌曲段落 v1 不产出候选」（AX1 的四方一致 · 后两方）。
+
+    ⚠️ **为什么这条要紧**：AX1 的根因就是「两层各说各话」→ 必须有一条断言把
+    **唯一真相源**与**执行计划**的这句话钉在一起（谁少写一句就变红）。
+
+    ⚠️ **判据分型**：**拒绝型**（那句话不许缺席）。
+
+    **若把计划或规格里「歌曲段落 v1 不产出候选」那句删掉**，这条立刻变红。
+    """
+    spec = SPEC_PATH.read_text(encoding="utf-8")
+    plan = PLAN_PATH.read_text(encoding="utf-8")
+
+    assert "歌曲段落" in spec and "不产出" in spec, "规格没有登记「歌曲段落 v1 不产出候选」"
+    assert "歌曲段落" in plan and "不产出" in plan, "计划没有登记「歌曲段落 v1 不产出候选」"
+
+    for text, name in ((spec, "规格"), (plan, "计划")):
+        assert "朝向分段" in text, f"{name}里没有「朝向分段」"
+        assert "facing_block" in text, f"{name}里没有候选类别代号 facing_block"
