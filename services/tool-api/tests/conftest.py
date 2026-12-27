@@ -1,0 +1,31 @@
+"""**工具端 API 的测试夹具**。
+
+⚠️ **时钟是注入的**（`tool_api.clock.FixedClock`）→ 时间字段**可断言**
+（业务逻辑不读系统时间 → 守卫见 `test_determinism.py`）。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from tool_api import Settings
+
+#: 仓库根（源码级守卫扫的就是它底下的 `services/tool-api/src/tool_api/`）。
+REPO_ROOT: Path = Path(__file__).resolve().parents[3]
+
+#: 工具端 API 的**源码目录**（源码级守卫的扫描范围）。
+SOURCE_DIR: Path = REPO_ROOT / "services" / "tool-api" / "src" / "tool_api"
+
+
+@pytest.fixture
+def fixed_moment() -> datetime:
+    """**固定时刻**（所有时间字段的期望值）。"""
+    return datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    """测试用的工作区（`workspace/` 落在临时目录里 → 不碰真实工作区）。"""
+    return Settings(workspace_root=tmp_path / "workspace")

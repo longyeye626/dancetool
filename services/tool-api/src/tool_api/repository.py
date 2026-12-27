@@ -1,0 +1,582 @@
+"""**数据访问层**（四张表的读写 + **原子队列领取**）。
+
+**这一层是「运行期有牙」的那一层**（审计 **AM1 · P2** 的同款口径）：
+此前 `pipeline.store.attach_license()` **只有测试在调** → 红线在**生产路径上没有牙**
+→ 本棒把**素材登记**（`app.py` 的路由）接到它上面 → 它**有真实的生产调用方**。
+
+**原子队列领取**（实施计划 §6.2 写死的写法）：
+
+```sql
+UPDATE jobs SET status='running', updated_at=?
+ WHERE id = (SELECT id FROM jobs WHERE status='queued' AND queue=? ORDER BY created_at LIMIT 1)
+ RETURNING id;
+```
+
+⚠️ **为什么必须是「一条 UPDATE … RETURNING」而不是「先 SELECT 再 UPDATE」**：
+后者是**竞态**（两个 worker 都 SELECT 到同一条 → 都去 UPDATE → 同一条被领两次）
+→ 必须**一条语句**完成「选中 + 占住」。
+⚠️ **还必须 `BEGIN IMMEDIATE`**：SQLite 的写锁是在**第一条写语句**才拿的
+→ 若不先拿写锁，子查询的读与别的连接的写**交错** → 仍可能两人领到同一条。
+→ **先 `BEGIN IMMEDIATE`（拿写锁）→ 再执行那条 UPDATE** → 读与写都在写锁内 → 不会交错。
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import sqlite3
+from typing import Any
+
+from pipeline.store import (
+    InvalidIdentifierError,
+    NonAsciiFilenameError,
+    Workspace,
+    attach_license,
+    validate_material_id,
+)
+
+from .stages import QUEUES, STAGES, assert_publishable, assert_stage_transition
+
+__all__ = [
+    "DuplicateMaterialError",
+    "JobNotFoundError",
+    "MaterialNotFoundError",
+    "ReviewFieldMissingError",
+    "claim_next_job",
+    "create_job",
+    "create_request",
+    "get_job",
+    "get_material",
+    "get_setting",
+    "list_jobs",
+    "list_materials",
+    "list_requests",
+    "list_settings",
+    "register_material",
+    "set_material_status",
+    "set_setting",
+    "takedown_materials",
+    "update_job",
+    "update_request",
+]
+
+#: **审核字段**（`AGENTS.md` §5.4 的落库位置；**缺一不许登记**）。
+REVIEW_FIELDS: tuple[str, ...] = (
+    "source_url",
+    "license",
+    "license_evidence",
+    "reviewer",
+    "reviewed_at",
+)
+
+
+class JobNotFoundError(RuntimeError):
+    """作业不存在。"""
+
+
+class MaterialNotFoundError(RuntimeError):
+    """素材不存在。"""
+
+
+class DuplicateMaterialError(RuntimeError):
+    """素材 id 已存在（登记不允许覆盖既有记录）。"""
+
+
+class ReviewFieldMissingError(ValueError):
+    """**审核字段缺失** → **拒绝登记**（不是警告）。"""
+
+
+def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    """把一行转成字典。
+
+    :param row: 数据库行
+    :returns: 字典（无行时为 `None`）
+    """
+    return dict(row) if row is not None else None
+
+
+def create_job(
+    conn: sqlite3.Connection,
+    *,
+    job_id: str,
+    title: str,
+    source_kind: str,
+    source: str,
+    queue: str,
+    out_dir: str,
+    now: str,
+) -> dict[str, Any]:
+    """建一条作业（**入队即 `queued` · `imported`**）。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :param title: 标题（工具前端显示用）
+    :param source_kind: `url` / `local`
+    :param source: 来源（URL 或本地路径）
+    :param queue: 队列（`inference` / `export`）
+    :param out_dir: 作业输出目录（**工作区相对路径**）
+    :param now: 创建时间戳（**由调用方注入**）
+    :returns: 作业行
+    """
+    if queue not in QUEUES:
+        raise ValueError(f"queue 不合法：{queue!r}（取值机 = {QUEUES}）")
+    conn.execute(
+        "INSERT INTO jobs (id, title, source_kind, source, queue, status, stage, progress,"
+        " error, out_dir, material_id, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, 'queued', 'imported', 0, NULL, ?, NULL, ?, ?)",
+        (job_id, title, source_kind, source, queue, out_dir, now, now),
+    )
+    job = get_job(conn, job_id)
+    assert job is not None
+    return job
+
+
+def get_job(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
+    """取一条作业。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :returns: 作业行（不存在时为 `None`）
+    """
+    return _row_to_dict(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+
+
+def list_jobs(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    queue: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """列作业（可按状态 / 队列筛选）。
+
+    :param conn: 数据库连接
+    :param status: 状态筛选（`None` = 不筛）
+    :param queue: 队列筛选（`None` = 不筛）
+    :param limit: 条数上限
+    :returns: 作业行列表（按创建时间升序 → 先创建的在前）
+    """
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status)
+    if queue is not None:
+        clauses.append("queue = ?")
+        params.append(queue)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    rows = conn.execute(
+        f"SELECT * FROM jobs{where} ORDER BY created_at, id LIMIT ?",
+        params,
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_job(
+    conn: sqlite3.Connection,
+    job_id: str,
+    *,
+    stage: str | None = None,
+    progress: float | None = None,
+    status: str | None = None,
+    error: str | None = None,
+    now: str,
+) -> dict[str, Any]:
+    """回写作业的**状态与进度**（**stage 机在这里生效**）。
+
+    ⚠️ **不许跳级 / 不许回退** → 抛 `StageTransitionError`（由 API 层转成 409）。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :param stage: 目标 stage（`None` = 不改）
+    :param progress: 进度（0 ~ 1）
+    :param status: 目标状态
+    :param error: 错误信息
+    :param now: 更新时间戳（**由调用方注入**）
+    :returns: 更新后的作业行
+    :raises JobNotFoundError: 作业不存在时
+    :raises StageTransitionError: stage 跳级 / 回退时
+    """
+    current = get_job(conn, job_id)
+    if current is None:
+        raise JobNotFoundError(f"作业不存在：{job_id}")
+    if stage is not None and stage != current["stage"]:
+        assert_stage_transition(str(current["stage"]), stage)
+    if stage is not None and stage not in STAGES:
+        raise ValueError(f"stage 不合法：{stage!r}")
+    next_stage_value = current["stage"] if stage is None else stage
+    next_progress = current["progress"] if progress is None else progress
+    next_status = current["status"] if status is None else status
+    next_error = current["error"] if error is None else error
+    conn.execute(
+        "UPDATE jobs SET stage = ?, progress = ?, status = ?, error = ?, updated_at = ?"
+        " WHERE id = ?",
+        (next_stage_value, next_progress, next_status, next_error, now, job_id),
+    )
+    updated = get_job(conn, job_id)
+    assert updated is not None
+    return updated
+
+
+def claim_next_job(
+    conn: sqlite3.Connection,
+    *,
+    queue: str,
+    now: str,
+) -> dict[str, Any] | None:
+    """**原子**领取一条该队列的作业（`queued` → `running`）。
+
+    ⚠️ **必须先 `BEGIN IMMEDIATE`**（拿写锁）→ 否则「读子查询」与别的连接的写**交错**
+    → 两个 worker 可能领到**同一条**（见模块 docstring）。
+    ⚠️ **不许**改写成「先 SELECT 再 UPDATE」—— 那是竞态。
+
+    :param conn: 数据库连接
+    :param queue: 要领的队列（`inference` / `export`）
+    :param now: 更新时间戳（**由调用方注入**）
+    :returns: 领到的作业行（**没有可领的**时为 `None`）
+    """
+    if queue not in QUEUES:
+        raise ValueError(f"queue 不合法：{queue!r}（取值机 = {QUEUES}）")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "UPDATE jobs SET status = 'running', updated_at = ?"
+            " WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND queue = ?"
+            "             ORDER BY created_at, id LIMIT 1)"
+            " RETURNING id, title, source_kind, source, queue, status, stage, progress, error,"
+            "           out_dir, material_id, created_at, updated_at",
+            (now, queue),
+        ).fetchone()
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return _row_to_dict(row)
+
+
+def register_material(
+    conn: sqlite3.Connection,
+    *,
+    workspace: Workspace,
+    material_id: str,
+    song: str,
+    version_type: str,
+    source_url: str,
+    license: str,
+    license_evidence_filename: str,
+    license_evidence_base64: str,
+    reviewer: str,
+    reviewed_at: str,
+    now: str,
+    source_kind: str | None = None,
+    source_captured_at: str | None = None,
+    stage_rotation: float = 0.0,
+) -> dict[str, Any]:
+    """**登记素材**（**审核字段必填** + **凭证落盘**）。
+
+    ⚠️ **授权凭证落盘的执行点 = `pipeline.store.attach_license()`**（**唯一执行点**，
+    审计 **AN5 · P3**）→ 凭证实体落 `workspace/materials/<material_id>/license/`
+    → **不进包**、**不进 CDN** → 库里只记**包内相对路径**（`license/<文件名>`）。
+
+    ⚠️ **审核字段缺失 → 拒绝登记**（**不是警告**）：`AGENTS.md` §5.4「今天不记两年后补不上」。
+
+    :param conn: 数据库连接
+    :param workspace: 工作区
+    :param material_id: 素材 id（`song_slug__version_type__editNN`）
+    :param song: 歌曲
+    :param version_type: 版本类型
+    :param source_url: 来源 URL
+    :param license: 许可
+    :param license_evidence_filename: 凭证文件名（**ASCII**）
+    :param license_evidence_base64: 凭证内容（base64）
+    :param reviewer: 审核人
+    :param reviewed_at: 审核时间
+    :param now: 创建时间戳（**由调用方注入**）
+    :param source_kind: 来源类型
+    :param source_captured_at: 来源获取日期
+    :param stage_rotation: 镜头相对舞台前方的方位角（弧度）
+    :returns: 素材行
+    :raises InvalidIdentifierError: 素材 id 不合法时
+    :raises ReviewFieldMissingError: 审核字段缺失 / 许可未知时
+    :raises DuplicateMaterialError: 素材已存在时
+    """
+    validate_material_id(material_id)
+    for field, value in (
+        ("source_url", source_url),
+        ("license", license),
+        ("reviewer", reviewer),
+        ("reviewed_at", reviewed_at),
+    ):
+        if not str(value or "").strip():
+            raise ReviewFieldMissingError(f"审核字段缺失：{field}（AGENTS.md §5.4 → 拒绝登记）")
+    if license.strip().lower() == "unknown":
+        raise ReviewFieldMissingError("许可未知（license = unknown）→ 拒绝登记")
+    try:
+        content = base64.b64decode(license_evidence_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ReviewFieldMissingError(f"凭证内容不是合法 base64：{exc}") from exc
+    if not content:
+        raise ReviewFieldMissingError("凭证内容为空 → 拒绝登记")
+
+    existing = get_material(conn, material_id)
+    if existing is not None:
+        raise DuplicateMaterialError(f"素材已存在：{material_id}")
+
+    workspace.ensure_material(material_id)
+    try:
+        attach_license(workspace, material_id, license_evidence_filename, content)
+    except (InvalidIdentifierError, NonAsciiFilenameError) as exc:
+        raise ReviewFieldMissingError(f"凭证文件名不合法：{exc}") from exc
+
+    relative_evidence = f"license/{license_evidence_filename}"
+    material_path = f"materials/{material_id}"
+    conn.execute(
+        "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
+        " license_evidence, reviewer, reviewed_at, source_kind, source_captured_at,"
+        " stage_rotation, created_at, published_at)"
+        " VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        (
+            material_id,
+            song,
+            version_type,
+            material_path,
+            source_url,
+            license,
+            relative_evidence,
+            reviewer,
+            reviewed_at,
+            source_kind,
+            source_captured_at,
+            stage_rotation,
+            now,
+        ),
+    )
+    material = get_material(conn, material_id)
+    assert material is not None
+    return material
+
+
+def get_material(conn: sqlite3.Connection, material_id: str) -> dict[str, Any] | None:
+    """取一条素材。
+
+    :param conn: 数据库连接
+    :param material_id: 素材 id
+    :returns: 素材行（不存在时为 `None`）
+    """
+    return _row_to_dict(
+        conn.execute("SELECT * FROM materials WHERE id = ?", (material_id,)).fetchone()
+    )
+
+
+def list_materials(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    version_type: str | None = None,
+    query: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """列素材（可按状态 / 版本类型 / 关键词筛选）。
+
+    :param conn: 数据库连接
+    :param status: 状态筛选
+    :param version_type: 版本类型筛选
+    :param query: 关键词（匹配 id / song）
+    :param limit: 条数上限
+    :returns: 素材行列表
+    """
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status)
+    if version_type is not None:
+        clauses.append("version_type = ?")
+        params.append(version_type)
+    if query is not None and query.strip():
+        clauses.append("(id LIKE ? OR song LIKE ?)")
+        pattern = f"%{query.strip()}%"
+        params.extend((pattern, pattern))
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    rows = conn.execute(
+        f"SELECT * FROM materials{where} ORDER BY created_at, id LIMIT ?",
+        params,
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def set_material_status(
+    conn: sqlite3.Connection,
+    material_id: str,
+    status: str,
+    now: str,
+) -> dict[str, Any]:
+    """改素材的状态位（**发布 / 下架**）。
+
+    ⚠️ **发布前必须过 `assert_publishable`** → 许可未知 / 审核字段缺失 → **拒绝**
+    （`AGENTS.md` §5.4 + §5 规则 5）。
+
+    :param conn: 数据库连接
+    :param material_id: 素材 id
+    :param status: 目标状态
+    :param now: 时间戳（**由调用方注入**）
+    :returns: 更新后的素材行
+    :raises MaterialNotFoundError: 素材不存在时
+    """
+    material = get_material(conn, material_id)
+    if material is None:
+        raise MaterialNotFoundError(f"素材不存在：{material_id}")
+    published_at = now if status == "published" else material["published_at"]
+    if status == "published":
+        assert_publishable(material)
+    conn.execute(
+        "UPDATE materials SET status = ?, published_at = ? WHERE id = ?",
+        (status, published_at, material_id),
+    )
+    updated = get_material(conn, material_id)
+    assert updated is not None
+    return updated
+
+
+def takedown_materials(
+    conn: sqlite3.Connection,
+    material_ids: list[str],
+    now: str,
+) -> list[str]:
+    """**批量下架**（`AGENTS.md` §5 规则 5「必须支持下架」+ 批量能力）。
+
+    :param conn: 数据库连接
+    :param material_ids: 要下架的素材 id 列表
+    :param now: 时间戳（**由调用方注入**）
+    :returns: **实际**被下架的素材 id 列表
+    :raises MaterialNotFoundError: 有一个 id 不存在时
+    """
+    taken: list[str] = []
+    for material_id in material_ids:
+        material = get_material(conn, material_id)
+        if material is None:
+            raise MaterialNotFoundError(f"素材不存在：{material_id}")
+        conn.execute("UPDATE materials SET status = 'taken_down' WHERE id = ?", (material_id,))
+        taken.append(material_id)
+    return taken
+
+
+def create_request(
+    conn: sqlite3.Connection,
+    *,
+    song: str,
+    requester: str,
+    source_channel: str,
+    status: str,
+    material_id: str | None,
+    now: str,
+) -> dict[str, Any]:
+    """新建一条需求（**反馈闭环**的记录 · 方案 §5.4）。
+
+    :param conn: 数据库连接
+    :param song: 想要的歌曲
+    :param requester: 需求方
+    :param source_channel: 来源渠道
+    :param status: 状态（`open` / `planned` / `fulfilled` / `declined`）
+    :param material_id: 对应的素材（可空）
+    :param now: 创建时间戳（**由调用方注入**）
+    :returns: 需求行
+    """
+    cursor = conn.execute(
+        "INSERT INTO requests (song, requester, source_channel, status, material_id,"
+        " created_at, notified_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        (song, requester, source_channel, status, material_id, now),
+    )
+    request_id = cursor.lastrowid
+    row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+    assert row is not None
+    return dict(row)
+
+
+def list_requests(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    """列需求。
+
+    :param conn: 数据库连接
+    :param status: 状态筛选
+    :returns: 需求行列表
+    """
+    if status is None:
+        rows = conn.execute("SELECT * FROM requests ORDER BY id").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM requests WHERE status = ? ORDER BY id", (status,)
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_request(
+    conn: sqlite3.Connection,
+    request_id: int,
+    *,
+    status: str | None = None,
+    material_id: str | None = None,
+    notified_at: str | None = None,
+) -> dict[str, Any]:
+    """更新一条需求。
+
+    :param conn: 数据库连接
+    :param request_id: 需求 id
+    :param status: 目标状态
+    :param material_id: 关联素材
+    :param notified_at: 通知时间
+    :returns: 更新后的需求行
+    """
+    row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+    if row is None:
+        raise MaterialNotFoundError(f"需求不存在：{request_id}")
+    next_status = row["status"] if status is None else status
+    next_material = row["material_id"] if material_id is None else material_id
+    next_notified = row["notified_at"] if notified_at is None else notified_at
+    conn.execute(
+        "UPDATE requests SET status = ?, material_id = ?, notified_at = ? WHERE id = ?",
+        (next_status, next_material, next_notified, request_id),
+    )
+    updated = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+    assert updated is not None
+    return dict(updated)
+
+
+def get_setting(conn: sqlite3.Connection, key: str) -> str | None:
+    """取一条设置。
+
+    :param conn: 数据库连接
+    :param key: 设置键
+    :returns: 设置值（不存在时为 `None`）
+    """
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row is not None else None
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """写一条设置（**upsert**）。
+
+    :param conn: 数据库连接
+    :param key: 设置键
+    :param value: 设置值
+    """
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def list_settings(conn: sqlite3.Connection) -> dict[str, str]:
+    """列全部设置。
+
+    :param conn: 数据库连接
+    :returns: 设置字典
+    """
+    rows = conn.execute("SELECT key, value FROM settings ORDER BY key").fetchall()
+    return {str(row["key"]): str(row["value"]) for row in rows}
