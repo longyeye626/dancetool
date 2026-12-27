@@ -241,8 +241,8 @@ MA37  红   AS1：覆盖帧区间按闭区间（读侧多跳一帧）
 | **AT2** | P3 | **「T16 不读节拍产物」的守卫是行前缀匹配** → 多行 `from pipeline import (`beats`,`)` 写法**整条绕过**（对照：单行写法抓得住） | **T17 首批** | ✅ **已清**（实施方 · **T17 批次** · 2026-12-27：守卫改 **AST 级**（`ast.Import` / `ast.ImportFrom` 的 `module` 与 `names`；按**点号分段精确比较**）；`formation.py` 与 `facing.py` **两处**同款守卫一起改，并各补一条**多行 import** 的反例） |
 | **AT3** | P3 | **「stage_rotation 属 T17」的守卫漏掉 `rotate*`**（`ROTATION_PATTERN` 只覆盖 `rotation` 与 `rot_y`）→ `rotate_root` **整条绕过**（AR5 同族残留） | **T17 首批** | ✅ **已清**（实施方 · **T17 批次** · 2026-12-27：`ROTATION_PATTERN` **扩面**到 `rotat`（rotate / rotation / rotated）+ `rot_`（rot_x / rot_z）· 改名候选**逐个**有反例（15 个）· 另补「**行为级**（公开 API）守卫抓 `rotate_root`」的反例） |
 | **AT4** | P3 | **confidence「不越界成质量判定 / 自动重跑」的守卫靠名字正则** → 改名（`should_reprocess`）**绕过**；且该用例 docstring **高估**了覆盖面 | **T17 首批** | ✅ **已清**（实施方 · **T17 批次** · 2026-12-27：守卫改**两层**：**导出白名单**（`__all__` 必须**恰好**是那三样自洽性检查 + 常量 / 类型）+ **AST 级标识符禁用**（`reprocess` / `rerun` / `retry` / `quality` / `judge` / `decide` / `approve` / `score`）；docstring **如实改写**（并**如实登记**「仍不声称能挡住运行时反射」）） |
-| **AT5** | P3 | **「root 不许再乘一次 `scale`」只在默认路径上有反例** → 给 `root_from_hips` 加 `scale` 形参**整条绕过**（T18 组包时调用方一传就中） | **T18 开工前** | 🆕 **本轮新开** |
-| **AT6** | P3 | **`root_from_hips` 的红线口径有分叉**（`root` 自由参数 vs §3.2 的「走位 = body 轨 hips 的水平投影」）+ **「不可回灌给 `to_world`」未写明** → 回灌一次偏移 **+0.0085 m**（真实素材约毫米级，**但口径要写死**） | **T18 开工前** | 🆕 **本轮新开** |
+| **AT5** | P3 | **「root 不许再乘一次 `scale`」只在默认路径上有反例** → 给 `root_from_hips` 加 `scale` 形参**整条绕过**（T18 组包时调用方一传就中） | **T18 开工前** | ✅ **已清**（实施方 · **第四十八轮整改批次** · 2026-12-27：**AST 级**反例 —— `formation.py` 里**不得**出现名为 `scale` 的形参 / 局部变量 / 关键字实参，且 `root_from_hips` 的返回路径**不得**做任何乘法；两条反例（`test_the_scale_guard_catches_a_version_with_a_scale_parameter` · `test_the_multiplication_guard_catches_a_version_that_scales_the_root`）；**只落测试层**，未改实现） |
+| **AT6** | P3 | **`root_from_hips` 的红线口径有分叉**（`root` 自由参数 vs §3.2 的「走位 = body 轨 hips 的水平投影」）+ **「不可回灌给 `to_world`」未写明** → 回灌一次偏移 **+0.0085 m**（真实素材约毫米级，**但口径要写死**） | **T18 开工前** | ✅ **已清**（实施方 · **第四十八轮整改批次** · 2026-12-27：走 §11 三步 —— **规格**（`实施方案.md` §3.2 · §5.5.4 · §13.15）→ **红线**（`AGENTS.md` §3.1 · §9 · §12）→ **代码**（`formation.root_from_hips` / `transform.to_world` 的 docstring，**不改行为**）+ **反例**（读出的 root **恒为世界坐标**、回灌偏移 **cm 级**且**连续两次累计位移加倍 → 不幂等**、源码级**回灌禁令**守卫）；**数据契约零变化**） |
 | **AS1** | P2 | 登记的「全局帧基准」没钉死 | T16 开工前 | ✅ **已清**（本轮实测闭环：`[54/30, 57/30)` · core 还原 **54 ~ 56** · 旧式**错 50 帧** · 跨语言 **2144 组全等**） |
 | **AS2 ~ AS7** | P3 | 六条「登记了 ≠ 会被验」 | T16 批次内 | ✅ **已清**（逐条实测红；**但 AT1** 是 AS8 的**邻接**缺口） |
 | **AS8** | P3 | 过度登记能顶掉守门 | T16 批次内 | ✅ **已清**（按「`temporal_disambig` 必须差 ≈ π」这条路径做；实测拦住；**但见 AT1**） |
@@ -11398,3 +11398,118 @@ x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = fa
 - 全文**唯一**差异在 **§7Z 台账 AT1 ~ AT4 四行的状态列**（实施方按**先例**更新状态列 —— `README.md:292` 的「状态列归审计方」是**审计方**的动作，
   但 `AGENTS.md` §11 规则 5 要求**引用红线的文档在同一次变更中同步**，且**历轮实施方均已按此先例更新过状态列** → **本轮不判缺陷**，如实登记）；
 - **附录 CC**（实施方执行记录）**未撞号**（基线最大附录 = `BB`）；`AUd*` **全仓 0 处**；`§0.66` / `§7AA` / `附录 DD` **均未占用**。
+
+---
+
+## 7AA 本轮**未清项台账**（第四十八轮 · 编号段 `AU` · 2026-12-27）
+
+> 📌 **本节由实施方创建**（第四十八轮审计**预留**了 `§7AA` 这个编号但**没有落笔**；
+> 本节按**历轮先例**由实施方维护「状态列」—— 审计方第四十八轮已确认该先例合法：
+> 「全文**唯一**的差异在 §7Z 台账 AT1 ~ AT4 四行**状态列**（实施方按**先例**更新状态列 …… 本轮不判缺陷）」）。
+> ⚠️ **第四十八轮审计的正文（编号段 `AU` · §0.66）一字未改** —— 本节只是把它的
+> §0.66.6「落点表」/ §0.66.7「最小动作清单」搬成**带状态列**的台账。
+
+| 编号 | 级别 | 内容 | 期限 | 状态 |
+|---|---|---|---|---|
+| **AU1** | P3 | **「施加对象 = 整帧」的 root 那一半没有任何反例在守** → 漏旋 root **503 条用例全绿**（不变式 ⑧ 只看肩 + facing，**根本不看 root**） | **T18 开工前** | ✅ **已清**（实施方 · **第四十八轮整改批次** · 2026-12-27：`tests/test_stage_rotation.py` 补 **roots 输出**断言（**非零** root `(1.0, 0.0, −2.0)` + θ = π/2 的**手算**期望 `(−2.0, 0.0, −1.0)`）+ **真加载坏版本**的反例（`rotated_roots = tuple(roots)` → 断言**必须红**）；**只落测试层**，未改实现） |
+| **AU2** | P3 | **`rotate_root_track` 的 `start_index`（全局帧基准）无反例**（样本恒为 0 → **恒真断言**）+ **`warnings` 同样零断言** | **T18 开工前** | ✅ **已清**（实施方 · **第四十八轮整改批次** · 2026-12-27：样本改 **`start_index = 30`**（消除恒真断言）+ 补 **`warnings` 原样保留**断言 + 两条**真加载坏版本**的反例（`start_index=0` / `warnings=()` → 断言**必须红**）） |
+| **AU3** | P3 | **AST 级「不读节拍产物」守卫只加到三个模块** → `transform.py` / `pose.py` 仍是**行前缀匹配**、`confidence.py` **完全无守卫** → 多行 import **整条绕过** | **T18 开工前** | ✅ **已清**（实施方 · **第四十八轮整改批次** · 2026-12-27：三处**统一换成 AST 级** `assert_no_imported_module`（**替掉**两处老的行前缀匹配；`confidence.py` 从**无**到**有**）+ **各一条多行 import 的反例**（`transform` · `pose` · `confidence`）） |
+| **AU4** | P3 | **「stage_rotation 属 T17」的守卫没有覆盖 `joints.py`** → 私藏 `orient_root` **503 条用例全绿** | **T18 开工前** | ✅ **已清**（实施方 · **第四十八轮整改批次** · 2026-12-27：`joints.py` / `confidence.py` 各补 `assert_no_identifier_matching` + `assert_no_rotation_entry` 守卫 + **全量白名单**（`source_guards.module_definitions` / `assert_only_expected_definitions`）→ **词表外**的 `orient_root` **也红**） |
+| **AU5** | P3 | **confidence 的「不越界」守卫只挡公开 API** → 词表外的**私有**改名 `mark_bad` **503 条用例全绿** | **T18 开工前** | ✅ **已清**（实施方 · **第四十八轮整改批次** · 2026-12-27：守卫从**封闭词表**升级为**全量白名单**（模块层**多一个**定义就红，**与叫什么无关**）→ 私有的 `mark_bad` **也红**） |
+| **AT5** | P3 | 「root 不许再乘一次 `scale`」只在默认路径上有反例 | **T18 开工前** | ✅ **已清**（见 §7Z 的 **AT5** 行） |
+| **AT6** | P3 | `root_from_hips` 的红线口径分叉 + 「不可回灌给 `to_world`」未写明 | **T18 开工前** | ✅ **已清**（见 §7Z 的 **AT6** 行） |
+| **AP1** | P2 | 「音乐真中断」在真实音频里几乎无法触发 | T18 开工前 | ⏳ **本轮未复核**（属 T12 批次，**不在本棒范围**） |
+| **AP2 ~ AP4** | P3 | 漂移 / 跳号 / 可检测区间 | T18 / T23 前 | ⏳ **本轮未复核** |
+| **时序平滑（方案第 ⑦ 步）** | — | 未落地（属 `transform.py`） | T17 之后单独排期 | ⏳ **沿用上轮登记** |
+| **`facing_overrides` / root 轨接进组包** | — | 未接（属 **T18**） | T18 | 已登记（实施方**如实登记** ✓） |
+| **§7Y.2 第 5 条的字节级守卫** | — | 现在只禁「字面量 77」；T18 真写 `.bin` 时必须换成**对着字节布局**的断言 | T18 | 🆕 **沿用上轮登记**（**本棒不碰**） |
+
+---
+
+## 附录 EE：实施方执行记录（第四十八轮 **AU1 ~ AU5 + AT5 / AT6 整改批次** · 2026-12-27）
+
+> **本附录是实施方的执行留痕** —— 只记**本棒做了什么 / 怎么验的 / 没做什么**。
+> **第四十八轮审计的正文（编号段 `AU` · §0.66）一字未改**；
+> 本棒对 `AUDIT.md` 的改动**只有两处**：§7Z 台账 **AT5 / AT6 两行的状态列** + **本节与 §7AA**。
+> 探针与临时脚本全在 `workspace/`（已 gitignore）→ **结束前清理**；**只 commit、未 push**。
+
+### EE.1 七条逐条落点（**反例名** + 「若把 X 改成 Y，这条测试会红」）
+
+| 编号 | 反例（真能触发它） | 「若把 X 改成 Y → 这条测试会红」 |
+|---|---|---|
+| **AU1** | `test_the_root_of_the_aligned_segment_is_rotated_as_well` · `test_the_root_guard_catches_a_version_that_does_not_rotate_the_root` | 若把 `apply_stage_rotation` 的 `rotated_roots` 改成 `tuple(roots)`（**不旋 root**）→ 前者**红**（手算期望 `(−2.0, 0.0, −1.0)` ≠ 原值）· 后者**红**（坏版本的 roots 与期望不等） |
+| **AU2** | `test_the_root_track_is_rotated_as_well`（样本改 `start_index = 30`）· `test_the_root_track_keeps_its_warnings_after_the_rotation` · `test_the_root_track_guards_catch_a_version_that_drops_the_start_index` · `test_the_root_track_guards_catch_a_version_that_drops_the_warnings` | 若把 `rotate_root_track` 的 `start_index` 改成 `0` → `rotated.start_index == 30` **红** · 若把 `warnings` 改成 `()` → `rotated.warnings == track.warnings` **红**（样本带一条 `facing_unavailable` 告警 → 不是恒真断言） |
+| **AU3** | `test_the_beat_import_guard_catches_the_multi_line_form_in_transform` · `..._in_pose` · `..._in_confidence` | 若把三处的守卫**退回「逐行前缀匹配」** → 三条反例**同时红**（多行 `from pipeline import (beats,)` 绕过行前缀匹配） |
+| **AU4** | `test_the_rotation_guard_catches_a_renamed_entry_outside_the_word_list`（joints + confidence 各一条） | 若给 `joints.py` / `confidence.py` 私藏一个**词表外**的 `orient_root` → **全量白名单**守卫**红**（`assert_only_expected_definitions`） |
+| **AU5** | `test_the_definition_whitelist_catches_a_private_renamed_entry` | 若给 `confidence.py` 加一个**私有**的 `mark_bad` → **全量白名单**守卫**红**（原 `OUT_OF_SCOPE_PATTERN` 抓不住 → **必须**靠白名单） |
+| **AT5** | `test_the_scale_guard_catches_a_version_with_a_scale_parameter` · `test_the_multiplication_guard_catches_a_version_that_scales_the_root` | 若给 `root_from_hips` 加 `scale` 形参 → **AST 级**守卫**红** · 若在它的返回路径写下任何乘法 → **AST 级**守卫**红** |
+| **AT6** | `test_the_root_read_back_from_a_world_frame_stays_in_world_coordinates` · `test_feeding_the_read_back_root_back_shifts_the_body_and_is_not_idempotent` · `test_no_module_feeds_the_read_back_root_back_into_to_world` · `test_the_re_injection_guard_catches_a_module_that_feeds_the_root_back` | 若 `root_from_hips` 再乘一次 `scale` → 前者**红**（读出的值必须是 `root + 局部 hips × scale`）· 若某个模块把 `root_from_hips(...)` 当作 `to_world` 的 `root` → 源码级守卫**红** |
+
+### EE.2 **AT6 的裁决**（唯一口径）与**自测数值**
+
+- **裁决（唯一口径）**：**root = 角色在世界坐标里的位置**（地面 `Y = 0` 上的走位锚点；`root.y = 0`；
+  `root.x, root.z` = **走位**，单位米，**世界坐标**）→ `to_world` 的 `root` **必须**已经是世界坐标
+  （**不得**再乘 `scale`）→ `root_from_hips` 是**读侧**（**不是**走位的生产者）→
+  **不许**把它的产出**回灌**给 `to_world`（重复施加权 → 偏移叠加 → **不幂等**）。
+- **写进规格的两句**（原文）：
+  - `实施方案.md` §5.5.4：「**root = 角色在世界坐标里的位置**（地面 `Y = 0` 上的走位锚点；`root.y = 0`；
+    `root.x, root.z` = **走位**，单位米，**世界坐标**）。」「⚠️ **回灌禁令**：`to_world` 的公式是
+    `world = root + scale × local` → 它的 `root` **必须**已经是世界坐标 → **把 `root_from_hips`
+    的产出再喂回 `to_world` = 重复施加权** …… → **明确禁止回灌**。」
+  - `AGENTS.md` §3.1：「⚠️ **root 恒为世界坐标**（米）—— `to_world` 的 `root` **必须**已经是世界坐标
+    （**不得**再乘 `scale`、**不得**是缩放前的局部坐标）；**不许**把「世界化之后反算出来的 hips 投影」
+    **回灌**给 `to_world`（= 重复施加权 → 偏移叠加、**不幂等**；第四十八轮 AT6 裁决，详见 `实施方案.md` §5.5.4）」
+- **自测数值**（合成人偶 · 局部 hips = `(0.005, −0.025, −0.005)`）：
+  - `scale = 1` → 每步回灌偏移 **(+0.005, −0.005) m**（**cm 级**）；
+  - `scale = 2` → 每步偏移 **(+0.010, −0.010) m**，量级 `0.0141 m`；
+  - **连续两次回灌 → 累计位移 = 2 × 每步偏移** → **不幂等**（断言写死）；
+  - ⚠️ 与审计方实测（**真实样本**：**(+0.017, −0.0085) m**）**同量级（cm 级）**，但**绝对值不同**
+    —— 偏移 = `scale × 局部 hips 偏移`，**取决于样本**；**口径**（不是数值）才是本条要写死的东西。
+
+### EE.3 **自建变异实测**（默认门禁口径 `uv run pytest -q` · **不设**任何 env 跳过 · 每条之后**原样还原**）
+
+**9 条有效变异 → 9 红 / 0 存活**：
+
+| 变异 | 改法 | 结果 |
+|---|---|---|
+| **AU1** | `apply_stage_rotation` 的 roots **不旋** | 🔴 红（2 条失败） |
+| **AU2a** | `rotate_root_track` 丢 `start_index` | 🔴 红（2 条失败） |
+| **AU2b** | `rotate_root_track` 丢 `warnings` | 🔴 红（2 条失败） |
+| **AU3** | `transform.py` **多行**导入 `beats` | 🔴 红（1 条失败） |
+| **AU4** | `joints.py` 私藏 `orient_root`（**词表外**） | 🔴 红（1 条失败） |
+| **AU5** | `confidence.py` 私藏 `mark_bad`（**词表外**） | 🔴 红（1 条失败） |
+| **AT5** | `root_from_hips` 加 `scale` 形参 | 🔴 红（1 条失败） |
+| **AT6a** | `root_from_hips` 再乘一次 `scale` | 🔴 红（5 条失败） |
+| **AT6b** | 某个模块把 `root_from_hips(...)` **回灌**给 `to_world` | 🔴 红（1 条失败） |
+
+⚠️ **口径声明**：只声称「**这 9 条自建变异在默认门禁口径下的实测结果**」—— **不**声称「任何探针都存活 0 条」
+（第四十四轮 **AQ9** · 第四十五轮 **AR6** 点名过同款毛病）。
+
+### EE.4 **门禁实测**（与本记录同批）
+
+| 门禁 | 实测 |
+|---|---|
+| `uv run ruff format --check services scripts` | **37 files already formatted**（退出码 0） |
+| `uv run ruff check services scripts` | **All checks passed!**（退出码 0） |
+| `uv run pytest -q` | **527 passed / 2 skipped**（退出码 0；跳过项**均打印原因**：`DANCETOOL_RUN_FFMPEG_TESTS=1` / `DANCETOOL_RUN_MEDIAPIPE_TESTS=1` 两个**可选集成测试**） |
+| `node scripts/check.mjs` | **19 通过 / 2 跳过 / 0 失败**（退出码 0；跳过项**均打印原因**） |
+
+### EE.5 **契约零变化**
+
+`git diff --name-status <基线> HEAD -- schema packages scripts fixtures services/pipeline/src/pipeline/generated uv.lock` → **空**；
+`schema_version` 仍为 **1**；`AGENTS.md` 的 **R1 ~ R21 决策表 21 行逐行未动**（本棒**只**在 §3.1 / §9 / §12 **追加**）。
+
+### EE.6 **诚实边界（如实登记 · 未做 / 未验证）**
+
+- **未 push / 未发布**（只 commit）。
+- **AU3 的覆盖面**：AST 级守卫**仍不声称**能挡住**运行时反射 / 动态导入**
+  （`importlib.import_module("beats")`）—— 与 `source_guards.py` 的既有措辞同款。
+- **AU4 / AU5 的覆盖面**：**全量白名单**只管**模块层**的函数 / 类名 → 类里的**方法**与
+  **运行期反射**（`getattr(mod, "mark_bad")`）**不在其内**（**如实登记**）。
+- **AT6 的代价**：`to_world` 的公式**没改**（`world = root + scale × local`）→
+  `root` 与「髋部关节的水平投影」之间仍差 `scale × 局部 hips 偏移`（**cm 级**）；
+  本棒把它**写死成「读侧 ≠ 生产者、禁止回灌」**，**没有**改 `to_world` 的对外语义
+  （第四十五轮 **AR2** 已审计通过）—— **代价**：读者若把两者混用，偏移**依然存在**（只是现在**被禁止**且**有反例**）。
+- **T18 本体未开**：组包 / `assemble.py` / 「把 `stage_rotation` 字段写进素材包」 /
+  「与源视频左右叠加」的**镜像守门 ②** —— **仍属 T18**（本棒**不碰**）。
+- **真实 K-pop 素材未跑**（本棒用**合成关节序列**）→ 回灌偏移在真实素材上的**具体数值未实测**。
