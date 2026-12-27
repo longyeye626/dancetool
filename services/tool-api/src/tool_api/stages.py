@@ -31,6 +31,7 @@ from __future__ import annotations
 from typing import Any, Final
 
 __all__ = [
+    "CLEAR_ERROR_SOURCES",
     "JOB_LOG_LEVELS",
     "JOB_STATUSES",
     "JOB_STATUS_TRANSITIONS",
@@ -71,6 +72,13 @@ JOB_STATUS_TRANSITIONS: Final[dict[str, tuple[str, ...]]] = {
     "failed": (),
     "canceled": (),
 }
+
+#: **「人工清错」的合法起点**（清空 `error` 的**显式入口** · 审计 **BG1** · P3）。
+#:
+#: ⚠️ **不是状态机的边** —— 它**不改 `status`**（作业仍是 `failed`）
+#: → **终态出边保持为空**（不触状态机 → 不会变成第二个绕过点）。
+#: ⚠️ **只许从 `failed` 出发**：「清错」= 清掉**失败原因**→ 只对**失败作业**有意义。
+CLEAR_ERROR_SOURCES: Final[tuple[str, ...]] = ("failed",)
 
 #: **「重试」的合法起点**（终态 → `queued` 的**显式入口** · 审计 **BE3** · P3）。
 #:

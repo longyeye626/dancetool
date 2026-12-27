@@ -42,6 +42,7 @@ from pipeline.store import (
 )
 
 from .stages import (
+    CLEAR_ERROR_SOURCES,
     JOB_LOG_LEVELS,
     JOB_STATUSES,
     QUEUES,
@@ -63,6 +64,7 @@ __all__ = [
     "MaterialNotFoundError",
     "ReviewFieldMissingError",
     "claim_next_job",
+    "clear_job_error",
     "create_job",
     "create_request",
     "get_job",
@@ -668,6 +670,73 @@ def requeue_job(
             f"并发冲突：作业 {job_id} 的 status 已被别的写者改动"
             f"（本次期望的旧 status = {expected_status!r}，库里现在是 {current['status']!r}）"
             "→ 本次重试被拒（审计 BE3：重试的比较基准也必须是调用方读到的旧值）"
+        )
+    updated = get_job(conn, job_id)
+    assert updated is not None
+    return updated
+
+
+def clear_job_error(
+    conn: sqlite3.Connection,
+    job_id: str,
+    *,
+    expected_status: str,
+    now: str,
+) -> dict[str, Any]:
+    """**人工清错**：清空一条**失败**作业的 `error`（**显式入口** · 审计 **BG1** · P3）。
+
+    ⚠️ **为什么要有它**（审计 **BG1** 的要害）：**BF1** 之后，「已被领用」的作业上
+    **任何写 `jobs` 行的路径**都要带「本次领用的凭据」（`expected_lease_epoch`）
+    → **人工**（工具前端的使用者）**拿不出凭据** → 「人工清错」**无路可走**
+    → 「失败原因擦不掉」这条需求被**堵死**。
+    → 所以把它**显式化**（与 `requeue_job` **同款**）：**独立入口 + 独立端点**。
+
+    ⚠️ **它与「普通回写」的区别**（**不许**混成一条路）：
+    · 普通回写（`update_job`）= **持有者**的回写 → 要**凭据**；
+    · 本函数 = **人工**的动作 → **不要凭据**（人没有）→ 改用**自己的三道防线**。
+
+    ⚠️ **三道防线**（照 `requeue_job` 的口径来 · **审计 BG1**）：
+    ① **`expected_status` CAS**（比较基准 = **调用方读到的旧值**）→ 别人刚改过状态
+       → **当场拒**（`JobConflictError` → **409**）；
+    ② **只许从 `failed` 出发**（`CLEAR_ERROR_SOURCES`）→ 别的状态**当场拒**（422）；
+    ③ **递增 `lease_epoch`** → **所有陈旧持有者的凭据立刻作废** → 谁也抢不走这条作业
+       （与「崩溃恢复」/「重试」**同一道防线**）。
+
+    ⚠️ **它**不改 `status`** → **不碰状态机** → **终态出边保持为空**
+    （单调状态机的 `done` / `failed` / `canceled` **出边皆空**）
+    → **不是**「第二个绕过状态机的入口」（审计 **BG1** 的硬要求）。
+
+    ⚠️ **为什么 `status` 保持 `failed`**：作业**确实**失败了 → 状态标签**必须**与事实相符；
+    本函数擦的是**失败原因**（那句可能已经过时的报错），**不是**「假装它没失败」。
+    → 想让它重新跑 → 走**另一个**显式入口（`requeue_job` · 审计 **BE3**）。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :param expected_status: **调用方读到的旧状态**（**只许** `failed`）
+    :param now: 更新时间戳（**由调用方注入**）
+    :returns: 更新后的作业行
+    :raises ValueError: `expected_status` 不在允许的起点里时
+    :raises JobNotFoundError: 作业不存在时
+    :raises JobConflictError: 状态已被别的写者改动时
+    """
+    if expected_status not in CLEAR_ERROR_SOURCES:
+        raise ValueError(
+            f"人工清错只许从 {CLEAR_ERROR_SOURCES} 出发：{expected_status!r}"
+            "（审计 BG1：清错是显式入口，有自己的起点白名单，不许裸写 error）"
+        )
+    cursor = conn.execute(
+        "UPDATE jobs SET error = NULL, updated_at = ?, lease_epoch = lease_epoch + 1"
+        " WHERE id = ? AND status = ?",
+        (now, job_id, expected_status),
+    )
+    if cursor.rowcount == 0:
+        current = get_job(conn, job_id)
+        if current is None:
+            raise JobNotFoundError(f"作业不存在：{job_id}")
+        raise JobConflictError(
+            f"并发冲突：作业 {job_id} 的 status 已被别的写者改动"
+            f"（本次期望的旧 status = {expected_status!r}，库里现在是 {current['status']!r}）"
+            "→ 本次清错被拒（审计 BG1：比较基准必须是调用方读到的旧值）"
         )
     updated = get_job(conn, job_id)
     assert updated is not None

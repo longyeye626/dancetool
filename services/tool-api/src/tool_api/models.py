@@ -18,6 +18,7 @@ TWO_PI: float = 6.283185307179586
 __all__ = [
     "BatchTakedown",
     "Health",
+    "JobClearErrorRequest",
     "JobCreate",
     "JobOut",
     "JobProgressUpdate",
@@ -131,6 +132,23 @@ class JobRetryRequest(BaseModel):
     """
 
     expected_status: Literal["failed", "canceled"]
+
+
+class JobClearErrorRequest(BaseModel):
+    """**人工清错**的请求体（`POST /api/jobs/{id}/clear-error` · 审计 **BG1**）。
+
+    ⚠️ **为什么是独立端点**（审计 **BG1** 的要害）：作业**已被领用**时，
+    普通回写（`PATCH /api/jobs/{id}`）**必须**带「本次领用的凭据」
+    （`expected_lease_epoch`）→ **人工拿不出凭据** → 「清掉失败原因」**无路可走**
+    → 所以**显式化**（与「重试」`POST /api/jobs/{id}/retry` **同款**）。
+
+    ⚠️ **必须带 `expected_status`**（调用方读到的旧值）→ 比较基准 = **调用方看到的旧值**
+    → 别人刚改过状态 → **409**（当场拒，不静默覆盖）。
+    ⚠️ **只许** `failed`（起点白名单）→ 别的状态 **422**（拒绝型）。
+    ⚠️ **它**不改 `status`** → **不碰状态机** → **终态出边保持为空**。
+    """
+
+    expected_status: Literal["failed"]
 
 
 class MaterialRegister(BaseModel):

@@ -33,6 +33,7 @@ from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
     BatchTakedown,
     Health,
+    JobClearErrorRequest,
     JobCreate,
     JobOut,
     JobProgressUpdate,
@@ -238,6 +239,31 @@ def create_app(
         try:
             with db.session(current_settings.db_path) as conn:
                 return repository.requeue_job(
+                    conn,
+                    job_id,
+                    expected_status=body.expected_status,
+                    now=_now(request),
+                )
+        except Exception as exc:
+            raise _http_error(exc) from exc
+
+    @app.post("/api/jobs/{job_id}/clear-error", response_model=JobOut)
+    def clear_job_error(
+        job_id: str, body: JobClearErrorRequest, request: Request
+    ) -> dict[str, Any]:
+        """**人工清错**：清空一条**失败**作业的 `error`（**显式入口** · 审计 **BG1**）。
+
+        ⚠️ **为什么是独立端点**：作业**已被领用**时，普通回写（`PATCH /api/jobs/{id}`）
+        **必须**带「本次领用的凭据」→ **人工拿不出凭据** → 「清掉失败原因」**无路可走**
+        → 这里走 `repository.clear_job_error`（与「重试」**同款**的显式入口）。
+        ⚠️ **必须带 `expected_status`**（调用方读到的旧值）→ 不匹配 **409**；
+        ⚠️ **只许** `failed` → 别的状态 **422**；
+        ⚠️ **不改 `status`** → **不碰状态机** → **终态出边保持为空**。
+        """
+        current_settings = _settings(request)
+        try:
+            with db.session(current_settings.db_path) as conn:
+                return repository.clear_job_error(
                     conn,
                     job_id,
                     expected_status=body.expected_status,
