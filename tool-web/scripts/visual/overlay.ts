@@ -33,7 +33,7 @@ export interface MassProfile {
   readonly samples: readonly ProfileSample[];
 }
 
-/** 判据的阈值（**唯一出处 = `scripts/check.mjs` 的 `VISUAL_THRESHOLDS.mirrorReal`**）。 */
+/** 判据的阈值（**唯一出处 = `scripts/gate-thresholds.mjs` 的 `VISUAL_THRESHOLDS.mirrorReal`**）。 */
 export interface OverlayThresholds {
   /** 翻转版要比不翻转版高这么多才算「镜像」（相关分）。 */
   readonly mirrorMargin: number;

@@ -216,7 +216,7 @@ const GATE_REGISTRY = [
     steps: ['gate-visual-regression'],
     note:
       'T10 起**常开**：4 个 fixture + 渲染器 + 视觉基线都已入库 → 每次提交前真的比对。' +
-      '⚠️ **阈值**：差异像素占比 < 0.5%、平均色差 < 0.1%（**写在本文件的 `VISUAL_THRESHOLDS`**；' +
+      '⚠️ **阈值**：差异像素占比 < 0.5%、平均色差 < 0.1%（**唯一出处 = `scripts/gate-thresholds.mjs`**；' +
       '规格出处 = 计划 §4.7）。⚠️ **覆盖轴**：fixture × 关键帧 × 形态 × 机位 × deviceTier × 视口 × 层开关' +
       '（**基线只收非镜像图**；镜像由门禁 ⑪ 单独守）；逐条见计划 §4.7 的覆盖轴表。' +
       '⚠️ **浏览器**：本机 Edge（`channel: msedge` 等价物 = `executablePath`）+ **软件渲染**' +

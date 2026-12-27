@@ -11,9 +11,9 @@
     {
       "name": "tool-web",
       "path": "tool-web",
-      "testFiles": 1,
-      "testCases": 7,
-      "note": "X7 消费者冒烟守门（exports 映射 / 子路径可解析 / 读包路径）—— 删掉它 = X7 的守门整体消失（审计 Y1）"
+      "testFiles": 2,
+      "testCases": 10,
+      "note": "X7 消费者冒烟守门（exports 映射 / 子路径可解析 / 读包路径）—— 删掉它 = X7 的守门整体消失（审计 Y1）+ **镜像守门 ② 的判据单测 3 例**（第五十三轮 **AZ7 · P3**：左右对称的一对 → `decisive === false`（**那条分支不许被悄悄删掉**）/ 不对称的一对 → `decisive === true` / 渲染帧水平翻转 → `mirrored === true`；阈值读 `scripts/gate-thresholds.mjs` **同一份**）"
     }
   ]
 }

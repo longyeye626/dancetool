@@ -93,7 +93,7 @@ WebGL 路径下**不透明物体由深度缓冲决定遮挡** → `renderOrder` 
 → 「基线已入库却无比对」= AF2 的**自相矛盾状态** → 判红；
 → Edge 路径的**唯一出处** = `tool-web/scripts/visual/paths.ts`（**候选路径列表** + 环境变量覆盖）。
 
-## 阈值（**唯一出处** = `scripts/check.mjs` 的 `VISUAL_THRESHOLDS`）
+## 阈值（**唯一出处** = `scripts/gate-thresholds.mjs` 的 `VISUAL_THRESHOLDS`）
 
 | 指标 | 阈值 |
 |---|---|

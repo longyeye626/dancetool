@@ -782,9 +782,8 @@ def test_the_eight_count_boundary_is_the_group_start_in_both_the_spec_and_the_pl
         for line in block:
             if "动作能量突变" not in line:
                 continue
-            assert "v1 不做" in line or "留待 **T18-B2**" in line, (
-                f"{name}提到了「动作能量突变」却没在**同一句**登记成 v1 不做 → 悬空承诺：{line}"
-            )
+            hint = f"{name}提到了「动作能量突变」却没在**同一句**登记成 v1 不做"
+            assert "v1 不做" in line or "留待 **T18-B3**" in line, f"{hint} → 悬空承诺：{line}"
 
     eight_count_rows = [line for line in plan_lines if line.strip().startswith("| 8 拍边界 |")]
     assert len(eight_count_rows) == 1, f"计划 §10.1 的「8 拍边界」行应恰好一行：{eight_count_rows}"
@@ -842,15 +841,19 @@ def test_the_spec_summary_line_of_step_eleven_names_the_facing_block() -> None:
 
 
 def test_the_song_section_clause_is_anchored_in_the_spec_and_the_plan_step_eleven() -> None:
-    """**「歌曲段落 v1 不产出候选」**必须**锚定在第 ⑪ 步的块内**（第五十二轮 **AY2**）。
+    """**「歌曲段落 v1 不产出候选」**必须**锚定在各自的第 ⑪ 步块内**
+    （第五十二轮 **AY2** · 第五十三轮 **AZ3**）。
 
     ⚠️ **为什么这条要紧**：原先规格侧的断言是**扫全文**找一行同时含「歌曲段落」与
     「不产出候选」→ 而 §12 术语表里**还有**同样意思的一句 → **全文子串检查恒真**
     → 删掉第 ⑪ 步里那句**不会红**（审计实测：变异存活）
     → 唯一真相源不再声明「歌曲段落 v1 不产出」→ 照它实现的人会去要一个
     **根本不存在**的数据源（动作能量曲线）。
-    → 现在**两侧都锚定到块内**（规格 = 实施方案.md §5.5 第 ⑪ 步 ·
+    → 现在**两侧都锚定到各自的 ⑪ 步**（规格 = 实施方案.md §5.5 第 ⑪ 步 ·
     计划 = §5.3 第 ⑪ 步）→ 两侧强度**对称**（原先计划侧锚定、规格侧恒真）。
+    ⚠️ **两侧的「块」边界口径一致**：规格侧**到下一个步骤标记（⑫）为止**、
+    计划侧**到下一个步骤标题（⑫ 组装）为止** —— **都不用缩进启发式**
+    （缩进启发式会把下一**步**也吃进块里 → 那句挪到下一步**照样绿** · 第五十三轮 **AZ3**）。
 
     ⚠️ **判据分型**：**拒绝型**（那句话不许缺席）。
 
@@ -866,7 +869,11 @@ def test_the_song_section_clause_is_anchored_in_the_spec_and_the_plan_step_eleve
 
     spec_block: list[str] = []
     for line in spec_lines[spec_index:]:
-        if line.strip() and not line.startswith("    "):
+        # ⚠️ **块边界 = 「到下一个步骤标记（⑫）为止」**（第五十三轮 **AZ3**）：
+        #    原先用**缩进启发式** → §5.5 的每一步都是 4 空格缩进 → 「块」实际**含 ⑫ 步**
+        #    → 把那句挪到 ⑫ 步里**照样绿**（审计实测存活）。
+        #    → 现在**逐行判定**：遇到下一个步骤标记就停。
+        if line.strip().startswith("⑫"):
             break
         spec_block.append(line)
 
@@ -894,3 +901,212 @@ def test_the_song_section_clause_is_anchored_in_the_spec_and_the_plan_step_eleve
     assert any("歌曲段落" in line and "不产出" in line for line in plan_block), (
         "计划 §5.3 ⑪ 的**块内**必须写明「歌曲段落 … v1 不产出候选」"
     )
+
+
+# ------------------------------------------------- ⑨ 块内不许自相矛盾（第五十三轮 AZ4）
+
+#: **「产出」前不许出现的限定词**（「不产出」/「无产出」/「未产出」= **没产出**）。
+_NO_PRODUCTION_PREFIXES: tuple[str, ...] = ("不", "无", "未")
+
+
+def _claims_production(line: str) -> bool:
+    """这一行**是不是在说「歌曲段落候选会被产出」**。
+
+    ⚠️ **口径**：只看「产出」二字**前面有没有否定词** ——
+    「v1 **不产出**歌曲段落候选」= 没产出；「v1 **产出**歌曲段落候选」= 产出。
+    「尚无产出」/「没有产出」同理（前面是「无」/「没有」）。
+
+    :param line: 一行文本
+    :returns: 是「声称会产出」时为 `True`
+    """
+    for index, character in enumerate(line):
+        if character != "产":
+            continue
+        if line[index : index + 2] != "产出":
+            continue
+        prefix = line[max(0, index - 2) : index]
+        if any(prefix.endswith(mark) for mark in _NO_PRODUCTION_PREFIXES):
+            continue
+        return True
+    return False
+
+
+def test_neither_side_may_claim_that_song_sections_are_produced() -> None:
+    """**拒绝型**：⑪ 步的块内**不许**出现「产出歌曲段落候选」这种相反写法（两侧都查）。
+
+    ⚠️ **为什么这条要紧**（第五十三轮 **AZ4**）：AY2 只钉住「**至少有一处**写了
+    『v1 不产出』」→ 同一个块里**一句说「不产出」、一句说「产出」** → **不变红**
+    → 正是本项目反复治理的「**几层各说各话、都不报错**」形态；
+    照着「产出」那半句实现的人**会去要一个根本不存在的数据源**
+    → **错的段落边界会静默进包**（读侧**不校验** `sections`）。
+
+    ⚠️ **判据分型**：**拒绝型**（反例 = 把块内那处改成「v1 **产出**歌曲段落候选」）。
+    """
+    spec_lines = SPEC_PATH.read_text(encoding="utf-8").splitlines()
+    spec_index = next(
+        (i for i, line in enumerate(spec_lines) if line.strip().startswith("⑪ 候选标注")),
+        None,
+    )
+    assert spec_index is not None, "规格里找不到第 ⑪ 步（候选标注）"
+
+    spec_block: list[str] = []
+    for line in spec_lines[spec_index:]:
+        if line.strip().startswith("⑫"):
+            break
+        spec_block.append(line)
+
+    plan_lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+    plan_index = next(
+        (
+            i
+            for i, line in enumerate(plan_lines)
+            if line.strip().startswith("**⑪ 候选标注（candidates）**")
+        ),
+        None,
+    )
+    assert plan_index is not None, "计划里找不到 §5.3 ⑪（候选标注）"
+
+    plan_block: list[str] = []
+    for line in plan_lines[plan_index:]:
+        if line.strip().startswith("**⑫ 组装（assemble）**"):
+            break
+        plan_block.append(line)
+
+    for block, name in ((spec_block, "规格"), (plan_block, "计划")):
+        offenders = [
+            line.strip() for line in block if "歌曲段落" in line and _claims_production(line)
+        ]
+        assert offenders == [], (
+            f"{name}第 ⑪ 步的块内不许出现「产出歌曲段落候选」这种与不变量相反的写法：{offenders}"
+        )
+
+
+# ------------------------------------------------- ⑩ 任务指针不许指向已关闭的任务（第五十三轮 AZ1）
+
+#: **前向指针**的标记词（「留待 X」/「落在 X」= **未来的工作**挂在这个号上）。
+_FORWARD_MARKERS: tuple[str, ...] = ("留待", "落在")
+
+#: **前向指针**的正则（**「已」字前缀不算** —— 「已落在 T18-B2」是**回述**，不是前向指针）。
+_FORWARD_POINTER = re.compile(r"(?<!已)(?:留待|落在)\s*\**\s*(T\d+(?:-[A-Z0-9]+)*)")
+
+
+def _appendix_b_tasks() -> dict[str, bool]:
+    """附录 B 的任务清单 → 任务号 → 是否已完成。
+
+    :returns: 任务号 → `[x]` 为真
+    """
+    lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("## 16. 附录 B")), None)
+    assert start is not None, "计划里找不到附录 B（任务清单）"
+    end = next((i for i, line in enumerate(lines) if line.startswith("## 17. 附录 C")), len(lines))
+    tasks: dict[str, bool] = {}
+    for line in lines[start:end]:
+        match = re.match(r"^\[( |x)\]\s+(T\d+(?:-[A-Z0-9]+)*)\b", line)
+        if match is not None:
+            tasks[match.group(2)] = match.group(1) == "x"
+    return tasks
+
+
+def _live_pointer_sections() -> list[tuple[str, list[str]]]:
+    """**活动段落**（规格与计划里「活的」那几段）—— 前向指针只在这里查。
+
+    ⚠️ **为什么只查活动段落**：历史实施记录里写着「留待 T04 落地时照做」——
+    那是**当时的**指针（记录历史），不是**现在的**待办 → 不该判红。
+    → 查的是：规格 §5.5（管线十步）· 计划 §5.3（各步骤要点）· 计划附录 B（任务清单）。
+
+    :returns: （段落名, 行列表）
+    """
+    spec_lines = SPEC_PATH.read_text(encoding="utf-8").splitlines()
+    spec_start = next(
+        (i for i, line in enumerate(spec_lines) if line.startswith("### 5.5 处理管线")), None
+    )
+    assert spec_start is not None, "规格里找不到 §5.5（处理管线）"
+    spec_end = next(
+        (i for i, line in enumerate(spec_lines) if line.startswith("### 5.6")), len(spec_lines)
+    )
+
+    plan_lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+    plan_start = next(
+        (i for i, line in enumerate(plan_lines) if line.startswith("### 5.3 各步骤要点")), None
+    )
+    assert plan_start is not None, "计划里找不到 §5.3（各步骤要点）"
+    plan_end = next(
+        (i for i, line in enumerate(plan_lines) if line.startswith("### 5.4")), len(plan_lines)
+    )
+    app_start = next(
+        (i for i, line in enumerate(plan_lines) if line.startswith("## 16. 附录 B")), None
+    )
+    assert app_start is not None, "计划里找不到附录 B（任务清单）"
+    app_end = next(
+        (i for i, line in enumerate(plan_lines) if line.startswith("## 17. 附录 C")),
+        len(plan_lines),
+    )
+
+    return [
+        ("规格 §5.5", spec_lines[spec_start:spec_end]),
+        ("计划 §5.3", plan_lines[plan_start:plan_end]),
+        ("计划 附录 B", plan_lines[app_start:app_end]),
+    ]
+
+
+def test_a_pending_pointer_never_points_at_a_finished_task() -> None:
+    """**前向指针必须指向未完成的任务号**（第五十三轮 **AZ1**）。
+
+    ⚠️ **为什么这条要紧**：T18-B2 已 `[x]`（层 1 已落地），而规格与计划里
+    **7 处**「留待 T18-B2」的前向指针**指向一个已关闭的任务** →
+    「**歌曲段落候选**」与「**8 拍边界与动作能量突变对齐**」这两条**规格级待办无处可挂**
+    → 「**登记了 ≠ 会被做**」。
+
+    ⚠️ **判据分型**：**拒绝型**（反例 = 把某一处指针改回 `T18-B2` → 变红）。
+    """
+    tasks = _appendix_b_tasks()
+    offenders: list[str] = []
+    for name, lines in _live_pointer_sections():
+        for number, line in enumerate(lines, start=1):
+            for match in _FORWARD_POINTER.finditer(line):
+                target = match.group(1)
+                assert target in tasks, f"{name}：指针指向了不存在的任务号 {target}"
+                if tasks[target]:
+                    offenders.append(f"{name} 第 {number} 行 → {target}（已完成）")
+    assert offenders == [], f"前向指针指向了已完成的任务：{offenders}"
+
+
+def test_the_finished_task_hands_its_remaining_work_to_an_unfinished_task() -> None:
+    """**已完成的条目**不许把「本棒未做」挂在**另一个已完成**的任务号上（**AZ1**）。
+
+    ⚠️ **判据分型**：**拒绝型**（反例 = 把 T18-B3 标成 `[x]` 而 T18-B2 仍指向它 → 变红）。
+    """
+    tasks = _appendix_b_tasks()
+    lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("## 16. 附录 B")), None)
+    assert start is not None
+    end = next((i for i, line in enumerate(lines) if line.startswith("## 17. 附录 C")), len(lines))
+
+    current: str | None = None
+    body: list[str] = []
+    entries: list[tuple[str, list[str]]] = []
+    for line in lines[start:end]:
+        match = re.match(r"^\[( |x)\]\s+(T\d+(?:-[A-Z0-9]+)*)\b", line)
+        if match is not None:
+            if current is not None:
+                entries.append((current, body))
+            current = match.group(2)
+            body = [line]
+            continue
+        if current is not None:
+            body.append(line)
+    if current is not None:
+        entries.append((current, body))
+
+    for task_id, entry_body in entries:
+        if not tasks.get(task_id, False):
+            continue
+        for line in entry_body:
+            for match in _FORWARD_POINTER.finditer(line):
+                target = match.group(1)
+                if target == task_id:
+                    continue
+                assert not tasks.get(target, False), (
+                    f"已完成的任务 {task_id} 把待办指向了**已完成**的 {target} → "
+                    "「登记了 ≠ 会被做」（第五十三轮 AZ1）"
+                )

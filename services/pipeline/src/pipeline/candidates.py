@@ -36,7 +36,7 @@
 - **歌曲段落** = `annotations.sections[]` 的**段落边界**（Verse / Chorus / Dance Break / …）。
 
 ⚠️ **v1 本模块不产出「歌曲段落」候选**（**缺数据源**：管线里**没有**动作能量 / 段落信号，
-`beats.py` 的能量包络未对外暴露）→ 留待 **T18-B2**。
+`beats.py` 的能量包络未对外暴露）→ 留待 **T18-B3**。
 ⚠️ **不许**把 `facing_block` 当作歌曲段落边界用 —— 读侧**不校验** `sections`
 （`packages/material/src/core/read.ts`）→ 错的段落边界**静默**进包。
 

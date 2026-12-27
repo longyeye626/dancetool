@@ -25,11 +25,11 @@ import { launchBrowser, renderFrame } from './browser.ts';
 import { ensureHarnessBuild } from './build.ts';
 import {
   judgeOverlay,
+  profileFromImage,
   profileFromPairs,
   type MassProfile,
   type OverlayThresholds,
   type OverlayVerdict,
-  type ProfileSample,
 } from './overlay.ts';
 import { decodePng, flipHorizontal, type Image } from './pixels.ts';
 import { startHarnessServer } from './server.ts';
@@ -106,39 +106,6 @@ function syntheticImage(
 }
 
 /**
- * 画面 → 质量曲线（与 `overlay.ts` 的 `profileFromImage` 同一口径）。
- *
- * @param image 画面
- * @param thresholds 阈值
- * @returns 质量曲线
- */
-function profileOf(image: Image, thresholds: OverlayThresholds): MassProfile {
-  const columns: number[] = new Array<number>(image.width).fill(0);
-  for (let y = 0; y < image.height; y += 1) {
-    for (let x = 0; x < image.width; x += 1) {
-      const index = (y * image.width + x) * 4;
-      const r = image.data[index] ?? 0;
-      const g = image.data[index + 1] ?? 0;
-      const b = image.data[index + 2] ?? 0;
-      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      if (luma >= thresholds.lumaThreshold) columns[x] = (columns[x] ?? 0) + 1;
-    }
-  }
-  let first = -1;
-  let last = -1;
-  for (let x = 0; x < image.width; x += 1) {
-    if ((columns[x] ?? 0) > 0) {
-      if (first < 0) first = x;
-      last = x;
-    }
-  }
-  const samples: ProfileSample[] = [];
-  if (first < 0) return { samples };
-  for (let x = first; x <= last; x += 1) samples.push({ x, mass: columns[x] ?? 0 });
-  return { samples };
-}
-
-/**
  * **判据自检**：合成图对 → 判据必须给出**相反**的结论。
  *
  * ⚠️ **为什么必须自检**：判据若恒真（例如阈值宽到什么都判「不镜像」），
@@ -158,7 +125,9 @@ export function selfCheckCriterion(thresholds: OverlayThresholds): string[] {
     [6, 16, 220],
     [44, 50, 90],
   ]);
-  const sourceProfile = profileOf(source, thresholds);
+  // ⚠️ **取剖面走 `overlay.ts` 的 `profileFromImage`**（**同一份实现** · 第五十三轮 AZ7）：
+  //    本文件此前**自己抄了一份** → 两份实现必然漂移 → 删掉。
+  const sourceProfile = profileFromImage(source, thresholds.lumaThreshold);
   const shifted = syntheticImage(width, height, [
     [8, 18, 220],
     [46, 52, 90],
