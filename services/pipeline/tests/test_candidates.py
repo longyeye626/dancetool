@@ -444,17 +444,39 @@ def test_a_non_positive_frame_rate_is_refused() -> None:
 
 
 def test_the_candidates_module_reads_neither_the_clock_nor_randomness() -> None:
-    """**确定性守卫（源码级）**：候选模块**不许**读时钟 / 随机数。
+    """**确定性守卫（源码级 · AST 级）**：候选模块**不许**读时钟 / 随机数 / 环境。
 
     ⚠️ 「候选集可复现」这条性质**必须自己守着** —— 否则某天有人「顺手加个时间戳」
     → 两条确定性用例**照样绿**（它们只跑两遍）。
 
-    **若在 `candidates.py` 里 import `time` / `random` / `datetime`**，这条立刻变红。
-    """
-    source = CANDIDATES_SOURCE.read_text(encoding="utf-8")
+    ⚠️ **为什么必须是 AST 级**（第五十一轮 **AX5**）：原先这条只查**四个子串**
+    （`import random` / `import time` / `from time import` / `import datetime`）
+    → `from random import randint` / `from os import urandom` / `from uuid import uuid4`
+    **全部绕过**（审计实测：变异**存活**）→ docstring 的承诺**不成立**。
+    → 现在按 **AST** 扫 `import` / `from … import` 的**模块名根** → **任何形式**都拦住。
 
-    for forbidden in ("import random", "import time", "from time import", "import datetime"):
-        assert forbidden not in source, f"候选模块不许用 {forbidden}（确定性）"
+    ⚠️ **承诺范围（与实现一致）**：本守卫禁止的**模块名根** = `random` / `time` /
+    `datetime` / `os` / `uuid` / `secrets` / `numpy`；
+    **除此之外**的导入**不在这条守卫的范围内**（`math` / `collections` 等**允许**）。
+
+    **若在 `candidates.py` 里 import 上列任一模块（任何写法）**，这条立刻变红。
+    """
+    tree = ast.parse(CANDIDATES_SOURCE.read_text(encoding="utf-8"))
+
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                imported.add("." * node.level + (node.module or ""))
+            elif node.module:
+                imported.add(node.module.split(".")[0])
+
+    forbidden = {"random", "time", "datetime", "os", "uuid", "secrets", "numpy"}
+    offenders = sorted(imported & forbidden)
+    assert offenders == [], f"候选模块不许 import {offenders}（确定性）"
 
 
 def test_the_candidate_set_can_be_filtered_by_kind() -> None:
@@ -652,3 +674,61 @@ def test_the_plan_and_the_spec_both_say_that_song_sections_are_not_produced() ->
     for text, name in ((spec, "规格"), (plan, "计划")):
         assert "朝向分段" in text, f"{name}里没有「朝向分段」"
         assert "facing_block" in text, f"{name}里没有候选类别代号 facing_block"
+
+
+def test_the_eight_count_boundary_is_the_group_start_in_both_the_spec_and_the_plan() -> None:
+    """**「8 拍边界」= 每个 8 拍组的起点** —— 规格与计划必须**逐条一致**（AX2）。
+
+    ⚠️ **为什么这条要紧**：计划 §5.3 ⑪ 曾写「与动作能量突变处对齐，取折中」，
+    而实现与同一份文档的别处只做「每个 8 拍组的起点」→ **同文档内各说各话**；
+    且「动作能量突变」这条**尚无数据源**（管线里没有动作能量 / 幅度曲线）→
+    照它实现的人会去要一个**根本不存在**的信号。
+
+    ⚠️ **判据分型**：**拒绝型**（不许出现「没登记成 v1 不做」的动作能量突变表述）。
+
+    **若把计划 §5.3 ⑪ 改回「与动作能量突变处对齐，取折中」**（而不写明 v1 不做），
+    这条立刻变红。
+    """
+    spec_lines = SPEC_PATH.read_text(encoding="utf-8").splitlines()
+    spec_index = next(
+        (i for i, line in enumerate(spec_lines) if line.strip().startswith("⑪ 候选标注")),
+        None,
+    )
+    assert spec_index is not None, "规格里找不到第 ⑪ 步（候选标注）"
+
+    spec_block: list[str] = []
+    for line in spec_lines[spec_index:]:
+        if line.strip() and not line.startswith("    "):
+            break
+        spec_block.append(line)
+
+    plan_lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+    plan_index = next(
+        (
+            i
+            for i, line in enumerate(plan_lines)
+            if line.strip().startswith("**⑪ 候选标注（candidates）**")
+        ),
+        None,
+    )
+    assert plan_index is not None, "计划里找不到 §5.3 ⑪（候选标注）"
+
+    plan_block: list[str] = []
+    for line in plan_lines[plan_index:]:
+        if line.strip().startswith("**⑫ 组装（assemble）**"):
+            break
+        plan_block.append(line)
+
+    for text, name in (("\n".join(spec_block), "规格"), ("\n".join(plan_block), "计划")):
+        assert "8 拍边界" in text, f"{name}里没有「8 拍边界」"
+        assert "起点" in text, f"{name}里没有写「每个 8 拍组的起点」"
+        if "动作能量突变" in text:
+            assert "v1 不做" in text or "留待 **T18-B2**" in text, (
+                f"{name}提到了「动作能量突变」却没登记成 v1 不做 → 悬空承诺"
+            )
+
+    eight_count_rows = [line for line in plan_lines if line.strip().startswith("| 8 拍边界 |")]
+    assert len(eight_count_rows) == 1, f"计划 §10.1 的「8 拍边界」行应恰好一行：{eight_count_rows}"
+    assert "动作能量突变" not in eight_count_rows[0], (
+        "计划 §10.1 的「8 拍边界」行不许承诺「动作能量突变」（v1 不做）"
+    )

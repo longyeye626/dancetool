@@ -18,14 +18,13 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pipeline.generated.material_models import Material
 from pipeline.ingest import resolve_target_fps
+from probes.probe_args import run_probe
 from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -97,25 +96,13 @@ def _ajv_validate(package: dict[str, Any]) -> dict[str, Any]:
     :returns: `{"ok": bool, "errors": [...]}`
     :raises RuntimeError: node 不可用 / 探针执行失败时
     """
-    node = shutil.which("node")
-    if node is None:
-        raise RuntimeError(
-            "本仓的 ajv 校验需要 node —— **没有 node 就无法验这条跨层断言**"
-            "（门禁本身也依赖 node，故此处判**失败**而不是静默跳过）"
-        )
-    completed = subprocess.run(
-        [node, "--input-type=module", "-e", _AJV_PROBE],
-        cwd=ROOT,
-        input=json.dumps(package).encode("utf-8"),
-        capture_output=True,
-        check=False,
+    # 📌 **共用入口**（第五十一轮 **AX3**）：ajv 探针**也是**一条 node 探针
+    # → 同样**不许**用实验性标志（node ≥ 22.18 默认开启类型剥离 → 那个标志冗余）。
+    stdout = run_probe(
+        ("--input-type=module", "-e", _AJV_PROBE),
+        stdin=json.dumps(package).encode("utf-8"),
     )
-    if completed.returncode != 0:
-        raise RuntimeError(
-            f"ajv 探针执行失败（退出码 {completed.returncode}）："
-            f"{completed.stderr.decode('utf-8', 'replace')}"
-        )
-    return json.loads(completed.stdout.decode("utf-8"))
+    return json.loads(stdout)
 
 
 def test_schema_declares_fps_as_integer() -> None:

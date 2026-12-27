@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 import math
 import struct
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +60,7 @@ from pipeline.transform import (
     percentile_nearest_rank,
     to_world,
 )
+from probes.probe_args import CAMERA_POSE_PROBE_ARGS, run_probe
 
 #: 仓库根（共享层源码在它下面）。
 ROOT: Path = Path(__file__).resolve().parents[3]
@@ -576,20 +576,9 @@ def _front_camera_pose() -> dict[str, dict[str, float]]:
     :returns: 机位（位置 / 注视点 / 上方向）
     :raises RuntimeError: node 不可用 / 探针执行失败时
     """
-    completed = subprocess.run(
-        [
-            "node",
-            "--import",
-            "./services/pipeline/tests/probes/register-hooks.mjs",
-            "./services/pipeline/tests/probes/camera-pose-probe.mjs",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(f"相机探针执行失败：{completed.stderr.decode('utf-8', 'replace')}")
-    payload = json.loads(completed.stdout.decode("utf-8"))
+    # 📌 **共用入口**（第五十一轮 **AX3**）：`run_probe` **先断言**参数里没有实验性标志
+    # → 本探针与 core-read 探针**都**被「不许用实验性标志」这条约束守住。
+    payload = json.loads(run_probe(CAMERA_POSE_PROBE_ARGS))
     return {
         "position": payload["position"],
         "target": payload["target"],

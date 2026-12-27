@@ -25,9 +25,7 @@
 from __future__ import annotations
 
 import json
-import shutil
 import struct
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +54,12 @@ from pipeline.formation import RootSample
 from pipeline.generated.material_models import Material
 from pipeline.joints import JOINT_NAMES
 from pipeline.store import Workspace, assert_materials_clean
+from probes.probe_args import (
+    CAMERA_POSE_PROBE_ARGS,
+    CORE_READ_PROBE_ARGS,
+    experimental_node_flags,
+    run_probe,
+)
 from test_contract_cross_layer import _ajv_validate
 
 #: 仓库根（**唯一真相源**与共享层源码都在它下面）。
@@ -177,17 +181,6 @@ def _spec(**overrides: object) -> PackageSpec:
     return PackageSpec(**base)  # type: ignore[arg-type]
 
 
-#: 跨层探针的 **node 参数**（**不含任何实验性标志** —— 第五十轮 **AW3** 整改）。
-#:
-#: ⚠️ **为什么单独列成常量**：「不许用实验性标志」这条约束**必须能被断言**
-#: → 否则「删掉标志」只是**一次性的人工动作**，下一次有人加回来**没人会发现**。
-PROBE_NODE_ARGS: tuple[str, ...] = (
-    "--import",
-    "./services/pipeline/tests/probes/register-hooks.mjs",
-    "./services/pipeline/tests/probes/core-read-probe.mjs",
-)
-
-
 def _core_read(material_dir: Path) -> dict[str, Any]:
     """拿**共享层的真解析器**去读一个素材包目录。
 
@@ -201,33 +194,10 @@ def _core_read(material_dir: Path) -> dict[str, Any]:
     :returns: 探针输出（`{"ok": true, ...}` 或 `{"ok": false, "error": ...}`）
     :raises RuntimeError: node 不可用 / 探针执行失败时
     """
-    node = shutil.which("node")
-    if node is None:
-        raise RuntimeError(
-            "跨层探针需要 node —— **没有 node 就无法验这条断言**"
-            "（门禁本身也依赖 node，故此处判**失败**而不是静默跳过）"
-        )
-    # ⚠️ **不传 `--experimental-strip-types`**（第五十轮 **AW3** 整改）：node ≥ 22.18
-    # **默认开启**类型剥离（仓库 `package.json` 的 `engines.node` 要求 `>=22.18`）→
-    # 那个标志**冗余**，且它是**实验性**的 → node 随时可能删掉它 → 删掉后跨层用例
-    # 会**因与业务无关的原因**硬失败。
-    # 📌 **仓内先例**：`scripts/check.mjs` 就是**裸 `node`** 导入 `.ts` 的（无任何标志）。
-    completed = subprocess.run(
-        [
-            node,
-            *PROBE_NODE_ARGS,
-            str(material_dir),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(
-            f"跨层探针执行失败（退出码 {completed.returncode}）："
-            f"{completed.stderr.decode('utf-8', 'replace')}"
-        )
-    return json.loads(completed.stdout.decode("utf-8"))
+    # 📌 **共用入口**（第五十一轮 **AX3**）：`run_probe` **先断言**参数里没有实验性标志
+    # → 两条探针（core-read / camera-pose）与**将来新增**的探针**自动**被守。
+    stdout = run_probe(CORE_READ_PROBE_ARGS, extra_args=(str(material_dir),))
+    return json.loads(stdout)
 
 
 # ------------------------------------------------- ② 必填字段齐 + 契约校验
@@ -869,14 +839,20 @@ def test_the_shared_layer_refuses_the_same_two_packages_the_assembler_refuses(
 
 
 def test_the_cross_layer_probe_uses_no_experimental_node_flag() -> None:
-    """**AW3 断言**：跨层探针**不许**传任何 `--experimental-*` 标志。
+    """**AW3 / AX3 断言**：跨层探针**不许**传任何 `--experimental-*` 标志。
 
     ⚠️ **为什么要断言它**：node ≥ 22.18 **默认开启**类型剥离 → `--experimental-strip-types`
     **冗余**，而且它是**实验性**的 → node 随时可能删掉它 → 删掉后跨层用例
     **因与业务无关的原因**硬失败（审计 AW3 实测：标志被删 → 3 条跨层用例硬失败）。
     ⚠️ **仓内先例**：`scripts/check.mjs` 就是**裸 `node`** 导入 `.ts` 的。
 
+    ⚠️ **覆盖面（第五十一轮 AX3 整改）**：这条**逐条覆盖两条探针**
+    （core-read · camera-pose）—— 原先只覆盖 core-read → 审计实测
+    「把标志加回**相机探针** → 全套仍全绿」（变异存活）。
+    📌 另有**源码级**守卫（`test_probe_flags.py`）兜住**将来新增**的探针。
+
     **若有人把 `--experimental-strip-types`（或别的实验性标志）加回来**，这条立刻变红。
     """
-    experimental = [arg for arg in PROBE_NODE_ARGS if arg.startswith("--experimental")]
-    assert experimental == [], f"跨层探针不许用实验性 node 标志：{experimental}"
+    for args in (CORE_READ_PROBE_ARGS, CAMERA_POSE_PROBE_ARGS):
+        experimental = list(experimental_node_flags(args))
+        assert experimental == [], f"跨层探针不许用实验性 node 标志：{experimental}"
