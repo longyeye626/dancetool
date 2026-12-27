@@ -12158,3 +12158,87 @@ x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = fa
 | 「另 2 条首轮变异**改法没有真正破坏约束** → 不算有效变异」 | ❌ **分类不成立**（见 **AW2**） |
 | AV1 的自测数值（生产口径偏移 **0**、幂等；非退化 **0.014142 m**、不幂等） | ✅ **完全一致**（审计方**自己**复算） |
 | 「T18-B 尚未开工 / 真实素材未跑 / AST 守卫不挡动态导入 / 白名单不挡运行期动态绑定 / 未 push」 | ✅ **五条全部属实** |
+
+---
+
+## 7AE 实施方**闭环台账**（第五十轮 · 编号段 `AW` · 2026-12-27）
+
+> 📌 **本节由实施方创建**（第五十轮的实施批次）。审计方的**第五十轮台账**在 **§7AD**
+> （本节**不覆盖**它 —— 审计方的原文**一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测 | 状态 |
+|---|---|---|---|---|---|
+| **AW1** | **P3** | 组包器补**两条写入侧**校验（`facing_overrides[].member_id` ∈ 成员集合；`start < end`）+ 两条反例（断言组包器**报错**） | `assemble.py` 的 `_validate_spec` 调 `_validate_facing_overrides`（**成员存在性** + **区间非零长度** + 数值有限），与共享层的硬校验 ⑦ / ⑪ **同口径**；另加「**校验不过不许留半成品**」与「**跨层对照**」（读侧同样抛 `HardCheckError`） | 4 条用例；变异 M-A1 / M-A2 → **红** | ✅ **已清** |
+| **AW2** | **P3** | 两条守卫的**递归覆盖面**加反例（反例模块放进**子目录**；被测入口**扫描一个目录**而不是直接传文件列表） | ① 节拍守卫的判据拆成 `beats_import_offenders(package_dir)`（**扫目录**）② 反例模块放进**子目录**（`generated/brand_new_module.py`）③ 新增「**递归覆盖断言**」④ 回灌守卫的**被测入口**改成 `_re_injection_sites_in_package(root)`（**扫目录**） | 3 条用例；变异 M-A3 / M-A4（`rglob → glob`）→ **红** | ✅ **已清** |
+| **AW3** | **P3** | 跨层探针**删掉 `--experimental-strip-types` + 补一句「为什么放在 `tests/probes/`、为什么不用 vitest」 | 探针参数抽成 `PROBE_NODE_ARGS`（**不含任何实验性标志**）+ 新增 `tests/probes/README.md`（**为什么放这里 / 为什么不用 vitest / 为什么不用实验性标志 / 最低 node 版本 22.18**）+ 新增一条**断言**（参数里不许出现 `--experimental*`） | 1 条用例；变异 M-A5 → **红** | ✅ **已清** |
+| **T18-B1** | — | （本棒**新开**）**候选标注** `pipeline/candidates.py` + 方案 §5.5.1 **① ~ ⑧** 的**端到端**守门断言 | ① **四类候选**（8 拍边界 / 段落 / 队形变化点 / 低置信度段）· 判据**写死** · **确定** · **可复现** · **候选 ≠ 权威值** · **不进 package**（落作业侧）② **① ~ ⑧** 端到端断言（**一条断言一个测试名** · 从关节读数跑到**组好的包**再**读回字节**）③ **⑥ 分三条**并如实分级（⑥-a 已自动化 / ⑥-b / ⑥-c **未验证**） | 17 + 13 条用例；变异 M-B1 ~ M-B6 / M-C1 ~ M-C8 → **全红** | ✅ **已落地**（**T18-B2 未开工**） |
+
+---
+
+## 附录 II：**第五十轮 · 实施方执行记录**（AW1 ~ AW3 整改 + T18-B1 · 2026-12-27）
+
+> **本附录是实施方自己的实测留痕** —— 探针与临时脚本全在 `workspace/`（已 gitignore）。
+> ⚠️ **第五十轮原文（审计方的 §0.68 / §7AD / 附录 HH）一字未改**。
+
+### II.1 落点表（逐条）
+
+| 编号 | 落点（文件 → 内容） |
+|---|---|
+| **AW1** | `services/pipeline/src/pipeline/assemble.py`（`_validate_spec` 调 `_validate_facing_overrides`：成员存在性 · 区间非零长度 · 数值有限）· `services/pipeline/tests/test_assemble.py`（**4 条**新用例：悬空 `member_id` · 零长度区间 · **不许留半成品** · **跨层对照**） |
+| **AW2** | `services/pipeline/tests/source_guards.py`（新增 `beats_import_offenders`：**扫描范围 = 递归**，判据从断言里拆出来）· `services/pipeline/tests/test_source_guards.py`（反例模块改放**子目录** + 新增「**递归覆盖断言**」）· `services/pipeline/tests/test_formation.py`（新增 `_re_injection_sites_in_package(root)`：被测入口**扫目录**；新增**子目录**反例） |
+| **AW3** | `services/pipeline/tests/test_assemble.py`（`PROBE_NODE_ARGS` + **删掉** `--experimental-strip-types` + 新增「探针不许用实验性标志」断言）· `services/pipeline/tests/probes/README.md`（**新** · 为什么放这里 / 为什么不用 vitest / 为什么不用实验性标志）· `services/pipeline/tests/probes/core-read-probe.mjs` · `services/pipeline/tests/probes/ts-resolve-hook.mjs`（注释同步） |
+| **T18-B1** | `services/pipeline/src/pipeline/candidates.py`（**新** · 四类候选 + `Candidate` / `CandidateSet` + 四个 `detect_*` + `build_candidates`）· `services/pipeline/tests/test_candidates.py`（**新** · 17 条）· `services/pipeline/tests/test_pipeline_guardrails.py`（**新** · 13 条 · ① ~ ⑧）· `services/pipeline/tests/probes/camera-pose-probe.mjs`（**新** · ⑥-a 的渲染侧）· `services/pipeline/tests/source_guards.py`（允许名单加 `candidates.py`，**理由写明**：候选标注**只**读节拍产物的**时间点**） |
+
+### II.2 候选标注的**四类判据**（全部写死）
+
+| 类别 | 判据 | 关键常量 |
+|---|---|---|
+| `eight_count`（8 拍边界） | **每个 8 拍组的起点**（组号 / 首末拍序号随候选带出） | — |
+| `section`（段落） | **8 点扇区变化**的那一帧（扇区归属**复用** `facing.facing_index`） | — |
+| `formation_change`（队形变化点） | 与**上一个锚点**的水平距离 **≥ 阈值** → 该帧是候选（锚点法 · 贪心） | `FORMATION_SHIFT_THRESHOLD_M = 0.5` |
+| `low_confidence`（低置信度段） | 自洽性异常的帧 ∪ 关节缺失 / 可信度低的帧 → **合并成连续区间** | `JOINT_CONFIDENCE_THRESHOLD = 0.5` |
+
+- **确定性**：输出按 `(start, end, kind, reason)` **稳定排序**；无时钟、无随机 →
+  同一输入 → **逐字节**相同（用例 `test_two_runs_produce_byte_identical_candidates`）。
+- **候选 ≠ 权威值**：每条候选带 `status = "candidate"` + `confirmed = false`
+  （用例 `test_every_candidate_is_marked_as_an_unconfirmed_candidate`）。
+- **不进 package**：schema 的 `annotations` 里**没有**候选这个位置（用例
+  `test_the_candidates_do_not_enter_the_material_package`）→ 落**作业侧**。
+
+### II.3 守门断言 ① ~ ⑧ 的**落地证据**
+
+| 断言 | 测试名 | 「若把 X 改成 Y → 红」 | 实测 |
+|---|---|---|---|
+| ① | `test_guardrail_1_every_frame_is_grounded_and_some_frame_touches_the_ground` | 髋高写成**常量** → 红 | M-C1 🔴 |
+| ② | `test_guardrail_2_the_output_height_matches_the_known_1_70_m_puppet` | 去掉**头顶补偿 0.15 m** → 红 | M-C2 🔴 |
+| ③ | `test_guardrail_3_the_left_and_right_semantics_survive_the_conversion` | 翻转 **MP 的 x 轴** → 红 | M-C3 🔴 |
+| ④ | `test_guardrail_4_the_stage_rotation_turns_the_whole_frame` | 舞台对齐**只旋朝向** → 红 | M-C4 🔴 |
+| ⑤ | `test_guardrail_5_the_eight_point_direction_labels_follow_the_dancers_idiom` | 8 点方位改成**弧度域 round** → 红 | M-C5 🔴 |
+| ⑥-a | `test_guardrail_6a_the_anatomical_left_hand_lands_on_the_right_of_the_screen` | 相机 `front` 档跑到 **−Z 一侧** → 红 | M-C6 🔴 |
+| ⑥-b | `test_guardrail_6b_the_real_video_overlay_guard_is_still_registered_as_pending` | （**未验证** · 门禁 ⑫ 仍「待落地」） | — |
+| ⑥-c | `test_guardrail_6c_the_formation_map_overlay_guard_is_not_claimed_as_verified` | （**未验证** · T25 尚未实现） | — |
+| ⑦ | `test_guardrail_7_the_scale_is_one_constant_for_the_whole_segment` | `scale` 用 **median** 而不是 P95 → 红 | M-C7 🔴 |
+| ⑧ | `test_guardrail_8_the_facing_invariant_holds_outside_the_registered_overrides` | 不变式**不再检查「未登记即违规」** → 红 | M-C8 🔴 |
+
+⚠️ **首轮的 M-C1 曾「存活」** —— 原因是**夹具**里髋高逐帧相同 → 那条变异在夹具上是**恒等变换**
+（**无效变异**，不是守门洞）→ 已把夹具改成**身体逐帧起伏** → 重跑**变红**（**如实登记**）。
+
+### II.4 门禁与契约零变化
+
+- 门禁（**本批实测**）：`ruff format --check` **43 files already formatted** ·
+  `ruff check` **All checks passed!** · `pytest -q` **609 passed / 2 skipped**（跳过项均打印原因）·
+  `node scripts/check.mjs` **19 通过 / 2 跳过 / 0 失败**（跳过项均打印原因）。
+- 契约零变化：`git diff --name-status` 对 `schema packages scripts fixtures
+  services/pipeline/src/pipeline/generated uv.lock` → **空**；`schema_version` 仍为 **1**；
+  fixture PNG 未动；`AGENTS.md` 的 **R1 ~ R21** 决策表未动；`scripts/check.mjs` 未动；**未新增依赖**。
+
+### II.5 未做 / 未验证（如实登记）
+
+- **T18-B2 尚未开工**：**镜像守门 ② 真实视频叠加**（门禁 ⑫）+ **俯视队形图叠加**（⑥-c）
+  → 需要 **真实源视频** + **MediaPipe 权重**（本仓**两者皆无**）。
+- **真实 K-pop 素材未跑**（本棒全用**合成**关节序列）。
+- **point part 候选未做**；**段落候选没用动作能量聚类**（能量曲线在管线里**尚无产出**）→
+  已**同批**改写计划 §4.4 ⑪ 的口径并登记在附录 B 的 T18-B2。
+- **没有**造一个「渲染出来」的假包冒充端到端跑通。
+- **只 commit、未 push**。
