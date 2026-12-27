@@ -2,7 +2,7 @@
 
 逐条覆盖**四类候选**（方案 §5.5 管线的第 ⑪ 步）的判据，外加三条**元约束**：
 
-1. **四类候选都产出**（8 拍边界 / 段落 / 队形变化点 / 低置信度段）；
+1. **四类候选都产出**（8 拍边界 / **朝向分段** / 队形变化点 / 低置信度段）；
 2. **候选 ≠ 权威值**（每一条都带 `status = "candidate"` · `confirmed = False`）；
 3. **确定性**（同一输入 → **逐字节**相同）· **全局帧基准** · **不进素材包**。
 
@@ -14,23 +14,24 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 import pytest
 from pipeline.beats import BeatCue, BeatGrid, EightCount
 from pipeline.candidates import (
     CANDIDATE_EIGHT_COUNT,
+    CANDIDATE_FACING_BLOCK,
     CANDIDATE_FORMATION_CHANGE,
     CANDIDATE_LOW_CONFIDENCE,
-    CANDIDATE_SECTION,
     CANDIDATE_STATUS,
     Candidate,
     CandidateError,
     build_candidates,
     detect_eight_count_candidates,
+    detect_facing_block_candidates,
     detect_formation_change_candidates,
     detect_low_confidence_candidates,
-    detect_section_candidates,
 )
 from pipeline.confidence import ConfidenceIssue, ConfidenceReport
 from pipeline.joints import JOINT_NAMES, JointFrame, JointReading
@@ -40,6 +41,12 @@ FPS: int = 30
 
 #: **schema 的唯一真相源**（候选**不进包** → 断言的依据）。
 SCHEMA_PATH: Path = Path(__file__).resolve().parents[3] / "schema" / "material.schema.json"
+
+#: **唯一真相源**（`实施方案.md`）—— 候选类别必须与实现**逐条一致**（AX1）。
+SPEC_PATH: Path = Path(__file__).resolve().parents[3] / "实施方案.md"
+
+#: **执行计划**（`后台工具实施计划.md`）—— §11 规则 5 的同批同步对象（AX1）。
+PLAN_PATH: Path = Path(__file__).resolve().parents[3] / "后台工具实施计划.md"
 
 #: **源码**（确定性守卫扫它）。
 CANDIDATES_SOURCE: Path = Path(__file__).resolve().parents[1] / "src" / "pipeline" / "candidates.py"
@@ -142,7 +149,7 @@ def test_the_four_kinds_of_candidates_are_produced() -> None:
     kinds = {item.kind for item in candidates.candidates}
     assert kinds == {
         CANDIDATE_EIGHT_COUNT,
-        CANDIDATE_SECTION,
+        CANDIDATE_FACING_BLOCK,
         CANDIDATE_FORMATION_CHANGE,
         CANDIDATE_LOW_CONFIDENCE,
     }
@@ -219,24 +226,26 @@ def test_the_eight_count_candidates_sit_on_the_group_starts() -> None:
     assert candidates[1].detail["beat_end"] == 7
 
 
-# ------------------------------------------------- ④ 段落候选
+# ------------------------------------------------- ④ 朝向分段候选
 
 
-def test_a_section_candidate_appears_when_the_facing_sector_changes() -> None:
-    """**段落候选**：**8 点扇区**变了 → 那一帧是候选。
+def test_a_facing_block_candidate_appears_when_the_facing_sector_changes() -> None:
+    """**朝向分段候选**：**8 点扇区**变了 → 那一帧是候选。
 
     ⚠️ **手算**：朝向 0 rad → 扇区 0（1 点）；朝向 +π/2（面朝 +X）→ 扇区 6（**7 点**）
     → 第 2 帧扇区变了 → 候选落在 **第 2 帧** = 2/30 s。
 
+    ⚠️ **「朝向分段」≠「歌曲段落」**（AX1）→ 类别名是 `facing_block`，**不是** `section`。
+
     **若把判据改成「角度变化超过 10°」**，这条立刻变红。
     """
-    candidates = detect_section_candidates(
+    candidates = detect_facing_block_candidates(
         (0.0, 0.0, math.pi / 2, math.pi / 2),
         fps=FPS,
     )
 
     assert len(candidates) == 1
-    assert candidates[0].kind == CANDIDATE_SECTION
+    assert candidates[0].kind == CANDIDATE_FACING_BLOCK
     assert candidates[0].start == pytest.approx(2.0 / FPS)
     assert candidates[0].detail["from_sector"] == 0
     assert candidates[0].detail["to_sector"] == 6
@@ -244,15 +253,15 @@ def test_a_section_candidate_appears_when_the_facing_sector_changes() -> None:
     assert candidates[0].detail["to_label"] == "7点"
 
 
-def test_no_section_candidate_appears_while_the_sector_stays_the_same() -> None:
-    """**负控制**：扇区**没变** → **不许**产出段落候选。
+def test_no_facing_block_candidate_appears_while_the_sector_stays_the_same() -> None:
+    """**负控制**：扇区**没变** → **不许**产出朝向分段候选。
 
-    ⚠️ 角度在 1 点扇区内摆了 ±20°（**没跨扇区**）→ **不是**段落边界
+    ⚠️ 角度在 1 点扇区内摆了 ±20°（**没跨扇区**）→ **不是**朝向分段的边界
     → 教学要的是**离散方位**（R12）→ 扇区内的抖动不该切段。
 
     **若把判据改成「角度一变就切段」**，这条立刻变红。
     """
-    candidates = detect_section_candidates(
+    candidates = detect_facing_block_candidates(
         (0.0, math.radians(20.0), math.radians(-20.0)),
         fps=FPS,
     )
@@ -260,14 +269,14 @@ def test_no_section_candidate_appears_while_the_sector_stays_the_same() -> None:
     assert candidates == ()
 
 
-def test_a_missing_facing_does_not_create_a_section_candidate() -> None:
+def test_a_missing_facing_does_not_create_a_facing_block_candidate() -> None:
     """**负控制**：朝向**解算不出来**（`None`）的帧**不算**扇区变化。
 
     ⚠️ 「解算不出来」≠ 「朝向变了」→ 不许拿它切段。
 
     **若把 `None` 当成「扇区 0」**，这条立刻变红。
     """
-    candidates = detect_section_candidates(
+    candidates = detect_facing_block_candidates(
         (0.0, None, None, math.pi / 2),
         fps=FPS,
     )
@@ -401,7 +410,7 @@ def test_the_candidate_times_use_the_global_frame_base() -> None:
 
     **若把 `start_index` 忽略掉**，这条立刻变红。
     """
-    candidates = detect_section_candidates(
+    candidates = detect_facing_block_candidates(
         (0.0, 0.0, math.pi / 2),
         fps=FPS,
         start_index=50,
@@ -421,7 +430,7 @@ def test_a_zero_length_candidate_interval_is_refused() -> None:
     **若把 `Candidate.__post_init__` 的检查去掉**，这条立刻变红。
     """
     with pytest.raises(CandidateError):
-        Candidate(kind=CANDIDATE_SECTION, start=1.0, end=1.0, reason="facing_sector_change")
+        Candidate(kind=CANDIDATE_FACING_BLOCK, start=1.0, end=1.0, reason="facing_block_change")
 
 
 def test_a_non_positive_frame_rate_is_refused() -> None:
@@ -465,3 +474,103 @@ def test_the_candidate_set_can_be_filtered_by_kind() -> None:
     assert len(eight_counts) == 2
     assert [item.start for item in eight_counts] == sorted(item.start for item in eight_counts)
     assert candidates.by_kind("no_such_kind") == ()
+
+
+# ------------------------------------------------- ⑧ 「朝向分段」≠「歌曲段落」（AX1）
+
+
+def test_the_facing_block_candidate_is_never_a_song_section() -> None:
+    """**「朝向分段」≠「歌曲段落」**（AX1）—— 候选类别不许与 `annotations.sections[]` 混淆。
+
+    ⚠️ **为什么这条最要紧**：读侧**不校验** `sections`
+    （`packages/material/src/core/read.ts` → 类型被标成 `unknown`）→
+    一个「扇区变化」候选被人工当成「段落边界」确认 → **错的段落边界静默进包** →
+    产品端在**错误的区间**上显示「副歌」标签，**没有任何一处会报错**。
+
+    ⚠️ **判据分型**：这是**拒绝型**约束（不许出现某类别名），**不是**降级 / 许可型。
+
+    **若把候选类别改回 `section`**（或叫 `song_section` / `chorus`），这条立刻变红。
+    """
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    section_labels = set(schema["$defs"]["section"]["properties"]["label"]["enum"])
+
+    candidates = build_candidates(
+        beat_grid=_beat_grid(),
+        facings=(0.0, 0.0, math.pi / 2, math.pi / 2),
+        roots=((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.2, 0.0)),
+        confidence_report=_report(),
+        frames=_frames(4),
+        fps=FPS,
+    )
+
+    kinds = {item.kind for item in candidates.candidates}
+    assert CANDIDATE_FACING_BLOCK == "facing_block"
+    assert "section" not in kinds, f"候选类别仍叫「section」→ 与歌曲段落混淆：{kinds}"
+    assert not (kinds & section_labels), f"候选类别与歌曲段落标签撞名：{kinds & section_labels}"
+
+    for item in candidates.candidates:
+        payload = item.to_dict()
+        assert "label" not in payload, "候选不许带歌曲段落标签"
+        assert "sections" not in payload, "候选不许冒充 annotations.sections"
+
+
+def test_the_spec_lists_the_same_candidate_kinds_as_the_implementation() -> None:
+    """**规格与实现逐条一致**（AX1）—— 方案第 ⑪ 步写出的候选类别必须与实现**逐条相同**。
+
+    ⚠️ **为什么这条要紧**：「两层各说各话、都不报错」正是 AX1 的根因
+    （实现做的是「朝向分段」，规格写的是「段落」）→ 必须有一条**跨文档**的断言
+    把两份清单**钉在一起**。
+
+    **若在实现里改候选类别名**（而不改 `实施方案.md`），这条立刻变红。
+    """
+    lines = SPEC_PATH.read_text(encoding="utf-8").splitlines()
+    index = next(
+        (i for i, line in enumerate(lines) if line.strip().startswith("⑪ 候选标注")),
+        None,
+    )
+    assert index is not None, "方案里找不到第 ⑪ 步（候选标注）"
+
+    block: list[str] = []
+    for line in lines[index:]:
+        if line.strip() and not line.startswith("    "):
+            break
+        block.append(line)
+    text = "\n".join(block)
+
+    match = re.search(r"候选类别：([^；]+)", text)
+    assert match is not None, "方案第 ⑪ 步没有写明候选类别"
+    declared = {token.strip().strip("`") for token in match.group(1).split("/")}
+    implemented = {
+        CANDIDATE_EIGHT_COUNT,
+        CANDIDATE_FACING_BLOCK,
+        CANDIDATE_FORMATION_CHANGE,
+        CANDIDATE_LOW_CONFIDENCE,
+    }
+    assert declared == implemented, f"方案与实现的候选类别不一致：{declared ^ implemented}"
+
+    assert "朝向分段" in text, "方案第 ⑪ 步没有写「朝向分段」"
+    assert any("歌曲段落" in line and "不产出候选" in line for line in lines), (
+        "方案没有登记「歌曲段落候选 v1 不产出」"
+    )
+
+
+def test_the_execution_plan_lists_the_same_candidate_kinds_as_the_implementation() -> None:
+    """**执行计划与实现逐条一致**（`AGENTS.md` §11 规则 5）—— 计划里的候选类别必须**逐条相同**。
+
+    ⚠️ **为什么这条要紧**：§11 规则 5 要求「引用红线 / 数据契约的文档**同批同步**」→
+    计划 §5.3 ⑪ 是候选口径的**派生副本** → 两份副本一旦分叉，**都不报错**。
+
+    **若在计划里删掉某个候选类别代号**（或改掉名字），这条立刻变红。
+    """
+    text = PLAN_PATH.read_text(encoding="utf-8")
+
+    for kind in (
+        CANDIDATE_EIGHT_COUNT,
+        CANDIDATE_FACING_BLOCK,
+        CANDIDATE_FORMATION_CHANGE,
+        CANDIDATE_LOW_CONFIDENCE,
+    ):
+        assert kind in text, f"计划里没有候选类别 `{kind}`"
+
+    assert "朝向分段" in text, "计划里没有「朝向分段」"
+    assert "歌曲段落" in text, "计划里没有「歌曲段落」"

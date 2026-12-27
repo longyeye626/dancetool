@@ -1,14 +1,15 @@
 """**候选标注**（阶段 ② · 管线第 ⑪ 步 · `pipeline/candidates.py`）。
 
 对应方案 `实施方案.md` §5.5 处理管线的 **⑪ 候选标注**：
-「**8 拍边界 / 段落 / 队形变化点 / 低置信度段**」。
+「**8 拍边界 / 朝向分段 / 队形变化点 / 低置信度段**」
+（**歌曲段落**候选 **v1 不产出** —— 见下方 ⚠️）。
 
 **这个模块产出的是什么（先说清楚，避免被当成权威值）**
 
 ⚠️ **候选 ≠ 权威值**：本模块的每一条产出都是「**机器给候选，人只确认**」
 （方案 §10 风险表：「人工标注成本」→ 候选标注自动化）→ 每条候选都带
 `status = "candidate"` 与 `confirmed = False` → **不许**把它们当成
-「已经确认过的段落 / 队形点 / 低置信度段」。
+「已经确认过的**朝向分段** / 队形点 / 低置信度段」。
 
 ⚠️ **候选**不进素材包**（**契约零变化**）：
 
@@ -25,9 +26,19 @@
 | 类别 | 来源 | 判据 |
 |---|---|---|
 | `eight_count` | 节拍网格 | 每个 8 拍组的**起点** |
-| `section` | 逐帧朝向 | **8 点扇区**变了 → 那一帧是候选 |
+| `facing_block` | 逐帧朝向 | **8 点扇区**变了 → 那一帧是候选（**朝向分段**） |
 | `formation_change` | 走位（root 轨 / hips 投影） | 与**上一个锚点**的距离 **≥ 阈值** |
 | `low_confidence` | 自洽性检查 + 关节可信度 | 异常帧 ∪ 低可信帧 → **合并成区间** |
+
+⚠️ **「朝向分段」≠「歌曲段落」**（`实施方案.md` §5.5 第 ⑪ 步 · 第五十一轮 **AX1** 裁决）：
+
+- **朝向分段** = **8 点方位扇区**变化的那一帧（本模块的 `facing_block`）；
+- **歌曲段落** = `annotations.sections[]` 的**段落边界**（Verse / Chorus / Dance Break / …）。
+
+⚠️ **v1 本模块不产出「歌曲段落」候选**（**缺数据源**：管线里**没有**动作能量 / 段落信号，
+`beats.py` 的能量包络未对外暴露）→ 留待 **T18-B2**。
+⚠️ **不许**把 `facing_block` 当作歌曲段落边界用 —— 读侧**不校验** `sections`
+（`packages/material/src/core/read.ts`）→ 错的段落边界**静默**进包。
 
 **三条硬口径**
 
@@ -61,9 +72,9 @@ from pipeline.joints import JointFrame
 
 __all__ = [
     "CANDIDATE_EIGHT_COUNT",
+    "CANDIDATE_FACING_BLOCK",
     "CANDIDATE_FORMATION_CHANGE",
     "CANDIDATE_LOW_CONFIDENCE",
-    "CANDIDATE_SECTION",
     "CANDIDATE_STATUS",
     "FORMATION_SHIFT_THRESHOLD_M",
     "JOINT_CONFIDENCE_THRESHOLD",
@@ -72,15 +83,16 @@ __all__ = [
     "CandidateSet",
     "build_candidates",
     "detect_eight_count_candidates",
+    "detect_facing_block_candidates",
     "detect_formation_change_candidates",
     "detect_low_confidence_candidates",
-    "detect_section_candidates",
 ]
 
 
 #: 候选的**类别**（**写死**的四个 —— 方案 §5.5 第 ⑪ 步）。
 CANDIDATE_EIGHT_COUNT: Final[str] = "eight_count"
-CANDIDATE_SECTION: Final[str] = "section"
+#: **朝向分段**（8 点方位扇区变化的那一帧）—— **≠ 歌曲段落**（AX1 · 见模块 docstring）。
+CANDIDATE_FACING_BLOCK: Final[str] = "facing_block"
 CANDIDATE_FORMATION_CHANGE: Final[str] = "formation_change"
 CANDIDATE_LOW_CONFIDENCE: Final[str] = "low_confidence"
 
@@ -104,7 +116,7 @@ JOINT_CONFIDENCE_THRESHOLD: Final[float] = 0.5
 
 #: 一帧的时长（秒）—— 点状候选的区间宽度（**一帧**）。
 #:
-#: ⚠️ 点状候选（8 拍边界 / 段落边界 / 队形变化点）也用**区间**表达，
+#: ⚠️ 点状候选（8 拍边界 / 朝向分段边界 / 队形变化点）也用**区间**表达，
 #: 且区间**非零长度**（[t, t + 1/fps)）→ 不会与「零长度区间不合法」的硬校验撞上。
 _FRAME_SECONDS: Final[float] = 1.0
 
@@ -121,10 +133,10 @@ class Candidate:
     → 消费方（标注台的候选抽屉 · T26）**必须**把「确认」当成一个**独立动作**
     （人工点「接受 / 改后接受 / 拒绝」）。
 
-    :param kind: 类别（`eight_count` / `section` / `formation_change` / `low_confidence`）
+    :param kind: 类别（`eight_count` / `facing_block` / `formation_change` / `low_confidence`）
     :param start: 区间起始（**秒**，绝对时间；**闭**）
     :param end: 区间结束（**秒**，绝对时间；**开** —— 与 core 的半开区间语义一致）
-    :param reason: 机器可读的判据代号（如 `facing_sector_change`）
+    :param reason: 机器可读的判据代号（如 `facing_block_change`）
     :param confirmed: **恒为 `False`** —— 候选**待人工确认**
     :param detail: 判据的补充信息（**只读**；不含任何权威语义）
     """
@@ -288,19 +300,23 @@ def detect_eight_count_candidates(beat_grid: BeatGrid, *, fps: int) -> tuple[Can
     return tuple(candidates)
 
 
-def detect_section_candidates(
+def detect_facing_block_candidates(
     facings: Sequence[float | None],
     *,
     fps: int,
     start_index: int = 0,
 ) -> tuple[Candidate, ...]:
-    """**段落候选**（管线第 ⑪ 步的第二类）。
+    """**朝向分段候选**（管线第 ⑪ 步的第二类 · 候选类别 `facing_block`）。
 
     **判据**：把逐帧朝向按「**8 点扇区**」切成**连续同扇区**的区间 →
-    **扇区变了**的那一帧 = 一个**段落候选**（人再给它命名：Verse / Chorus / …）。
+    **扇区变了**的那一帧 = 一个**朝向分段候选**。
+
+    ⚠️ **「朝向分段」≠「歌曲段落」**（`实施方案.md` §5.5 第 ⑪ 步 · 第五十一轮 **AX1** 裁决）：
+    本函数给的是「**朝向了哪个 8 点方位**」的变化 → **不是** `annotations.sections[]`
+    的段落边界（Verse / Chorus / …）→ **不许**把它当歌曲段落用。
 
     ⚠️ **为什么用「扇区」而不是「角度」**：教学要的是**离散方位**（R12）→
-    30° 的朝向抖动**不该**切出一个段落 → 用扇区（45°）判定 → 只有**跨了扇区**
+    30° 的朝向抖动**不该**切出一个分段 → 用扇区（45°）判定 → 只有**跨了扇区**
     才算「编舞换了个朝向块」。
     ⚠️ **扇区归属用 `facing.facing_index`**（**唯一实现** —— 度域 + floor）→
     本模块**不另写**一份方位判定（两份会分叉，且**不报错**）。
@@ -324,10 +340,10 @@ def detect_section_candidates(
             start = _global_seconds(global_index, fps=fps, start_index=start_index)
             candidates.append(
                 Candidate(
-                    kind=CANDIDATE_SECTION,
+                    kind=CANDIDATE_FACING_BLOCK,
                     start=start,
                     end=start + frame_seconds,
-                    reason="facing_sector_change",
+                    reason="facing_block_change",
                     detail=MappingProxyType(
                         {
                             "from_sector": previous_sector,
@@ -531,7 +547,7 @@ def build_candidates(
     """
     candidates: list[Candidate] = []
     candidates.extend(detect_eight_count_candidates(beat_grid, fps=fps))
-    candidates.extend(detect_section_candidates(facings, fps=fps, start_index=start_index))
+    candidates.extend(detect_facing_block_candidates(facings, fps=fps, start_index=start_index))
     candidates.extend(
         detect_formation_change_candidates(
             roots,
