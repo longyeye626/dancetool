@@ -335,6 +335,124 @@ def test_the_plan_and_the_code_agree_on_every_value_domain(tmp_path: Path) -> No
                 )
 
 
+#: `AGENTS.md`（红线）· `实施方案.md`（规格层）—— **守卫读的是原文，不抄一份**。
+AGENTS_PATH: Path = REPO_ROOT / "AGENTS.md"
+SCHEME_PATH: Path = REPO_ROOT / "实施方案.md"
+
+#: `AGENTS.md` §5 规则 4 的**六项**（中文标签 → 库里的列名）。
+#: 📌 **映射表是「中文标签 ↔ 列名」的对照** —— 红线写的是中文，计划 / 代码写的是列名。
+RED_LINE_REVIEW_FIELDS: dict[str, str] = {
+    "来源 URL": "source_url",
+    "获取日期": "source_captured_at",
+    "授权凭证位置": "license_evidence",
+    "审核人": "reviewer",
+    "审核日期": "reviewed_at",
+    "版本类型": "version_type",
+}
+
+
+def _red_line_review_fields() -> list[str]:
+    """从 `AGENTS.md` §5 规则 4 **读出**那六项（**不抄一份** → 红线改了立刻变红）。
+
+    :returns: 列名列表（按红线里的顺序）
+    """
+    text = AGENTS_PATH.read_text(encoding="utf-8")
+    line = next(
+        (row for row in text.splitlines() if "每条素材必须记录来源" in row),
+        None,
+    )
+    assert line is not None, "AGENTS.md §5 规则 4 的那一行不见了"
+    fields: list[str] = []
+    for label, column in RED_LINE_REVIEW_FIELDS.items():
+        assert label in line, f"AGENTS.md §5 规则 4 里没有「{label}」这一项"
+        fields.append(column)
+    return fields
+
+
+def _review_field_lists(text: str, marker: str) -> list[str]:
+    """从一段文本里抽出所有「审核字段必填清单」（**只认真清单**）。
+
+    ⚠️ **怎么区分「清单」与「顺口一提」**：清单的每一项都必须是**列名**
+    （小写字母 + 下划线）→ 别的行（如「审核字段必填（缺一 → 拒绝登记）」）**不算**。
+
+    :param text: 文本
+    :param marker: 清单行的标记（`**审核字段必填**（` / `**审核字段（`）
+    :returns: 清单列表（每条是**逐字**的原文）
+    """
+    lists: list[str] = []
+    for line in text.splitlines():
+        if marker not in line:
+            continue
+        start = line.index(marker) + len(marker)
+        end = line.find("）", start)
+        if end == -1:
+            continue
+        items = [item.strip().strip("`") for item in line[start:end].split("/")]
+        if not items or not all(re.fullmatch(r"[a-z][a-z0-9_]*", item) for item in items):
+            continue
+        lists.append(line[start:end].strip())
+    return lists
+
+
+def test_the_review_field_lists_are_identical_everywhere() -> None:
+    """**「审核字段必填」清单处处逐字一致**（审计 **BD2** · P3）。
+
+    ⚠️ **守的是什么**：第五十五轮实测「计划里**三处**清单**互不相同**
+    （一处缺「获取日期」、两处缺「版本类型」）→ **几层各说各话、都不报错**
+    → 照着任一处实现 → 登记层与红线**各说各话**。
+
+    ⚠️ **四处都要对**：计划 §6.1 / 计划 T19 实施记录 / 计划 BA2 整改记录
+    + **规格层**（`实施方案.md` §5.4）+ **代码**（登记层与发布层**同一份**）。
+
+    ⚠️ **反例 ①**：把三处里的任意一处改掉（例如删掉「版本类型」）→ 本用例**红**。
+    ⚠️ **反例 ②**：把 `REVIEW_FIELDS` 里的「版本类型」删掉 → 本用例**红**。
+    ⚠️ **反例 ③**：把 `AGENTS.md` §5 规则 4 的「版本类型」删掉 → 本用例**红**。
+    """
+    from tool_api.stages import REVIEW_FIELDS
+
+    plan_lists = _review_field_lists(_plan_text(), "**审核字段必填**（")
+    assert len(plan_lists) == 3, (
+        f"计划里应有 3 处「审核字段必填」清单，实际 {len(plan_lists)} 处：{plan_lists}"
+    )
+    assert len(set(plan_lists)) == 1, f"三处清单不一致（审计 BD2）：{plan_lists}"
+
+    listed = [item.strip().strip("`") for item in plan_lists[0].split("/")]
+    six = _red_line_review_fields()
+    assert listed == [*six, "license"], (
+        f"清单 = 红线六项 + license（额外项），实际 {listed}（红线六项 = {six}）"
+    )
+    assert list(REVIEW_FIELDS) == listed, (
+        f"代码层（登记层与发布层共用的那一份）= {list(REVIEW_FIELDS)}，与清单 {listed} 不一致"
+    )
+
+    scheme_lists = _review_field_lists(SCHEME_PATH.read_text(encoding="utf-8"), "**审核字段（")
+    assert len(scheme_lists) == 1, (
+        f"实施方案.md §5.4 的审核字段清单应恰好一处，实际 {len(scheme_lists)}"
+    )
+    scheme_listed = [item.strip().strip("`") for item in scheme_lists[0].split("/")]
+    assert scheme_listed == listed, (
+        f"实施方案.md §5.4 的清单 {scheme_listed} 与计划 {listed} 不一致（审计 BD2）"
+    )
+
+
+def test_the_publish_time_check_covers_the_same_review_fields() -> None:
+    """**发布前的必查字段 = 登记时的必填字段**（审计 **BD2** · P3 · 同一份清单）。
+
+    ⚠️ **为什么**：登记层拒了「缺获取日期」，发布层却**不查**它 → 两层各说各话
+    → 素材一路走到发布那一刻才被拒（**最贵的修法**）。
+
+    ⚠️ **反例**：把发布层的清单改短（去掉「版本类型」/「获取日期」）→ 本用例**红**。
+    """
+    import inspect
+
+    from tool_api import stages
+
+    source = inspect.getsource(stages.assert_publishable)
+    assert "for field in REVIEW_FIELDS:" in source, (
+        "发布前的必查字段必须逐项走 REVIEW_FIELDS（与登记层同一份 · 审计 BD2）"
+    )
+
+
 def test_the_stage_rotation_stays_within_one_turn(
     client: TestClient, material_payload: dict[str, str]
 ) -> None:

@@ -43,6 +43,7 @@ from pipeline.store import (
 from .stages import (
     JOB_STATUSES,
     QUEUES,
+    REVIEW_FIELDS,
     STAGES,
     JobStatusTransitionError,
     StageTransitionError,
@@ -77,21 +78,10 @@ __all__ = [
     "update_request",
 ]
 
-#: **审核字段**（`AGENTS.md` §5 规则 4 的落库位置；**缺一不许登记**）。
-#: ⚠️ **这一份是唯一真相源**（登记层按它逐条检查 → 规格改了立刻要改这里）。
-#: 📌 **§5 规则 4 的**六项**逐项在列**（审计 **BC2** · P3）：
-#: 来源 URL `source_url` / 获取日期 `source_captured_at` / 授权凭证位置 `license_evidence`
-#: / 审核人 `reviewer` / 审核日期 `reviewed_at` / **版本类型 `version_type`**。
-#: ⚠️ `license`（许可）**不在**那六项里 → 它是**额外**的一项（许可未知不许登记 → 单独拒）。
-REVIEW_FIELDS: tuple[str, ...] = (
-    "source_url",
-    "license",
-    "license_evidence",
-    "source_captured_at",
-    "reviewer",
-    "reviewed_at",
-    "version_type",
-)
+# ⚠️ **审核字段必填清单住在 `stages.REVIEW_FIELDS`**（审计 **BD2** · P3）：
+# 登记层（`register_material`）与发布层（`assert_publishable`）**用同一份**
+# → 「登记时必填」与「发布前必查」不许各写一份（各写一份 = 几层各说各话、都不报错）。
+# → 这里**重新导出**，方便调用方 `from tool_api.repository import REVIEW_FIELDS`。
 
 
 class _Unset:

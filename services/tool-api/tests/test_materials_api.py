@@ -316,6 +316,57 @@ def test_the_batch_takedown_refuses_to_overstate_the_count(
     assert survivor["status"] == "draft", "整批失败却改了库 → count 与事实不符（审计 BC5）"
 
 
+def test_a_material_with_an_empty_version_type_can_never_be_published(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**发布前的必查字段 = 登记时的必填字段**（审计 **BD2** · P3 · **拒绝型**）。
+
+    ⚠️ **为什么要有这条**：登记层拒了「缺版本类型」，发布层却**不查**它
+    → 两层各说各话 → 素材一路走到**发布那一刻**才被拒（**最贵的修法**）。
+
+    ⚠️ **反例**：把发布层的必查清单改短（去掉「版本类型」/「获取日期」）
+    → 这里**发布成功** → 本用例**红**。
+    """
+    from tool_api import db
+
+    client.post("/api/materials", json=material_payload)
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    with db.session(settings.db_path) as conn:
+        conn.execute(
+            "UPDATE materials SET version_type = '' WHERE id = ?", (material_payload["id"],)
+        )
+
+    response = client.patch(
+        f"/api/materials/{material_payload['id']}/status", json={"status": "published"}
+    )
+    assert response.status_code == 409, (
+        f"缺版本类型的素材竟然能发布（发布前没查全审核字段 · 审计 BD2）：{response.text}"
+    )
+
+
+def test_a_material_with_an_empty_capture_date_can_never_be_published(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**「获取日期」也是发布前的必查项**（审计 **BD2** · P3 · **拒绝型**）。
+
+    ⚠️ **反例**：把发布层的必查清单改短（去掉「获取日期」）→ 本用例**红**。
+    """
+    from tool_api import db
+
+    client.post("/api/materials", json=material_payload)
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    with db.session(settings.db_path) as conn:
+        conn.execute(
+            "UPDATE materials SET source_captured_at = '' WHERE id = ?",
+            (material_payload["id"],),
+        )
+
+    response = client.patch(
+        f"/api/materials/{material_payload['id']}/status", json={"status": "published"}
+    )
+    assert response.status_code == 409, f"缺获取日期的素材竟然能发布（审计 BD2）：{response.text}"
+
+
 def test_the_repository_checks_every_review_field_of_the_red_line() -> None:
     """**`AGENTS.md` §5 规则 4 的六项 → 仓储层逐项必填**（审计 **BC2** · P3）。
 

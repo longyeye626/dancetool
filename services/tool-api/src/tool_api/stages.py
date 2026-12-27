@@ -35,6 +35,7 @@ __all__ = [
     "JOB_STATUS_TRANSITIONS",
     "MATERIAL_STATUSES",
     "QUEUES",
+    "REVIEW_FIELDS",
     "STAGES",
     "JobStatusTransitionError",
     "StageTransitionError",
@@ -68,6 +69,23 @@ JOB_STATUS_TRANSITIONS: Final[dict[str, tuple[str, ...]]] = {
     "failed": (),
     "canceled": (),
 }
+
+#: **审核字段必填**（`AGENTS.md` §5 规则 4 的落库位置；**缺一不许登记**）。
+#:
+#: 📌 **这一份是唯一真相源**（登记层与发布层都按它逐条检查 → 规格改了立刻要改这里）。
+#: ⚠️ **`AGENTS.md` §5 规则 4 的六项**逐项在列（审计 **BC2** / **BD2**）：
+#: 来源 URL `source_url` / 获取日期 `source_captured_at` / 授权凭证位置 `license_evidence`
+#: / 审核人 `reviewer` / 审核日期 `reviewed_at` / **版本类型 `version_type`**。
+#: ⚠️ `license`（许可）**不在**那六项里 → 它是**额外**的一项（许可未知不许登记 → 单独拒）。
+REVIEW_FIELDS: Final[tuple[str, ...]] = (
+    "source_url",
+    "source_captured_at",
+    "license_evidence",
+    "reviewer",
+    "reviewed_at",
+    "version_type",
+    "license",
+)
 
 #: `jobs.stage` 的取值机（**有序**；索引 = 阶段序号）。
 STAGES: Final[tuple[str, ...]] = (
@@ -189,6 +207,7 @@ def assert_publishable(material: dict[str, Any]) -> None:
 
     ⚠️ **`license == "unknown"` 不许进可发布状态**（`AGENTS.md` §5.4「今天不记两年后补不上」）：
     许可未知就发布 → 权属链断了才发现 → **必须当场拒绝**。
+    ⚠️ **必查字段 = `REVIEW_FIELDS`**（与登记层**同一份** · 审计 **BD2**）。
 
     :param material: 素材行（字典）
     :raises UnknownLicenseError: 许可未知 / 审核字段缺失时
@@ -199,6 +218,8 @@ def assert_publishable(material: dict[str, Any]) -> None:
             "许可未知（license = unknown）→ 不许进入可发布状态"
             "（AGENTS.md §5.4：来源与授权必须今天记清）"
         )
-    for field in ("source_url", "license", "license_evidence", "reviewer", "reviewed_at"):
+    # ⚠️ **与登记层同一份清单**（审计 **BD2** · P3）：`REVIEW_FIELDS` = 红线六项 + `license`
+    # → 「登记时必填」与「发布前必查」**不许**各写一份（各写一份 = 几层各说各话、都不报错）。
+    for field in REVIEW_FIELDS:
         if not str(material.get(field) or "").strip():
             raise UnknownLicenseError(f"审核字段缺失：{field} → 不许发布")

@@ -310,20 +310,145 @@ def test_the_update_writes_only_the_columns_that_were_provided(tmp_path: Path) -
 
     ⚠️ **反例**：把 SET 子句改回「三列都写」（`status` / `progress` / `error`）
     → `status` 与 `error` 重新出现在 SQL 里 → 本用例**红**。
+
+    ⚠️ **`progress` 也在这一格**（审计 **BD3** · P3）：审计方实测
+    「`progress` 未提供时也把陈旧旧值写回 → **存活**」→ 本用例把**四种组合**都钉住：
+    只给 `progress` / 只给 `stage` / 只给 `error` / 一个都不给。
     """
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
     _seed_job(db_path)
-    statements: list[str] = []
-    with db.session(db_path) as conn:
-        conn.set_trace_callback(statements.append)
-        update_job(conn, "job_race", progress=0.5, now=NOW)
-    updates = [sql for sql in statements if sql.strip().upper().startswith("UPDATE JOBS")]
-    assert len(updates) == 1, f"一次回写应当只发一条 UPDATE：{updates}"
-    sql = updates[0]
+
+    def _update_sql(**kwargs: object) -> str:
+        statements: list[str] = []
+        with db.session(db_path) as conn:
+            conn.set_trace_callback(statements.append)
+            update_job(conn, "job_race", now=NOW, **kwargs)  # type: ignore[arg-type]
+        updates = [sql for sql in statements if sql.strip().upper().startswith("UPDATE JOBS")]
+        assert len(updates) == 1, f"一次回写应当只发一条 UPDATE：{updates}"
+        return updates[0]
+
+    # ① 只给 progress
+    sql = _update_sql(progress=0.5)
     assert "status" not in sql, f"未提供 status 却写了 status 列：{sql}"
     assert "error" not in sql, f"未提供 error 却写了 error 列：{sql}"
     assert "stage" not in sql, f"未提供 stage 却写了 stage 列：{sql}"
+
+    # ② 只给 stage → **progress 也不许出现**（审计 BD3）
+    sql = _update_sql(stage="decoded")
+    assert "progress" not in sql, f"未提供 progress 却写了 progress 列：{sql}"
+    assert "status" not in sql, f"未提供 status 却写了 status 列：{sql}"
+    assert "error" not in sql, f"未提供 error 却写了 error 列：{sql}"
+
+    # ③ 只给 error
+    sql = _update_sql(error="boom")
+    assert "progress" not in sql, f"未提供 progress 却写了 progress 列：{sql}"
+    assert "status" not in sql, f"未提供 status 却写了 status 列：{sql}"
+
+    # ④ 一个都不给 → 只剩 updated_at
+    sql = _update_sql()
+    assert "progress" not in sql, f"未提供 progress 却写了 progress 列：{sql}"
+    assert "status" not in sql, f"未提供 status 却写了 status 列：{sql}"
+    assert "error" not in sql, f"未提供 error 却写了 error 列：{sql}"
+    assert "stage" not in sql, f"未提供 stage 却写了 stage 列：{sql}"
+
+
+def test_every_update_refreshes_the_updated_at_column(tmp_path: Path) -> None:
+    """**每一次回写都必须刷新 `updated_at`**（审计 **BD3** · P3）。
+
+    ⚠️ **为什么它是硬约束**：计划 §6.2 的**崩溃恢复**判据就是
+    「`status='running'` 且 `updated_at` 超过 5 分钟」→ `updated_at` 不刷新
+    → **全部在跑的作业**都被误判为僵死 → **批量重置**。
+
+    ⚠️ **反例**：把 `updated_at` 从 SET 子句里去掉 → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    later = "2026-12-27T13:30:00+00:00"
+    statements: list[str] = []
+    with db.session(db_path) as conn:
+        conn.set_trace_callback(statements.append)
+        update_job(conn, "job_race", progress=0.5, now=later)
+    updates = [sql for sql in statements if sql.strip().upper().startswith("UPDATE JOBS")]
+    assert len(updates) == 1
+    assert "updated_at" in updates[0], f"每次回写都必须刷新 updated_at：{updates[0]}"
+
+    with db.session(db_path) as conn:
+        final = repository.get_job(conn, "job_race")
+    assert final is not None
+    assert final["updated_at"] == later, "updated_at 没有刷新成这次写入的时刻"
+
+
+def test_a_progress_value_outside_the_range_is_refused_by_the_repository(tmp_path: Path) -> None:
+    """**`progress` 的取值域 = 0..1**（审计 **BD3** · P3 · 仓储层**当场拒**）。
+
+    ⚠️ **口径**：计划 §6.2「进度写库：progress 0..1」→ 仓储层**当场拒**越界值
+    （库里另有 CHECK 兜底 → **双层防御**；这一层把**拒绝的时机**钉住）。
+
+    ⚠️ **反例**：把仓储层的取值域检查去掉 → 本用例**红**（只剩库里的 CHECK → 变成 409）。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    with db.session(db_path) as conn, pytest.raises(ValueError, match="progress"):
+        update_job(conn, "job_race", progress=1.5, now=NOW)
+
+    with db.session(db_path) as conn:
+        final = repository.get_job(conn, "job_race")
+    assert final is not None
+    assert final["progress"] == 0.0, "被拒的回写不许留下任何痕迹"
+
+
+def test_a_job_conflict_is_mapped_to_409() -> None:
+    """**`JobConflictError` → HTTP 409**（审计 **BD4** · P3）。
+
+    ⚠️ **为什么要有这条**：并发冲突从 **409** 变成 **500** → 工具前端**无法区分**
+    「这条作业被别人改过了，请刷新」与「服务端炸了」→ 用户只看到一句无意义的「服务器错误」
+    （**不报错** —— 错的是**语义**）。
+
+    ⚠️ **反例**：把 `app.py` 里 `JobConflictError` 的那条映射删掉 → 本用例**红**。
+    """
+    from tool_api.app import _http_error
+
+    error = _http_error(repository.JobConflictError("并发冲突：作业 J1 的 status 已被改动"))
+    assert error.status_code == 409, "并发冲突必须是 409，不是 500"
+
+
+def test_a_stale_status_write_back_is_reported_as_a_conflict(client: TestClient) -> None:
+    """**陈旧 `status` 回写 → HTTP 409**（审计 **BD4** · P3 · **API 层**）。
+
+    ⚠️ **反例**：把 `JobConflictError` 的 409 映射删掉 → 冲突变成 **500** → 本用例**红**。
+    """
+    job = _new_job(client)
+    first = client.patch(
+        f"/api/jobs/{job['id']}",
+        json={"status": "running", "expected_status": "queued"},
+    )
+    assert first.status_code == 200, first.text
+
+    stale = client.patch(
+        f"/api/jobs/{job['id']}",
+        json={"status": "done", "expected_status": "queued"},
+    )
+    assert stale.status_code == 409, f"陈旧回写必须是 409，不是 500：{stale.text}"
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "running"
+
+
+def test_writing_a_status_without_the_expected_old_value_is_refused_by_the_api(
+    client: TestClient,
+) -> None:
+    """**写 `status` 不带 `expected_status` → 400**（审计 **BD1** · P2 · API 层）。
+
+    ⚠️ **反例**：让 API 层「缺了就用现读值兜底」→ 本用例**红**。
+    """
+    job = _new_job(client)
+    response = client.patch(f"/api/jobs/{job['id']}", json={"status": "running"})
+    assert response.status_code == 400, response.text
+    assert "expected_status" in response.json()["detail"]
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "queued"
 
 
 def test_a_stale_status_write_back_from_an_earlier_call_is_refused(tmp_path: Path) -> None:
