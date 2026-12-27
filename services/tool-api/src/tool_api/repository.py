@@ -44,15 +44,18 @@ from .stages import (
     JOB_STATUSES,
     QUEUES,
     STAGES,
+    JobStatusTransitionError,
     StageTransitionError,
     assert_publishable,
     assert_stage_transition,
+    assert_status_transition,
 )
 
 __all__ = [
     "DuplicateMaterialError",
     "JobConflictError",
     "JobNotFoundError",
+    "JobStatusTransitionError",
     "MaterialNotFoundError",
     "ReviewFieldMissingError",
     "claim_next_job",
@@ -65,6 +68,7 @@ __all__ = [
     "list_materials",
     "list_requests",
     "list_settings",
+    "recover_stale_jobs",
     "register_material",
     "set_material_status",
     "set_setting",
@@ -239,6 +243,7 @@ def update_job(
     stage: str | None = None,
     progress: float | None = None,
     status: str | None = None,
+    expected_status: str | None = None,
     error: _Unset | str | None = UNSET,
     now: str,
 ) -> dict[str, Any]:
@@ -254,27 +259,42 @@ def update_job(
     | 参数 | 未提供 | 显式提供 |
     |---|---|---|
     | `stage` | **不写 stage 列** | 写 + **比较并交换**（`WHERE … AND stage = <旧值>`） |
-    | `status` | **不写 status 列** | 写 + **比较并交换**（`WHERE … AND status = <旧值>`） |
-    | `progress` | **不写 progress 列** | 写 |
+    | `status` | **不写 status 列** | 写 + **比较并交换**（`WHERE … AND status = <期望旧值>`） |
+    | `progress` | **不写 progress 列** | 写（取值域 `0..1`） |
     | `error` | **不写 error 列**（哨兵 `UNSET`） | 写（**显式 `None` = 清空** · 审计 **BA5**） |
     | `updated_at` | —— | **总是**写（= 本次写入的时刻，**不是**读出来的旧值） |
 
-    ⚠️ **比较并交换的落点**（审计 **BA4** / **BC1**）：`stage` 与 `status` 是**会被并发改动**的
-    状态列 → 写它们时 WHERE **带旧值条件** + **检查受影响行数** → 并发下影响 **0 行**
+    ⚠️ **比较并交换的落点**（审计 **BA4** / **BC1** / **BD1**）：
+    `stage` 与 `status` 是**会被并发改动**的状态列 → 写它们时 WHERE **带旧值条件**
+    + **检查受影响行数** → 并发下影响 **0 行**
     → **当场拒绝**（`stage` → `StageTransitionError`；`status` → `JobConflictError`），
     **不许静默覆盖**、**不许把别人的推进成果写回旧值**。
+
+    ⚠️ **`status` 的比较基准 =「调用方读到的旧值」**（审计 **BD1** · P2 · **本版的要害**）：
+    旧写法的 WHERE 里的旧值取自**函数自己那一刻的读** → 那是**函数内窄窗**的 CAS
+    → 对「**调用方跨调用间隙持有的陈旧 `status`」**零防护
+    → `status` 从 `running` **倒退**到 `queued` → **同一条作业被两个 worker 同时持有**；
+    并发的**取消**被 worker 的回写**静默覆盖**成 `done`（**都不报错**）。
+    → 本版要求调用方**带上它读到的旧值** `expected_status`（**没带就不许写 `status`**）
+    → WHERE 用**调用方的旧值** → **陈旧的回写当场被拒**（影响 0 行 → `JobConflictError`）。
+    ⚠️ **不许用函数现读值兜底**（那就是旧写法）→ 缺 `expected_status` = **当场拒**（`ValueError`）。
+    ⚠️ **再叠一层单调状态机**（`assert_status_transition` · 审计 **BD1** 的推荐）：
+    「**哪些迁移合法**」与「**谁在什么时候看到的什么**」是两件事 → 两层都守。
+    （终态 `done` / `failed` / `canceled` **一旦写入就不许被覆盖**。）
 
     :param conn: 数据库连接
     :param job_id: 作业 id
     :param stage: 目标 stage（`None` = **不写 stage 列**）
     :param progress: 进度（0 ~ 1 · `None` = **不写 progress 列**）
     :param status: 目标状态（`None` = **不写 status 列**）
+    :param expected_status: **调用方读到的旧 `status`**（写 `status` 时**必填** · 审计 **BD1**）
     :param error: 错误信息（**未提供** = 不改 · **显式 \`None\`** = 清空 · 审计 **BA5**）
     :param now: 更新时间戳（**由调用方注入**）
     :returns: 更新后的作业行
     :raises JobNotFoundError: 作业不存在时
     :raises StageTransitionError: stage 跳级 / 回退 / **并发冲突**时
-    :raises JobConflictError: `status` 的**陈旧回写**被拒时（审计 **BC1**）
+    :raises JobConflictError: `status` 的**陈旧回写**被拒时（审计 **BC1** / **BD1**）
+    :raises JobStatusTransitionError: `status` 的**迁移不合法**时（审计 **BD1**）
     """
     current = get_job(conn, job_id)
     if current is None:
@@ -299,14 +319,32 @@ def update_job(
     if status is not None:
         if status not in JOB_STATUSES:
             raise ValueError(f"status 不合法：{status!r}")
+        # ⚠️ **比较基准必须是「调用方读到的旧值」**（审计 **BD1** · P2）：
+        # 旧写法拿**函数自己那一刻的读**当基准 → 只挡住「函数内那一瞬」的并发
+        # → 跨调用间隙的陈旧回写**照样被接受** → `status` 倒退 → 同一个作业被两个 worker 持有。
+        if expected_status is None:
+            raise ValueError(
+                "写 status 必须带 expected_status（调用方读到的旧值）"
+                "（审计 BD1：比较的基准必须是调用方看到的旧值，"
+                "不许用函数现读值兜底 —— 那是窄窗 CAS）"
+            )
+        if expected_status not in JOB_STATUSES:
+            raise ValueError(f"expected_status 不合法：{expected_status!r}")
+        # ⚠️ **单调状态机**（审计 **BD1** 的推荐 · 与 CAS 叠加）：
+        # 「哪些迁移合法」与「谁在什么时候看到的什么」是两件事 → 两层都守。
+        # （终态一旦写入就不许被覆盖；`running → queued` 只许走显式的崩溃恢复入口。）
+        assert_status_transition(expected_status, status)
         set_clauses.append("status = ?")
         set_params.append(status)
-        # ⚠️ **比较并交换**（审计 **BC1**）：WHERE 带**旧 status**
-        # → 「拿旧值回写」的写者**影响 0 行** → **当场拒绝**（不许把状态写回旧值）。
+        # ⚠️ **比较并交换**（审计 **BC1** / **BD1**）：WHERE 带**调用方的期望旧 status**
+        # → 「拿陈旧旧值回写」的写者**影响 0 行** → **当场拒绝**（不许把状态写回旧值）。
         where_clauses.append("status = ?")
-        where_params.append(current["status"])
+        where_params.append(expected_status)
 
     if progress is not None:
+        # ⚠️ **取值域 = 0..1**（计划 §6.2「进度写库：progress 0..1」）→ 仓储层**当场拒**。
+        if not 0.0 <= progress <= 1.0:
+            raise ValueError(f"progress 越界：{progress!r}（取值域 = 0..1 · 计划 §6.2）")
         set_clauses.append("progress = ?")
         set_params.append(progress)
 
@@ -326,7 +364,9 @@ def update_job(
         (*set_params, *where_params),
     )
     if cursor.rowcount == 0:
-        _raise_write_conflict(conn, job_id, current, stage=stage, status=status)
+        _raise_write_conflict(
+            conn, job_id, current, stage=stage, status=status, expected_status=expected_status
+        )
 
     updated = get_job(conn, job_id)
     assert updated is not None
@@ -340,17 +380,23 @@ def _raise_write_conflict(
     *,
     stage: str | None,
     status: str | None,
+    expected_status: str | None,
 ) -> None:
     """**回写影响 0 行** → 判定原因并抛错（**不许静默覆盖**）。
 
     ⚠️ **为什么要有这一层**：`UPDATE … WHERE id = ? AND <旧值> = ?` 影响 0 行有**两种**原因
     （**作业没了** / **旧值已被别人改掉**）→ 两者**语义不同** → 不许都报同一个错。
 
+    ⚠️ **`status` 的比较基准 = 调用方的 `expected_status`**（审计 **BD1**）：
+    **不是**函数自己那一刻读到的 `current["status"]` → 否则报出来的信息会**掩盖**真正的成因
+    （调用方拿着的是**更早**的旧值 → 它才是那个被拒的前提）。
+
     :param conn: 数据库连接
     :param job_id: 作业 id
     :param current: 回写**前**读到的那一行
     :param stage: 本次回写指定的 stage（`None` = 未提供）
     :param status: 本次回写指定的状态（`None` = 未提供）
+    :param expected_status: **调用方读到的旧状态**（写 `status` 时必填 · 审计 **BD1**）
     :raises JobNotFoundError: 作业不存在时
     :raises StageTransitionError: `stage` 已被别的写者改动时
     :raises JobConflictError: `status` 已被别的写者改动时
@@ -364,11 +410,11 @@ def _raise_write_conflict(
             f"（本次期望的旧 stage = {current['stage']!r}）→ 本次回写被拒"
             "（审计 BA4：并发回退必须被拒，不许静默覆盖）"
         )
-    if status is not None and latest["status"] != current["status"]:
+    if status is not None and expected_status is not None and latest["status"] != expected_status:
         raise JobConflictError(
             f"并发冲突：作业 {job_id} 的 status 已被别的写者改动"
-            f"（本次期望的旧 status = {current['status']!r}，库里现在是 {latest['status']!r}）"
-            "→ 本次回写被拒（审计 BC1：陈旧回写必须被拒，不许把状态写回旧值）"
+            f"（本次期望的旧 status = {expected_status!r}，库里现在是 {latest['status']!r}）"
+            "→ 本次回写被拒（审计 BD1：陈旧回写必须被拒，不许把状态写回旧值）"
         )
     raise JobConflictError(f"并发冲突：作业 {job_id} 的回写影响 0 行 → 本次回写被拒")
 
@@ -410,6 +456,40 @@ def claim_next_job(
         raise
     conn.execute("COMMIT")
     return _row_to_dict(row)
+
+
+def recover_stale_jobs(
+    conn: sqlite3.Connection,
+    *,
+    queue: str,
+    stale_before: str,
+    now: str,
+) -> list[str]:
+    """**崩溃恢复**：把「僵死」的 `running` 作业重置为 `queued`（计划 §6.2）。
+
+    ⚠️ **这是 `running → queued` 的唯一合法入口**（审计 **BD1** · P2）：
+    「`status` 一律不许倒退」是**错的守卫** —— 崩溃恢复**合法地**要退回 `queued`
+    （保留 `stage`，从该 stage 续跑）→ 所以把它**显式化成独立入口**
+    → 普通回写（`update_job`）**永远不许**把 `running` 写回 `queued`。
+    ⚠️ **判据 = 计划 §6.2 的那一句**：「进程启动时把 `status='running'` 且
+    `updated_at` 超过 5 分钟的 job 重置为 `queued`」→ 这里用**调用方算好的**
+    `stale_before`（时刻**字符串** · ISO 8601 · 同一时区口径下字典序 = 时间序）。
+
+    :param conn: 数据库连接
+    :param queue: 要恢复的队列（`inference` / `export`）
+    :param stale_before: **僵死判据**（`updated_at` 早于它的 `running` 作业算僵死）
+    :param now: 更新时间戳（**由调用方注入**）
+    :returns: 被重置的作业 id 列表
+    """
+    if queue not in QUEUES:
+        raise ValueError(f"queue 不合法：{queue!r}（取值机 = {QUEUES}）")
+    rows = conn.execute(
+        "UPDATE jobs SET status = 'queued', updated_at = ?"
+        " WHERE status = 'running' AND queue = ? AND updated_at <= ?"
+        " RETURNING id",
+        (now, queue, stale_before),
+    ).fetchall()
+    return [str(row["id"]) for row in rows]
 
 
 def register_material(

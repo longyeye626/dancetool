@@ -98,11 +98,18 @@ class JobOut(BaseModel):
 
 
 class JobProgressUpdate(BaseModel):
-    """**回写作业状态与进度**的请求体（**stage 机在这里生效**）。"""
+    """**回写作业状态与进度**的请求体（**stage 机在这里生效**）。
+
+    ⚠️ **写 `status` 必须带 `expected_status`**（审计 **BD1** · P2）：
+    它是**调用方读到的旧值** → 回写的**比较基准** → 跨调用间隙的陈旧回写**当场被拒**
+    （否则 `status` 可从 `running` 倒退到 `queued` → **同一条作业被两个 worker 同时持有**）。
+    """
 
     stage: StageName | None = None
     progress: float | None = Field(default=None, ge=0, le=1)
     status: JobStatusName | None = None
+    # ⚠️ **期望旧值**（写 `status` 时必填 · 审计 **BD1**）—— 缺它 → **400**（当场拒）。
+    expected_status: JobStatusName | None = None
     # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）：路由层用 `model_fields_set` 区分
     # → `{"error": null}` = **清空**；**没写 `error`** = **不改**。
     error: str | None = None

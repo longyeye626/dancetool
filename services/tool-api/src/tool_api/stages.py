@@ -17,6 +17,13 @@
 守着；**并发**下的保护靠**比较并交换**（`repository.update_job` 的
 `UPDATE … WHERE id = ? AND stage = ?` + **检查受影响行数**）→ 并发回退**当场被拒**
 （**影响 0 行** → 抛 `StageTransitionError`），**不许静默覆盖**。
+
+**status 机（单调状态机 · 审计 **BD1** · P2）**：`jobs.status` 只许沿**合法方向**迁移
+→ `done` / `failed` / `canceled` 是**终态**（**一旦写入就不许被后来的回写覆盖**）
+→ 并发的「取消」不许被 worker 的终态回写静默改成 `done`。
+⚠️ **`running → queued` 是唯一被例外的迁移**（计划 §6.2 的**崩溃恢复**合法地要退回 `queued`）
+→ 它**只许**走**显式的独立入口**（`repository.recover_stale_jobs`）
+→ 「status 一律不许倒退」是**错的守卫**（审计 BD1 的提醒）→ 所以这里放行那一条、其余全拒。
 """
 
 from __future__ import annotations
@@ -25,13 +32,16 @@ from typing import Any, Final
 
 __all__ = [
     "JOB_STATUSES",
+    "JOB_STATUS_TRANSITIONS",
     "MATERIAL_STATUSES",
     "QUEUES",
     "STAGES",
+    "JobStatusTransitionError",
     "StageTransitionError",
     "UnknownLicenseError",
     "assert_publishable",
     "assert_stage_transition",
+    "assert_status_transition",
     "next_stage",
     "stage_index",
 ]
@@ -41,6 +51,23 @@ QUEUES: Final[tuple[str, ...]] = ("inference", "export")
 
 #: `jobs.status` 的取值机。
 JOB_STATUSES: Final[tuple[str, ...]] = ("queued", "running", "done", "failed", "canceled")
+
+#: `jobs.status` 的**合法迁移**（**单调状态机** · 审计 **BD1** · P2）。
+#:
+#: 📌 **为什么要有这一层**：`status` 的「比较并交换」若只用**函数自己现读的旧值**当基准
+#: → 对「**调用方跨调用间隙持有的陈旧 `status`」**零防护
+#: → `status` 从 `running` **倒退**到 `queued` → **同一条作业被两个 worker 同时持有**
+#: → 并发的**取消**被 worker 的回写**静默覆盖**成 `done`（**都不报错**）。
+#:
+#: ⚠️ **`running → queued` 不在这里**：它是**崩溃恢复**（计划 §6.2）合法要的迁移
+#: → **只许**走**显式的独立入口**（`repository.recover_stale_jobs`）。
+JOB_STATUS_TRANSITIONS: Final[dict[str, tuple[str, ...]]] = {
+    "queued": ("running", "failed", "canceled"),
+    "running": ("done", "failed", "canceled"),
+    "done": (),
+    "failed": (),
+    "canceled": (),
+}
 
 #: `jobs.stage` 的取值机（**有序**；索引 = 阶段序号）。
 STAGES: Final[tuple[str, ...]] = (
@@ -65,6 +92,15 @@ MATERIAL_STATUSES: Final[tuple[str, ...]] = (
 
 class StageTransitionError(ValueError):
     """**stage 跳级 / 回退** → 拒绝（不静默改写）。"""
+
+
+class JobStatusTransitionError(RuntimeError):
+    """**`jobs.status` 的迁移不合法** → 拒绝（不静默改写 · 审计 **BD1** · P2）。
+
+    ⚠️ **谁抛它**：`repository.update_job` 的**单调状态机**（`assert_status_transition`）。
+    典型场景 = 把**终态**（`done` / `failed` / `canceled`）覆盖成别的状态
+    → **取消被静默改写** = 用户点的是「取消」、界面上却显示「已完成」（**不报错**）。
+    """
 
 
 class UnknownLicenseError(ValueError):
@@ -116,6 +152,35 @@ def assert_stage_transition(current: str, target: str) -> None:
     raise StageTransitionError(
         f"stage 不许跳级：{current!r} → {target!r}"
         f"（必须一格一格走：{current!r} → {next_stage(current)!r}）"
+    )
+
+
+def assert_status_transition(current: str, target: str) -> None:
+    """断言 `jobs.status` 的迁移**合法**（**单调状态机** · 审计 **BD1** · P2）。
+
+    ⚠️ **它守的是「哪些迁移合法」**，不是「谁在什么时候看到的什么」
+    → 后者由 `repository.update_job` 的**比较并交换**（基准 = **调用方读到的旧值**）守。
+    两者**叠加**：CAS 挡住「基于陈旧前提的写」，状态机挡住「语义上非法的迁移」。
+
+    ⚠️ **同状态 = 允许**（幂等重写不算非法迁移）。
+
+    :param current: **当前**状态（调用方读到的旧值）
+    :param target: 目标状态
+    :raises JobStatusTransitionError: 迁移不合法时（**终态被覆盖** / `running → queued` 等）
+    :raises ValueError: `current` 不在取值机里时
+    """
+    if current == target:
+        return
+    if current not in JOB_STATUS_TRANSITIONS:
+        raise ValueError(f"status 不合法：{current!r}（取值机 = {JOB_STATUSES}）")
+    allowed = JOB_STATUS_TRANSITIONS[current]
+    if target in allowed:
+        return
+    legal = "、".join(allowed) if allowed else "（终态 · 不许再改）"
+    raise JobStatusTransitionError(
+        f"status 不许迁移：{current!r} → {target!r}（合法迁移 = {legal}）"
+        "（审计 BD1：状态只许沿合法方向走；"
+        "『running → queued』只许走显式的崩溃恢复入口 repository.recover_stale_jobs）"
     )
 
 

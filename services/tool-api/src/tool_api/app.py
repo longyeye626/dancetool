@@ -46,7 +46,7 @@ from .models import (
     SettingPut,
     TakedownResult,
 )
-from .stages import StageTransitionError, UnknownLicenseError
+from .stages import JobStatusTransitionError, StageTransitionError, UnknownLicenseError
 
 __all__ = ["API_VERSION", "create_app", "run"]
 
@@ -97,8 +97,13 @@ def _http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, StageTransitionError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, JobStatusTransitionError):
+        # ⚠️ **status 迁移不合法也要有语义**（审计 **BD1** · P2）：
+        # 「把终态（done / failed / canceled）覆盖成别的状态」被拒
+        # → **409**（**不是** 500 · **不是**静默覆盖）。
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, repository.JobConflictError):
-        # ⚠️ **并发冲突也要有语义**（审计 **BC1** · P2）：「拿旧 status 回写」被拒
+        # ⚠️ **并发冲突也要有语义**（审计 **BC1** / **BD1** · P2）：「拿陈旧 status 回写」被拒
         # → **409**（**不是** 500 · **不是**静默覆盖）。
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, sqlite3.IntegrityError):
@@ -207,6 +212,9 @@ def create_app(
                     stage=body.stage,
                     progress=body.progress,
                     status=body.status,
+                    # ⚠️ **比较基准 = 调用方读到的旧 status**（审计 **BD1** · P2）：
+                    # 客户端**必须**带上它读到的旧值 → 跨调用间隙的陈旧回写**当场被拒**。
+                    expected_status=body.expected_status,
                     # ⚠️ **「未提供」≠「显式 null」**（审计 **BA5**）→ 显式 null = **清空**。
                     error=(body.error if "error" in body.model_fields_set else repository.UNSET),
                     now=_now(request),
