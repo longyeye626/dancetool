@@ -719,12 +719,15 @@ def test_the_eight_count_boundary_is_the_group_start_in_both_the_spec_and_the_pl
             break
         plan_block.append(line)
 
-    for text, name in (("\n".join(spec_block), "规格"), ("\n".join(plan_block), "计划")):
+    for block, name in ((spec_block, "规格"), (plan_block, "计划")):
+        text = "\n".join(block)
         assert "8 拍边界" in text, f"{name}里没有「8 拍边界」"
         assert "起点" in text, f"{name}里没有写「每个 8 拍组的起点」"
-        if "动作能量突变" in text:
-            assert "v1 不做" in text or "留待 **T18-B2**" in text, (
-                f"{name}提到了「动作能量突变」却没登记成 v1 不做 → 悬空承诺"
+        for line in block:
+            if "动作能量突变" not in line:
+                continue
+            assert "v1 不做" in line or "留待 **T18-B2**" in line, (
+                f"{name}提到了「动作能量突变」却没在**同一句**登记成 v1 不做 → 悬空承诺：{line}"
             )
 
     eight_count_rows = [line for line in plan_lines if line.strip().startswith("| 8 拍边界 |")]
@@ -732,3 +735,25 @@ def test_the_eight_count_boundary_is_the_group_start_in_both_the_spec_and_the_pl
     assert "动作能量突变" not in eight_count_rows[0], (
         "计划 §10.1 的「8 拍边界」行不许承诺「动作能量突变」（v1 不做）"
     )
+
+
+def test_the_plan_marks_the_landed_tasks_as_done() -> None:
+    """**附录 B 的完成标记**必须与实际落地一致（第五十一轮 **AX6**）。
+
+    ⚠️ **为什么这条要紧**：条目仍写「未落地」→ 读的人（或下一棒代理）**会以为
+    **还没做** → **可能重复施工**；反过来写「已落地」而实际没做 = 更坏。
+
+    ⚠️ **判据分型**：**拒绝型**（那两行的勾选框不许是「未勾选」）。
+
+    **若把附录 B 的 `[x] T18-A` / `[x] T18-B1` 改回 `[ ]`**，这条立刻变红。
+    """
+    lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+
+    for task in ("T18-A", "T18-B1"):
+        rows = [
+            line
+            for line in lines
+            if line.startswith(f"[ ] {task} ") or line.startswith(f"[x] {task} ")
+        ]
+        assert len(rows) == 1, f"附录 B 的 {task} 条目应恰好一行：{rows}"
+        assert rows[0].startswith("[x] "), f"附录 B 的 {task} 已落地 → 勾选框必须是 [x]：{rows[0]}"

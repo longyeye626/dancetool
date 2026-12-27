@@ -173,11 +173,47 @@ def test_no_source_file_carries_an_experimental_node_flag() -> None:
     assert offenders == [], f"源码里不许出现实验性 node 标志：{offenders}"
 
 
+def _subprocess_module_bindings(tree: ast.AST) -> set[str]:
+    """列出**绑定到 subprocess 模块**的名字（`import subprocess` / `import subprocess as x`）。
+
+    ⚠️ **为什么要连别名一起收**：`import subprocess as sp` 之后写 `sp.run([...])`
+    → 只认字面量 `subprocess` 的判据**会漏掉它**（审计实测的「变异存活」同族）。
+
+    :param tree: 已解析的语法树
+    :returns: 绑定名字集合
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    names.add(alias.asname or "subprocess")
+    return names
+
+
+def _subprocess_function_bindings(tree: ast.AST) -> set[str]:
+    """列出**直接从 subprocess 导入的函数名**（`from subprocess import run`）。
+
+    :param tree: 已解析的语法树
+    :returns: 函数名集合
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                names.add(alias.asname or alias.name)
+    return names
+
+
 def test_every_node_invocation_goes_through_the_shared_runner() -> None:
     """**入口级守卫**：测试树里**所有** node 调用点**必须**走共享入口 `run_probe`。
 
     ⚠️ **为什么这条最要紧**：共享入口**才是**断言「不许用实验性标志」的地方
     → 谁绕开它（自己起一份 node 参数），谁就**不受那条断言保护**。
+
+    ⚠️ **覆盖面（第五十一轮 AX3 实测后的加固）**：判据**连别名一起收**
+    （`import subprocess as sp` → `sp.run([...])` / `from subprocess import run`）
+    → **绕过共享入口**的各种写法都被抓住。
 
     **若有人自己起一份 node 参数**，这条立刻变红。
     """
@@ -187,16 +223,19 @@ def test_every_node_invocation_goes_through_the_shared_runner() -> None:
             # 📌 **共享入口自己**是**唯一**允许起 node 的地方（它就是那条断言的所在地）。
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        modules = _subprocess_module_bindings(tree)
+        functions = _subprocess_function_bindings(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            if not (
+            is_subprocess_call = (
                 isinstance(func, ast.Attribute)
                 and func.attr in {"run", "Popen", "check_output", "call"}
                 and isinstance(func.value, ast.Name)
-                and func.value.id == "subprocess"
-            ):
+                and func.value.id in modules
+            ) or (isinstance(func, ast.Name) and func.id in functions)
+            if not is_subprocess_call:
                 continue
             if not node.args or not isinstance(node.args[0], ast.List):
                 continue

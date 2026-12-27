@@ -782,3 +782,50 @@ def test_the_geometric_facing_agrees_with_the_pipeline_facing(tmp_path: Path) ->
         if geometric is None or facing is None:
             continue
         assert facing == pytest.approx(geometric, abs=1e-9)
+
+
+def test_the_m_c1_note_never_claims_that_the_mutation_ever_survived() -> None:
+    """**M-C1 的登记口径**必须写「从未在全套里存活过」（第五十一轮 **AX4**）。
+
+    ⚠️ **为什么这条要紧**：实施方原先写「首轮的 M-C1 **曾「存活」**」→ 读者会得出
+    「守门曾经失守，靠改夹具补上」的印象 → **会白花一轮工**去查一个不存在的洞。
+    **事实是**：那条变异**从未在全套里绿过**（既有的
+    `tests/test_transform.py::test_hip_height_varies_per_frame` **一直是红的**）。
+
+    ⚠️ **判据分型**：**拒绝型**（那句误导性的表述不许出现在实施方自己的登记里）。
+
+    **若把实施记录里的 M-C1 注记改回「曾「存活」」**（且不写明它已被更正），
+    这条立刻变红。
+    """
+    plan_lines = (ROOT / "后台工具实施计划.md").read_text(encoding="utf-8").splitlines()
+    audit_lines = (ROOT / "AUDIT.md").read_text(encoding="utf-8").splitlines()
+
+    def _section(lines: list[str], start: str, end_prefix: str) -> list[str]:
+        begin = next((i for i, line in enumerate(lines) if line.startswith(start)), None)
+        assert begin is not None, f"找不到章节：{start}"
+        block: list[str] = []
+        for line in lines[begin:]:
+            if block and line.startswith(end_prefix):
+                break
+            block.append(line)
+        return block
+
+    plan_block = _section(
+        plan_lines,
+        "### ✅ AW1 ~ AW3 + T18-B1 实施记录",
+        "### ✅ 同步记录",
+    )
+    audit_block = _section(
+        audit_lines,
+        "## 附录 II：",
+        "## 0.69",
+    )
+
+    for block, name in ((plan_block, "计划"), (audit_block, "AUDIT 附录 II")):
+        text = "\n".join(block)
+        assert "从未存活" in text, f"{name}的 M-C1 注记必须写「从未在全套里存活过」"
+        for line in block:
+            if "曾存活" in line or "曾「存活」" in line:
+                assert "不准确" in line or "不精确" in line, (
+                    f"{name}的 M-C1 注记不许声称那条变异「曾存活」：{line}"
+                )
