@@ -35,7 +35,13 @@ from pipeline.store import (
     validate_material_id,
 )
 
-from .stages import QUEUES, STAGES, assert_publishable, assert_stage_transition
+from .stages import (
+    QUEUES,
+    STAGES,
+    StageTransitionError,
+    assert_publishable,
+    assert_stage_transition,
+)
 
 __all__ = [
     "DuplicateMaterialError",
@@ -187,33 +193,59 @@ def update_job(
 
     ⚠️ **不许跳级 / 不许回退** → 抛 `StageTransitionError`（由 API 层转成 409）。
 
+    ⚠️ **并发口径**（审计 **BA4** · TOCTOU）：**stage 机在并发下也必须成立** →
+
+    * `stage` **未指定** → **不写 stage 列**（只写进度 / 状态 / 错误 / 时间戳）
+      → 「读到旧 stage 的写者」**不会**把别人的推进成果写回旧值（= **回退**）；
+    * `stage` **指定** → UPDATE 的 WHERE **带 stage 条件**（**比较并交换**）
+      → 并发下影响 **0 行** → **当场拒绝**（抛 `StageTransitionError`），**不许静默覆盖**。
+
     :param conn: 数据库连接
     :param job_id: 作业 id
-    :param stage: 目标 stage（`None` = 不改）
+    :param stage: 目标 stage（`None` = **不写 stage 列**）
     :param progress: 进度（0 ~ 1）
     :param status: 目标状态
     :param error: 错误信息
     :param now: 更新时间戳（**由调用方注入**）
     :returns: 更新后的作业行
     :raises JobNotFoundError: 作业不存在时
-    :raises StageTransitionError: stage 跳级 / 回退时
+    :raises StageTransitionError: stage 跳级 / 回退 / **并发冲突**时
     """
     current = get_job(conn, job_id)
     if current is None:
         raise JobNotFoundError(f"作业不存在：{job_id}")
-    if stage is not None and stage != current["stage"]:
-        assert_stage_transition(str(current["stage"]), stage)
-    if stage is not None and stage not in STAGES:
-        raise ValueError(f"stage 不合法：{stage!r}")
-    next_stage_value = current["stage"] if stage is None else stage
     next_progress = current["progress"] if progress is None else progress
     next_status = current["status"] if status is None else status
     next_error = current["error"] if error is None else error
-    conn.execute(
-        "UPDATE jobs SET stage = ?, progress = ?, status = ?, error = ?, updated_at = ?"
-        " WHERE id = ?",
-        (next_stage_value, next_progress, next_status, next_error, now, job_id),
-    )
+    if stage is None:
+        # ⚠️ **stage 未指定 → 根本不写 stage 列**（审计 **BA4** · TOCTOU）：
+        # 旧写法把「读到的旧 stage」一起写回去 → 并发下**别的写者刚推进的 stage 被写回旧值**
+        # → **stage 回退**（状态标签与事实不符 = 审计 AF3 / Y8 同族）→ **不报错**。
+        # 这里只写「进度 / 状态 / 错误 / 时间戳」→ 并发推进**不会被覆盖**。
+        cursor = conn.execute(
+            "UPDATE jobs SET progress = ?, status = ?, error = ?, updated_at = ? WHERE id = ?",
+            (next_progress, next_status, next_error, now, job_id),
+        )
+        if cursor.rowcount == 0:
+            raise JobNotFoundError(f"作业不存在：{job_id}")
+    else:
+        if stage not in STAGES:
+            raise ValueError(f"stage 不合法：{stage!r}")
+        if stage != current["stage"]:
+            assert_stage_transition(str(current["stage"]), stage)
+        # ⚠️ **比较并交换**（审计 **BA4**）：UPDATE 的 WHERE **带 stage 条件**
+        # → 并发下「读到旧 stage 的那个写者」**影响 0 行** → **当场拒绝**（不许静默覆盖）。
+        cursor = conn.execute(
+            "UPDATE jobs SET stage = ?, progress = ?, status = ?, error = ?, updated_at = ?"
+            " WHERE id = ? AND stage = ?",
+            (stage, next_progress, next_status, next_error, now, job_id, current["stage"]),
+        )
+        if cursor.rowcount == 0:
+            raise StageTransitionError(
+                f"并发冲突：作业 {job_id} 的 stage 已被别的写者改动"
+                f"（本次期望的旧 stage = {current['stage']!r}）→ 本次回写被拒"
+                "（审计 BA4：并发回退必须被拒，不许静默覆盖）"
+            )
     updated = get_job(conn, job_id)
     assert updated is not None
     return updated

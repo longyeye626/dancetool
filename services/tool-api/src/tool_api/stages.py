@@ -12,6 +12,11 @@
 **stage 机（不许跳级 / 不许回退）**：一条素材分多阶段，崩溃后要知道从哪继续
 → **阶段只能一格一格往前挪**。跳级 = 假装做完没做的事；回退 = 状态标签与事实不符
 （审计 **AF3 / Y8** 同族）→ 两者都**拒绝**（抛错，不静默改写）。
+
+⚠️ **并发下同样成立**（审计 **BA4** · TOCTOU）：**单次调用内**由 `assert_stage_transition`
+守着；**并发**下的保护靠**比较并交换**（`repository.update_job` 的
+`UPDATE … WHERE id = ? AND stage = ?` + **检查受影响行数**）→ 并发回退**当场被拒**
+（**影响 0 行** → 抛 `StageTransitionError`），**不许静默覆盖**。
 """
 
 from __future__ import annotations

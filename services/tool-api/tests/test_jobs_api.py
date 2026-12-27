@@ -2,11 +2,26 @@
 
 ⚠️ **stage 机是「不许跳级 / 不许回退」**（方案 §5.4「崩溃后要知道从哪继续」）：
 跳级 = 假装做完没做的事；回退 = 状态标签与事实不符 → 两者都**拒绝**。
+
+⚠️ **并发下同样成立**（审计 **BA4** · TOCTOU）：并发回写**不许**把 stage 写回旧值
+（→ **比较并交换**：`UPDATE … WHERE id = ? AND stage = ?` + 检查受影响行数）。
+本文件的两个并发用例用**可复现的读写交错**（不靠运气）→ 顺序错 → **必红**。
 """
 
 from __future__ import annotations
 
+import sqlite3
+import threading
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
+from tool_api import db, repository
+from tool_api.repository import create_job, update_job
+from tool_api.stages import StageTransitionError
+
+#: 固定时间戳（回写只写 `updated_at` → 用它做断言）。
+NOW: str = "2026-12-27T12:00:00+00:00"
 
 
 def _new_job(client: TestClient, queue: str = "inference") -> dict[str, object]:
@@ -102,3 +117,158 @@ def test_a_progress_value_outside_the_range_is_refused(client: TestClient) -> No
     """**进度越界 → 拒绝**（0 ~ 1 是取值机的一部分）。"""
     job = _new_job(client)
     assert client.patch(f"/api/jobs/{job['id']}", json={"progress": 1.5}).status_code == 422
+
+
+def _seed_job(db_path: Path, job_id: str = "job_race") -> None:
+    """建一条作业（`stage = imported`）。
+
+    :param db_path: 库文件
+    :param job_id: 作业 id
+    """
+    with db.session(db_path) as conn:
+        create_job(
+            conn,
+            job_id=job_id,
+            title="样例",
+            source_kind="url",
+            source="https://example.com/clip",
+            queue="inference",
+            out_dir=f"jobs/{job_id}",
+            now=NOW,
+        )
+
+
+class _PausedReader:
+    """把某个线程的「读作业」**卡住** → 制造**可复现**的读写交错（不靠运气）。
+
+    ⚠️ **为什么要它**：并发探针若靠「两个线程同时跑」的运气 → 顺序不定 →
+    用例**时而红时而绿** → 等于没有守门。这里让写者**读完就停**，
+    由主线程**确定性地**插进另一个写者 → 交错顺序**每次都一样**。
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """接管 `repository.get_job`（只在目标线程里卡住**第一次**读）。
+
+        :param monkeypatch: pytest 的 monkeypatch 夹具
+        """
+        self._reached = threading.Event()
+        self._release = threading.Event()
+        self._target: threading.Thread | None = None
+        real_get_job = repository.get_job
+
+        def patched(conn: sqlite3.Connection, job_id: str) -> dict[str, object] | None:
+            row = real_get_job(conn, job_id)
+            in_target = self._target is not None and threading.current_thread() is self._target
+            if in_target and not self._reached.is_set():
+                self._reached.set()
+                assert self._release.wait(timeout=10), "写者没有被释放（测试卡住了）"
+            return row
+
+        monkeypatch.setattr(repository, "get_job", patched)
+
+    def pause(self, thread: threading.Thread) -> None:
+        """指定要卡住哪个线程。
+
+        :param thread: 目标线程
+        """
+        self._target = thread
+
+    def wait_until_read(self) -> None:
+        """等目标线程读完那一行。"""
+        assert self._reached.wait(timeout=10), "写者没有读到作业行"
+
+    def release(self) -> None:
+        """放行目标线程。"""
+        self._release.set()
+
+
+def test_a_stale_write_back_cannot_regress_the_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**并发回写不许把 stage 写回旧值**（审计 **BA4** · TOCTOU）。
+
+    ⚠️ **反例**：把「`stage` 未指定时也把读到的旧 stage 写回去」的旧写法放回来
+    → 卡住的写者手里是 `'decoded'` → 它写回时**盖掉**别人刚推进的 `'beats_done'`
+    → **stage 回退**（状态标签与事实不符）→ 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+    with db.session(db_path) as conn:
+        update_job(conn, "job_race", stage="decoded", now=NOW)
+
+    reader = _PausedReader(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def writer() -> None:
+        connection = db.connect(db_path)
+        try:
+            outcome["job"] = update_job(connection, "job_race", progress=0.5, now=NOW)
+        except Exception as exc:  # 记下来给断言看
+            outcome["error"] = exc
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=writer)
+    reader.pause(thread)
+    thread.start()
+    reader.wait_until_read()
+
+    # 另一个写者先把 stage 推进一格（卡住的写者手里**还是旧值** `'decoded'`）
+    with db.session(db_path) as conn:
+        update_job(conn, "job_race", stage="beats_done", now=NOW)
+
+    reader.release()
+    thread.join(timeout=30)
+    assert not thread.is_alive(), "写者线程没结束"
+
+    with db.session(db_path) as conn:
+        final = repository.get_job(conn, "job_race")
+    assert final is not None
+    assert final["stage"] == "beats_done", "并发回写把 stage 写回了旧值（审计 BA4）"
+    assert final["progress"] == 0.5
+
+
+def test_two_concurrent_stage_writers_leave_exactly_one_winner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**两个写者并发推进同一条作业 → 只有一个成功，另一个被拒**（比较并交换）。
+
+    ⚠️ **反例**：把 UPDATE 的 `AND stage = ?` 去掉 → 第二个写者也「成功」
+    → **两个写者都以为自己是赢家** → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    reader = _PausedReader(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def writer() -> None:
+        connection = db.connect(db_path)
+        try:
+            outcome["job"] = update_job(connection, "job_race", stage="decoded", now=NOW)
+        except Exception as exc:  # 记下来给断言看
+            outcome["error"] = exc
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=writer)
+    reader.pause(thread)
+    thread.start()
+    reader.wait_until_read()
+
+    # 另一个连接先推进（它看到的是 `'imported'` → `'decoded'` 合法）
+    with db.session(db_path) as conn:
+        update_job(conn, "job_race", stage="decoded", now=NOW)
+
+    reader.release()
+    thread.join(timeout=30)
+    assert not thread.is_alive(), "写者线程没结束"
+
+    assert "error" in outcome, "并发写者竟然也成功了（比较并交换失效 · 审计 BA4）"
+    assert isinstance(outcome["error"], StageTransitionError)
+    with db.session(db_path) as conn:
+        final = repository.get_job(conn, "job_race")
+    assert final is not None
+    assert final["stage"] == "decoded"
