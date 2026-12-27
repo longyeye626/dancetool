@@ -224,7 +224,7 @@ def _seed_material_with_camera_angle(
         conn.execute(
             "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
             " license_evidence, reviewer, reviewed_at, source_captured_at, stage_rotation,"
-            " created_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 material_id,
                 material_id.split("__")[0],
@@ -237,6 +237,7 @@ def _seed_material_with_camera_angle(
                 "2026-12-27T12:00:00+00:00",
                 "2026-12-27T12:00:00+00:00",
                 stage_rotation,
+                "2026-12-27T12:00:00+00:00",
                 "2026-12-27T12:00:00+00:00",
             ),
         )

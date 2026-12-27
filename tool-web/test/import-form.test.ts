@@ -1,0 +1,208 @@
+/**
+ * **导入弹窗的纯逻辑单测**（T21）。
+ *
+ * ⚠️ **为什么只能测纯逻辑层**：本仓**没有** jsdom（**不许**新增依赖）→ 组件本身测不了
+ * → 所以「哪些字段必填」「机位角怎么算」「请求体长什么样」都收在 `importForm.ts`
+ * → 在这里**逐条钉住**。
+ *
+ * ⚠️ **判据分型**：
+ * · 「缺一项 → 报出那个字段」= **拒绝型**（反例：把必填判定去掉 → 变红）；
+ * · 「机位角超界 → 报错」= **拒绝型**（反例：悄悄夹到边界 → 变红）；
+ * · 「档位 → 弧度」= **许可型**（正控制）。
+ */
+
+import { describe, expect, it } from 'vitest';
+
+import {
+  base64FromBytes,
+  buildImportPayload,
+  composeMaterialId,
+  isAsciiFilename,
+  missingRequiredFields,
+  resolveStageRotation,
+  type ImportField,
+  type ImportFormState,
+  type StageRotationPreset,
+} from '../src/app/importForm';
+
+/** 后端给的清单（形状与 `GET /api/import-fields` 一致）。 */
+const FIELDS: readonly ImportField[] = [
+  { name: 'source_url', label: '来源 URL', kind: 'text', required: true },
+  { name: 'source_captured_at', label: '获取日期', kind: 'text', required: true },
+  { name: 'license_evidence', label: '授权凭证位置', kind: 'file', required: true },
+  { name: 'reviewer', label: '审核人', kind: 'text', required: true },
+  { name: 'reviewed_at', label: '审核日期', kind: 'text', required: true },
+  { name: 'version_type', label: '版本类型', kind: 'text', required: true },
+  { name: 'license', label: '许可', kind: 'text', required: true },
+];
+
+/** 后端给的机位四档（形状与 `GET /api/stage-rotation-presets` 一致）。 */
+const PRESETS: readonly StageRotationPreset[] = [
+  { key: 'front', label: '正面机位（镜头在舞台正前方）', radians: 0 },
+  { key: 'dancer_left', label: '舞者左侧机位（镜头在舞者左手边）', radians: Math.PI / 2 },
+  { key: 'back', label: '背面机位（镜头在舞台正后方）', radians: Math.PI },
+  { key: 'dancer_right', label: '舞者右侧机位（镜头在舞者右手边）', radians: -Math.PI / 2 },
+];
+
+/** 一份**全填齐**的值。 */
+const FILLED: Readonly<Record<string, string>> = {
+  source_url: 'https://example.com/clip',
+  source_captured_at: '2026-12-27',
+  license_evidence: 'authorization.eml',
+  reviewer: 'tester',
+  reviewed_at: '2026-12-27',
+  version_type: 'fancam',
+  license: 'owned',
+};
+
+describe('导入的必填判定（清单由后端给）', () => {
+  it('缺一项 → 报出**那个字段的名字**（逐项）', () => {
+    for (const field of FIELDS) {
+      const values: Record<string, string> = { ...FILLED };
+      delete values[field.name];
+      expect(missingRequiredFields(FIELDS, values)).toEqual([field.name]);
+    }
+  });
+
+  it('全填齐 → 没有缺失', () => {
+    expect(missingRequiredFields(FIELDS, FILLED)).toEqual([]);
+  });
+
+  it('只有空格的项**也算没填**', () => {
+    const values: Record<string, string> = { ...FILLED, reviewer: '   ' };
+    expect(missingRequiredFields(FIELDS, values)).toEqual(['reviewer']);
+  });
+
+  it('清单里多出一项必填 → 自动也算缺失（**不认得**哪个字段必填）', () => {
+    const extended: readonly ImportField[] = [
+      ...FIELDS,
+      { name: 'brand_new_field', label: '新的一项', kind: 'text', required: true },
+    ];
+    expect(missingRequiredFields(extended, FILLED)).toEqual(['brand_new_field']);
+  });
+});
+
+describe('素材 id 的建议值（命名约定 · AGENTS.md §6）', () => {
+  it('ASCII 歌名 + 版本 → song_slug__version_type__edit01', () => {
+    expect(composeMaterialId('NewJeans', 'music_show', 1)).toBe(
+      'newjeans__music_show__edit01',
+    );
+  });
+
+  it('非 ASCII → 换成下划线（id 里**没有**对应写法）', () => {
+    expect(composeMaterialId('NewJeans 演唱会', 'fancam', 2)).toBe(
+      'newjeans__fancam__edit02',
+    );
+    expect(composeMaterialId('NewJeans 演唱会 Ver', 'fancam', 2)).toBe(
+      'newjeans_ver__fancam__edit02',
+    );
+  });
+
+  it('编辑号从 1 起（0 → 01）', () => {
+    expect(composeMaterialId('a', 'b', 0)).toBe('a__b__edit01');
+  });
+});
+
+describe('机位角（取值域 ±2π）', () => {
+  it('选档位 → 那个档位的弧度', () => {
+    expect(resolveStageRotation(PRESETS, 'front', '').radians).toBe(0);
+    expect(resolveStageRotation(PRESETS, 'dancer_left', '').radians).toBeCloseTo(
+      Math.PI / 2,
+      9,
+    );
+    expect(resolveStageRotation(PRESETS, 'dancer_right', '').radians).toBeCloseTo(
+      -Math.PI / 2,
+      9,
+    );
+  });
+
+  it('自定义角度 → 那个数（填了自定义就不再看档位）', () => {
+    const choice = resolveStageRotation(PRESETS, 'front', '1.25');
+    expect(choice.error).toBeNull();
+    expect(choice.radians).toBe(1.25);
+  });
+
+  it('自定义角度超界 → **报错**（不许悄悄夹到边界）', () => {
+    expect(resolveStageRotation(PRESETS, 'front', '7').error).not.toBeNull();
+    expect(resolveStageRotation(PRESETS, 'front', '-7').error).not.toBeNull();
+  });
+
+  it('自定义角度不是数字 → **报错**', () => {
+    expect(resolveStageRotation(PRESETS, 'front', '正面').error).not.toBeNull();
+  });
+
+  it('未知档位 → **报错**（不许猜一个角）', () => {
+    expect(resolveStageRotation(PRESETS, 'sideways', '').error).not.toBeNull();
+  });
+});
+
+describe('导入请求体（字段名逐项照后端）', () => {
+  it('值逐项对上（源记录 + 机位 + 歌名）', () => {
+    const state: ImportFormState = {
+      sourceKind: 'url',
+      source: ' https://example.com/clip ',
+      materialId: ' newjeans__fancam__edit01 ',
+      song: ' NewJeans ',
+      artist: ' NewJeans ',
+      values: FILLED,
+      fileBase64: { license_evidence: 'YXV0aA==' },
+      stageRotation: Math.PI / 2,
+    };
+    const payload = buildImportPayload(state);
+    expect(payload.source_kind).toBe('url');
+    expect(payload.source).toBe('https://example.com/clip');
+    expect(payload.material.id).toBe('newjeans__fancam__edit01');
+    expect(payload.material.song).toBe('NewJeans');
+    expect(payload.material.artist).toBe('NewJeans');
+    expect(payload.material.version_type).toBe('fancam');
+    expect(payload.material.source_url).toBe('https://example.com/clip');
+    expect(payload.material.license).toBe('owned');
+    expect(payload.material.license_evidence_filename).toBe('authorization.eml');
+    expect(payload.material.license_evidence_base64).toBe('YXV0aA==');
+    expect(payload.material.reviewer).toBe('tester');
+    expect(payload.material.reviewed_at).toBe('2026-12-27');
+    expect(payload.material.source_captured_at).toBe('2026-12-27');
+    expect(payload.material.stage_rotation).toBeCloseTo(Math.PI / 2, 9);
+  });
+
+  it('缺字段 → **空串**（由后端当场拒 · 前端不偷偷补默认值）', () => {
+    const payload = buildImportPayload({
+      sourceKind: 'local',
+      source: '',
+      materialId: '',
+      song: '',
+      artist: '',
+      values: {},
+      fileBase64: {},
+      stageRotation: 0,
+    });
+    expect(payload.material.source_url).toBe('');
+    expect(payload.material.license_evidence_base64).toBe('');
+  });
+});
+
+describe('凭证文件名（必须是 ASCII）', () => {
+  it('ASCII 名字 → 放行', () => {
+    expect(isAsciiFilename('authorization.eml')).toBe(true);
+  });
+
+  it('中文名 → 拒', () => {
+    expect(isAsciiFilename('授权.eml')).toBe(false);
+  });
+
+  it('带路径分隔符 / 空名 → 拒', () => {
+    expect(isAsciiFilename('a/b.eml')).toBe(false);
+    expect(isAsciiFilename('a\\b.eml')).toBe(false);
+    expect(isAsciiFilename('')).toBe(false);
+  });
+});
+
+describe('字节 → base64（凭证实体走这条）', () => {
+  it('abc → YWJj', () => {
+    expect(base64FromBytes(new TextEncoder().encode('abc'))).toBe('YWJj');
+  });
+
+  it('空 → 空串', () => {
+    expect(base64FromBytes(new Uint8Array())).toBe('');
+  });
+});

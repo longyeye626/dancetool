@@ -199,6 +199,7 @@ class MaterialOut(BaseModel):
     stage_rotation: float
     artist: str | None = None
     created_at: str
+    updated_at: str
     published_at: str | None = None
 
 

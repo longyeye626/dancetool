@@ -106,11 +106,11 @@ def test_the_database_refuses_an_out_of_range_material_stage_rotation(tmp_path: 
         conn.execute(
             "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
             " license_evidence, reviewer, reviewed_at, source_captured_at, stage_rotation,"
-            " created_at)"
+            " created_at, updated_at)"
             " VALUES ('m1__song__edit01', 'song', 'fancam', 'draft',"
             " 'materials/m1__song__edit01', 'https://example.com/src', 'owned', 'license/a.eml',"
-            " 'tester', ?, ?, 999.0, ?)",
-            (NOW, NOW, NOW),
+            " 'tester', ?, ?, 999.0, ?, ?)",
+            (NOW, NOW, NOW, NOW),
         )
 
 
@@ -121,11 +121,12 @@ def test_the_database_refuses_an_illegal_material_status(tmp_path: Path) -> None
     with db.session(db_path) as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute(
             "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
-            " license_evidence, reviewer, reviewed_at, source_captured_at, created_at)"
+            " license_evidence, reviewer, reviewed_at, source_captured_at, created_at,"
+            " updated_at)"
             " VALUES ('m1__song__edit01', 'song', 'fancam', 'vanished',"
             " 'materials/m1__song__edit01',"
-            " 'https://example.com/src', 'owned', 'license/a.eml', 'tester', ?, ?, ?)",
-            (NOW, NOW, NOW),
+            " 'https://example.com/src', 'owned', 'license/a.eml', 'tester', ?, ?, ?, ?)",
+            (NOW, NOW, NOW, NOW),
         )
 
 

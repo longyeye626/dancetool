@@ -932,8 +932,8 @@ def register_material(
     conn.execute(
         "INSERT INTO materials (id, song, artist, version_type, status, path, source_url,"
         " license, license_evidence, reviewer, reviewed_at, source_kind, source_captured_at,"
-        " stage_rotation, created_at, published_at)"
-        " VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        " stage_rotation, created_at, updated_at, published_at)"
+        " VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         (
             material_id,
             song,
@@ -948,6 +948,7 @@ def register_material(
             source_kind,
             source_captured_at,
             stage_rotation,
+            now,
             now,
         ),
     )
@@ -1176,8 +1177,8 @@ def set_material_status(
     if status == "published":
         assert_publishable(material)
     conn.execute(
-        "UPDATE materials SET status = ?, published_at = ? WHERE id = ?",
-        (status, published_at, material_id),
+        "UPDATE materials SET status = ?, published_at = ?, updated_at = ? WHERE id = ?",
+        (status, published_at, now, material_id),
     )
     updated = get_material(conn, material_id)
     assert updated is not None
@@ -1216,7 +1217,8 @@ def takedown_materials(
             )
         for material_id in material_ids:
             cursor = conn.execute(
-                "UPDATE materials SET status = 'taken_down' WHERE id = ?", (material_id,)
+                "UPDATE materials SET status = 'taken_down', updated_at = ? WHERE id = ?",
+                (now, material_id),
             )
             # ⚠️ **检查受影响行数**（审计 **BC5** · P3）：并发下这一条可能已经被别的连接删掉
             # → UPDATE **影响 0 行** → **当场抛错** → 整批回滚 → **`count` 不虚报**。

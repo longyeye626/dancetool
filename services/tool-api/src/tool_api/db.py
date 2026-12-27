@@ -107,6 +107,9 @@ CREATE TABLE IF NOT EXISTS materials (
         stage_rotation >= -{_TWO_PI} AND stage_rotation <= {_TWO_PI}
     ),
     created_at TEXT NOT NULL,
+    -- ⚠️ **更新时间**（实施计划 §6.4 的素材库列表列 + 「最近更新」排序）：
+    -- 登记时 = created_at；状态位一变就刷新 → 列表里的「更新时间」是真的。
+    updated_at TEXT NOT NULL,
     published_at TEXT
 );
 

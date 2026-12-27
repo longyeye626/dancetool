@@ -1,0 +1,209 @@
+/* 工具端（宿主侧）的界面样式 —— **颜色写在这里**（共享层不许写死色值 · 宿主不受那条约束）。 */
+
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+body {
+  margin: 0;
+  background: #101014;
+  color: #e8e8ee;
+}
+
+.app {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.app__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.app__title {
+  margin: 0;
+  font-size: 18px;
+}
+
+.app__error {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #4a1f22;
+  color: #ffd9dc;
+  white-space: pre-wrap;
+}
+
+.button {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid #3a3a46;
+  background: #22222c;
+  color: #e8e8ee;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: #2c2c38;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.section {
+  border: 1px solid #2a2a34;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+
+.section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  background: #17171f;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.section__body {
+  padding: 12px;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  margin-bottom: 10px;
+}
+
+.field__label {
+  font-size: 12px;
+  color: #a8a8b8;
+}
+
+.field__input {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #3a3a46;
+  background: #16161c;
+  color: #e8e8ee;
+  font: inherit;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #23232c;
+}
+
+.job {
+  border: 1px solid #2a2a34;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.job__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.job__title {
+  font-weight: 600;
+}
+
+.job__meta {
+  font-size: 12px;
+  color: #a8a8b8;
+}
+
+.job__bar {
+  height: 6px;
+  border-radius: 3px;
+  background: #26262f;
+  margin: 6px 0;
+  overflow: hidden;
+}
+
+.job__bar > span {
+  display: block;
+  height: 100%;
+  background: #4c8bf5;
+}
+
+.job__error {
+  margin: 6px 0;
+  color: #ffb4b8;
+  white-space: pre-wrap;
+}
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 24px 12px;
+  overflow: auto;
+}
+
+.dialog__panel {
+  width: 100%;
+  max-width: 720px;
+  background: #16161c;
+  border: 1px solid #30303c;
+  border-radius: 10px;
+  padding: 16px;
+}
+
+.dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.dialog__hint {
+  font-size: 12px;
+  color: #a8a8b8;
+  margin: 4px 0 10px;
+}
+
+.dialog__actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
