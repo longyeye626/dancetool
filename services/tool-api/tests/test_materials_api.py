@@ -16,7 +16,9 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from pipeline.store import Workspace
 from tool_api import Settings
+from tool_api.models import MaterialRegister
 
 
 def test_the_material_registration_requires_every_review_field(
@@ -33,6 +35,7 @@ def test_the_material_registration_requires_every_review_field(
         "license_evidence_base64",
         "reviewer",
         "reviewed_at",
+        "source_captured_at",
     ):
         payload: dict[str, Any] = dict(material_payload)
         payload.pop(field)
@@ -180,3 +183,66 @@ def test_a_material_id_that_breaks_the_naming_rule_is_refused(
     payload["id"] = bad_id
     response = client.post("/api/materials", json=payload)
     assert response.status_code == 400, response.text
+
+
+def test_the_registration_model_requires_the_capture_date() -> None:
+    """**契约层也必填「获取日期」**（审计 **BA2** · 第一层防御）。
+
+    ⚠️ **反例**：把 `MaterialRegister.source_captured_at` 改回「可省」→ 本用例**红**
+    （仓储层那层仍在守 → 只拆一层时 API 行为不变 → **属双层防御** → 本用例把**那一层**钉住）。
+    """
+    field = MaterialRegister.model_fields["source_captured_at"]
+    assert field.is_required(), "「获取日期」在契约层必须必填（AGENTS.md §5 规则 4）"
+
+
+def test_the_batch_takedown_is_atomic(client: TestClient, material_payload: dict[str, str]) -> None:
+    """**批量下架是原子的**（审计 **BA1** · P2）：混一个不存在的 id → **库里一条都不许改**。
+
+    ⚠️ **反例**：把事务去掉（逐条改、遇到不存在就抛）→ **第 1 条已经落库**
+    → 接口回 404（像「什么都没变」）→ **没下架的那条继续对外可见** → 本用例**红**。
+    """
+    client.post("/api/materials", json=material_payload)
+    second = dict(material_payload)
+    second["id"] = "sample_song__fancam__edit02"
+    client.post("/api/materials", json=second)
+
+    response = client.post(
+        "/api/materials/takedown",
+        json={"ids": [material_payload["id"], "no_such__song__edit01"]},
+    )
+    assert response.status_code == 404, response.text
+    detail = response.json()["detail"]
+    assert "no_such__song__edit01" in detail, "失败明细里必须逐条列出失败的 id"
+    for material_id in (material_payload["id"], second["id"]):
+        assert client.get(f"/api/materials/{material_id}").json()["status"] == "draft", (
+            "整批失败却改了库 → 报告与事实不符（审计 BA1）"
+        )
+
+
+def test_the_repository_refuses_a_registration_without_the_capture_date(
+    client: TestClient, settings: Settings, material_payload: dict[str, str]
+) -> None:
+    """**仓储层也拒「缺获取日期」**（审计 **BA2** · 第二层防御）。
+
+    ⚠️ **反例**：把仓储层的审核字段检查去掉 → 本用例**红**（API 层那层此时还在 → 属双层防御）。
+    """
+    from tool_api import db
+    from tool_api.repository import ReviewFieldMissingError, register_material
+
+    workspace = Workspace(root=settings.workspace_root)
+    with pytest.raises(ReviewFieldMissingError), db.session(settings.db_path) as conn:
+        register_material(
+            conn,
+            workspace=workspace,
+            material_id=material_payload["id"],
+            song=material_payload["song"],
+            version_type=material_payload["version_type"],
+            source_url=material_payload["source_url"],
+            license=material_payload["license"],
+            license_evidence_filename=material_payload["license_evidence_filename"],
+            license_evidence_base64=material_payload["license_evidence_base64"],
+            reviewer=material_payload["reviewer"],
+            reviewed_at=material_payload["reviewed_at"],
+            source_captured_at="",
+            now="2026-12-27T12:00:00+00:00",
+        )

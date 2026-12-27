@@ -66,11 +66,13 @@ __all__ = [
     "update_request",
 ]
 
-#: **审核字段**（`AGENTS.md` §5.4 的落库位置；**缺一不许登记**）。
+#: **审核字段**（`AGENTS.md` §5 规则 4 的落库位置；**缺一不许登记**）。
+#: ⚠️ **这一份是唯一真相源**（登记层按它逐条检查 → 规格改了立刻要改这里）。
 REVIEW_FIELDS: tuple[str, ...] = (
     "source_url",
     "license",
     "license_evidence",
+    "source_captured_at",
     "reviewer",
     "reviewed_at",
 )
@@ -300,9 +302,9 @@ def register_material(
     license_evidence_base64: str,
     reviewer: str,
     reviewed_at: str,
+    source_captured_at: str,
     now: str,
     source_kind: str | None = None,
-    source_captured_at: str | None = None,
     stage_rotation: float = 0.0,
 ) -> dict[str, Any]:
     """**登记素材**（**审核字段必填** + **凭证落盘**）。
@@ -311,7 +313,8 @@ def register_material(
     审计 **AN5 · P3**）→ 凭证实体落 `workspace/materials/<material_id>/license/`
     → **不进包**、**不进 CDN** → 库里只记**包内相对路径**（`license/<文件名>`）。
 
-    ⚠️ **审核字段缺失 → 拒绝登记**（**不是警告**）：`AGENTS.md` §5.4「今天不记两年后补不上」。
+    ⚠️ **审核字段缺失 → 拒绝登记**（**不是警告**）：`AGENTS.md` §5 规则 4「今天不记两年后补不上」
+    （**含「获取日期」`source_captured_at`** · 审计 **BA2** · 缺了会一路做到发布才被拒）。
 
     :param conn: 数据库连接
     :param workspace: 工作区
@@ -324,9 +327,9 @@ def register_material(
     :param license_evidence_base64: 凭证内容（base64）
     :param reviewer: 审核人
     :param reviewed_at: 审核时间
+    :param source_captured_at: 来源**获取日期**（`AGENTS.md` §5 规则 4 → **必填** · 审计 **BA2**）
     :param now: 创建时间戳（**由调用方注入**）
     :param source_kind: 来源类型
-    :param source_captured_at: 来源获取日期
     :param stage_rotation: 镜头相对舞台前方的方位角（弧度）
     :returns: 素材行
     :raises InvalidIdentifierError: 素材 id 不合法时
@@ -334,14 +337,19 @@ def register_material(
     :raises DuplicateMaterialError: 素材已存在时
     """
     validate_material_id(material_id)
-    for field, value in (
-        ("source_url", source_url),
-        ("license", license),
-        ("reviewer", reviewer),
-        ("reviewed_at", reviewed_at),
-    ):
-        if not str(value or "").strip():
-            raise ReviewFieldMissingError(f"审核字段缺失：{field}（AGENTS.md §5.4 → 拒绝登记）")
+    review_values: dict[str, str] = {
+        "source_url": source_url,
+        "license": license,
+        "license_evidence": license_evidence_base64,
+        "source_captured_at": source_captured_at,
+        "reviewer": reviewer,
+        "reviewed_at": reviewed_at,
+    }
+    for field in REVIEW_FIELDS:
+        if not str(review_values.get(field) or "").strip():
+            raise ReviewFieldMissingError(
+                f"审核字段缺失：{field}（AGENTS.md §5 规则 4 → 拒绝登记）"
+            )
     if license.strip().lower() == "unknown":
         raise ReviewFieldMissingError("许可未知（license = unknown）→ 拒绝登记")
     try:
@@ -479,20 +487,33 @@ def takedown_materials(
 ) -> list[str]:
     """**批量下架**（`AGENTS.md` §5 规则 5「必须支持下架」+ 批量能力）。
 
+    ⚠️ **整批原子**（审计 **BA1** · P2）：**要么全部成功，要么一条都不生效**（单事务）。
+    ⚠️ **为什么**：批量下架是**法务应急动作**（`AGENTS.md` §5 规则 5）→ 一半下架一半没下架，
+    而调用方看到 404 会以为「整批失败、什么都没变」→ **不去重试** → **没下架的那条继续对外可见**
+    → **投诉素材没下架**。**库状态不许与报告不一致**。
+    ⚠️ **失败语义**：任一 id 不存在 → **整批回滚** → 抛 `MaterialNotFoundError`
+    → API 层转 **404**，**明细里逐条列出失败的 id**（**不是**「一条都没成功」这种空话）。
+
     :param conn: 数据库连接
     :param material_ids: 要下架的素材 id 列表
     :param now: 时间戳（**由调用方注入**）
     :returns: **实际**被下架的素材 id 列表
-    :raises MaterialNotFoundError: 有一个 id 不存在时
+    :raises MaterialNotFoundError: 有一个 id 不存在时（**整批不生效**）
     """
-    taken: list[str] = []
-    for material_id in material_ids:
-        material = get_material(conn, material_id)
-        if material is None:
-            raise MaterialNotFoundError(f"素材不存在：{material_id}")
-        conn.execute("UPDATE materials SET status = 'taken_down' WHERE id = ?", (material_id,))
-        taken.append(material_id)
-    return taken
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        missing = [mid for mid in material_ids if get_material(conn, mid) is None]
+        if missing:
+            raise MaterialNotFoundError(
+                "素材不存在：" + "、".join(missing) + "（**整批未生效** · 审计 BA1）"
+            )
+        for material_id in material_ids:
+            conn.execute("UPDATE materials SET status = 'taken_down' WHERE id = ?", (material_id,))
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return list(material_ids)
 
 
 def create_request(

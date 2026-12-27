@@ -46,6 +46,7 @@ def material_payload() -> dict[str, str]:
         "license_evidence_base64": "QXV0aG9yaXphdGlvbiBlbWw=",
         "reviewer": "tester",
         "reviewed_at": "2026-12-27T11:00:00+00:00",
+        "source_captured_at": "2026-12-27T10:00:00+00:00",
     }
 
 

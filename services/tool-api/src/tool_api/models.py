@@ -121,7 +121,7 @@ class MaterialRegister(BaseModel):
     reviewer: str = Field(min_length=1)
     reviewed_at: str = Field(min_length=1)
     source_kind: str | None = None
-    source_captured_at: str | None = None
+    source_captured_at: str = Field(min_length=1)
     stage_rotation: float = 0.0
 
 
@@ -139,7 +139,7 @@ class MaterialOut(BaseModel):
     reviewer: str
     reviewed_at: str
     source_kind: str | None = None
-    source_captured_at: str | None = None
+    source_captured_at: str
     stage_rotation: float
     created_at: str
     published_at: str | None = None

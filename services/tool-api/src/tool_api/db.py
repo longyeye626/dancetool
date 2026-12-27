@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS materials (
     reviewer TEXT NOT NULL,
     reviewed_at TEXT NOT NULL,
     source_kind TEXT,
-    source_captured_at TEXT,
+    source_captured_at TEXT NOT NULL,
     stage_rotation REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     published_at TEXT
