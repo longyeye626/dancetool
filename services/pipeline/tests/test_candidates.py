@@ -51,6 +51,45 @@ PLAN_PATH: Path = Path(__file__).resolve().parents[3] / "后台工具实施计�
 
 #: **源码**（确定性守卫扫它）。
 CANDIDATES_SOURCE: Path = Path(__file__).resolve().parents[1] / "src" / "pipeline" / "candidates.py"
+#: **确定性守卫**禁止的**模块名根**（= 守卫的承诺范围 · 与实现一致）。
+FORBIDDEN_IMPORT_ROOTS: frozenset[str] = frozenset(
+    {"random", "time", "datetime", "os", "uuid", "secrets", "numpy"}
+)
+
+
+def _imported_module_roots(source: str) -> set[str]:
+    """取一段 Python 源码里**导入**的模块名根（**AST 级**）。
+
+    :param source: 源码文本
+    :returns: 模块名根集合（from a.b import c -> a）
+    """
+    tree = ast.parse(source)
+    roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                roots.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                roots.add("." * node.level + (node.module or ""))
+            elif node.module:
+                roots.add(node.module.split(".")[0])
+    return roots
+
+
+def _forbidden_import_roots(source: str) -> list[str]:
+    """**确定性守卫的判据本体** —— 返回源码里被禁的模块名根（排序后）。
+
+    ⚠️ **判据必须能「被喂源码」**（第五十二轮 **AY4**）：原先那条用例**只**断言
+    「**当前** candidates.py 没 import 这些模块」→ 那是**恒真式自检**
+    （当前文件当然干净）→ 有人把 forbidden 名单改小（重构 / 抄一份新名单）
+    → **全套仍全绿**（审计实测：变异存活）→ 「候选集可复现」这条性质**无人守**。
+    → 现在判据抽成本函数（**可喂任意源码**），并由合成源码用例钉住。
+
+    :param source: 源码文本
+    :returns: 被禁的模块名根列表（空 = 干净）
+    """
+    return sorted(_imported_module_roots(source) & FORBIDDEN_IMPORT_ROOTS)
 
 
 def _beat_grid() -> BeatGrid:
@@ -461,22 +500,39 @@ def test_the_candidates_module_reads_neither_the_clock_nor_randomness() -> None:
 
     **若在 `candidates.py` 里 import 上列任一模块（任何写法）**，这条立刻变红。
     """
-    tree = ast.parse(CANDIDATES_SOURCE.read_text(encoding="utf-8"))
-
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                imported.add("." * node.level + (node.module or ""))
-            elif node.module:
-                imported.add(node.module.split(".")[0])
-
-    forbidden = {"random", "time", "datetime", "os", "uuid", "secrets", "numpy"}
-    offenders = sorted(imported & forbidden)
+    offenders = _forbidden_import_roots(CANDIDATES_SOURCE.read_text(encoding="utf-8"))
     assert offenders == [], f"候选模块不许 import {offenders}（确定性）"
+
+
+def test_the_ast_guard_catches_every_forbidden_import_form() -> None:
+    """**确定性守卫的判据本身**必须真的拦得住（第五十二轮 **AY4**）。
+
+    ⚠️ **为什么这条要紧**：原先那条用例**只**断言「**当前** candidates.py 没 import
+    这些模块」→ 那是**恒真式自检**（当前文件当然干净）→ 有人把 forbidden 名单改小
+    （重构 / 抄一份新名单）→ **全套仍全绿**（审计实测：变异存活）
+    → 「候选集可复现」这条性质**无人守**。
+    → 现在判据抽成 _forbidden_import_roots()（**可喂任意源码**）→ 用**合成源码**钉住。
+
+    ⚠️ **判据分型**：**拒绝型**（这些写法必须被判成 offender）。
+
+    **若把 forbidden 集合里的 random 删掉**，这条立刻变红。
+    """
+    cases = {
+        "from random import randint" + chr(10): "random",
+        "import time as t" + chr(10): "time",
+        "from os import urandom" + chr(10): "os",
+        "import datetime" + chr(10): "datetime",
+        "import uuid" + chr(10): "uuid",
+        "import secrets" + chr(10): "secrets",
+        "import numpy" + chr(10): "numpy",
+    }
+    for source, expected in cases.items():
+        offenders = _forbidden_import_roots(source)
+        assert expected in offenders, f"判据没拦住 {source.strip()!r}：{offenders}"
+
+    # 负控制：承诺范围**之外**的导入不许被误伤（否则守卫会被「宁可错杀」地关掉）。
+    allowed = "import math" + chr(10) + "from collections import Counter" + chr(10)
+    assert _forbidden_import_roots(allowed) == []
 
 
 def test_the_candidate_set_can_be_filtered_by_kind() -> None:
@@ -572,8 +628,8 @@ def test_the_spec_lists_the_same_candidate_kinds_as_the_implementation() -> None
     assert declared == implemented, f"方案与实现的候选类别不一致：{declared ^ implemented}"
 
     assert "朝向分段" in text, "方案第 ⑪ 步没有写「朝向分段」"
-    assert any("歌曲段落" in line and "不产出候选" in line for line in lines), (
-        "方案没有登记「歌曲段落候选 v1 不产出」"
+    assert any("歌曲段落" in line and "不产出候选" in line for line in block), (
+        "方案第 ⑪ 步的**块内**没有登记「歌曲段落候选 v1 不产出」"
     )
 
 
@@ -757,3 +813,84 @@ def test_the_plan_marks_the_landed_tasks_as_done() -> None:
         ]
         assert len(rows) == 1, f"附录 B 的 {task} 条目应恰好一行：{rows}"
         assert rows[0].startswith("[x] "), f"附录 B 的 {task} 已落地 → 勾选框必须是 [x]：{rows[0]}"
+
+
+def test_the_spec_summary_line_of_step_eleven_names_the_facing_block() -> None:
+    """**规格第 ⑪ 步的摘要行**必须写「朝向分段」，不许写裸的「段落」（第五十二轮 **AY1**）。
+
+    ⚠️ **为什么这条要紧**：AX1 的病灶原文正是**那一行**
+    （「⑪ 候选标注  8 拍边界 / **段落** / 队形变化点 / 低置信度段」）
+    → 而守门的那条断言只钉住了下面几行的「候选类别：」清单
+    → **把摘要行改回「段落」不会红**（审计实测：变异存活）
+    → 规格**自己内部**又出现两种说法 → 照摘要行实现的人会把类别叫回 section
+    → **错的歌曲段落边界静默进包**（读侧**不校验** sections）。
+
+    ⚠️ **判据分型**：**拒绝型**（摘要行里不许出现裸的「段落」）。
+
+    **若把规格第 ⑪ 步的摘要行改回「8 拍边界 / 段落 / 队形变化点 / 低置信度段」**，
+    这条立刻变红。
+    """
+    lines = SPEC_PATH.read_text(encoding="utf-8").splitlines()
+    summary = next((line for line in lines if line.strip().startswith("⑪ 候选标注")), None)
+    assert summary is not None, "方案里找不到第 ⑪ 步（候选标注）的摘要行"
+
+    assert "朝向分段" in summary, f"第 ⑪ 步的摘要行必须写「朝向分段」：{summary.strip()}"
+    without_facing_block = summary.replace("朝向分段", "")
+    assert "段落" not in without_facing_block, (
+        f"第 ⑪ 步的摘要行不许出现裸的「段落」（那是歌曲段落）：{summary.strip()}"
+    )
+
+
+def test_the_song_section_clause_is_anchored_in_the_spec_and_the_plan_step_eleven() -> None:
+    """**「歌曲段落 v1 不产出候选」**必须**锚定在第 ⑪ 步的块内**（第五十二轮 **AY2**）。
+
+    ⚠️ **为什么这条要紧**：原先规格侧的断言是**扫全文**找一行同时含「歌曲段落」与
+    「不产出候选」→ 而 §12 术语表里**还有**同样意思的一句 → **全文子串检查恒真**
+    → 删掉第 ⑪ 步里那句**不会红**（审计实测：变异存活）
+    → 唯一真相源不再声明「歌曲段落 v1 不产出」→ 照它实现的人会去要一个
+    **根本不存在**的数据源（动作能量曲线）。
+    → 现在**两侧都锚定到块内**（规格 = 实施方案.md §5.5 第 ⑪ 步 ·
+    计划 = §5.3 第 ⑪ 步）→ 两侧强度**对称**（原先计划侧锚定、规格侧恒真）。
+
+    ⚠️ **判据分型**：**拒绝型**（那句话不许缺席）。
+
+    **若删掉规格第 ⑪ 步里「歌曲段落 … v1 不产出候选」那句**
+    （或计划 §5.3 ⑪ 里那句），这条立刻变红。
+    """
+    spec_lines = SPEC_PATH.read_text(encoding="utf-8").splitlines()
+    spec_index = next(
+        (i for i, line in enumerate(spec_lines) if line.strip().startswith("⑪ 候选标注")),
+        None,
+    )
+    assert spec_index is not None, "规格里找不到第 ⑪ 步（候选标注）"
+
+    spec_block: list[str] = []
+    for line in spec_lines[spec_index:]:
+        if line.strip() and not line.startswith("    "):
+            break
+        spec_block.append(line)
+
+    assert any("歌曲段落" in line and "不产出候选" in line for line in spec_block), (
+        "规格第 ⑪ 步的**块内**必须写明「歌曲段落 … v1 不产出候选」"
+    )
+
+    plan_lines = PLAN_PATH.read_text(encoding="utf-8").splitlines()
+    plan_index = next(
+        (
+            i
+            for i, line in enumerate(plan_lines)
+            if line.strip().startswith("**⑪ 候选标注（candidates）**")
+        ),
+        None,
+    )
+    assert plan_index is not None, "计划里找不到 §5.3 ⑪（候选标注）"
+
+    plan_block: list[str] = []
+    for line in plan_lines[plan_index:]:
+        if line.strip().startswith("**⑫ 组装（assemble）**"):
+            break
+        plan_block.append(line)
+
+    assert any("歌曲段落" in line and "不产出" in line for line in plan_block), (
+        "计划 §5.3 ⑪ 的**块内**必须写明「歌曲段落 … v1 不产出候选」"
+    )
