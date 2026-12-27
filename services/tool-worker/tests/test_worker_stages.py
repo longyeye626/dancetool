@@ -127,6 +127,52 @@ def test_the_export_worker_starts_at_the_reviewed_stage(
     assert job["status"] == "done"
 
 
+def test_the_real_export_handler_fails_loudly_instead_of_faking_success(
+    db_path: Path,
+    workspace: object,
+    clock: object,
+) -> None:
+    """**真处理器**撞上未实现 → **明确失败 + 留痕**（审计 **BF5** · P2）。
+
+    ⚠️ **为什么必须用真处理器**（`build_default_handlers()`）：仓里原来那条用例
+    「阶段不属于本轨 → 明确失败」用的是**记录型假处理器** → **碰不到**真处理器
+    → 把 `handle_export` 的 `raise StageNotImplementedError(...)` 换成
+    「写个空产物就返回」（**假装做完**）→ **仓内全部测试仍全绿**
+    → 导出轨作业被标成 `status='done'` + `stage='exported'`
+    → **界面显示「导出完成」而其实什么都没导出** → **谎报完成**（**不报错**）。
+
+    ⚠️ **反例 ①**：把 `handle_export` 换成「写个空产物就返回」→ 本用例**红**。
+    ⚠️ **反例 ②**：把那个异常**吞掉**（`except StageNotImplementedError: pass`）
+    → 本用例**红**。
+    ⚠️ **反例 ③**：让失败**不留痕**（不写 `job_logs` 的 error 行）→ 本用例**红**。
+    """
+    seed_job(db_path, job_id="job_export", queue="export", stage="reviewed")
+    worker = make_worker(
+        db_path=db_path,
+        workspace=workspace,  # type: ignore[arg-type]
+        clock=clock,  # type: ignore[arg-type]
+        queue="export",
+        handlers=None,  # ⚠️ **真处理器**（`build_default_handlers()`）
+    )
+    outcome = worker.run_once()
+    assert outcome is not None
+    assert outcome.result == "failed"
+    assert "尚未实现" in (outcome.error or ""), outcome.error
+
+    with db.session(db_path) as conn:
+        job = repository.get_job(conn, "job_export")
+        logs = repository.list_job_logs(conn, "job_export")
+    assert job is not None
+    assert job["status"] == "failed", "导出轨谎报完成（审计 BF5）"
+    assert job["stage"] == "reviewed", "stage 不许被推进到 exported（审计 BF5）"
+    assert "尚未实现" in str(job["error"])
+    assert any(log["level"] == "error" for log in logs), "失败没有留痕（审计 BF5）"
+
+    # **没有产物被写成「已完成」**
+    job_dir = workspace.ensure_job("job_export")  # type: ignore[attr-defined]
+    assert not any(job_dir.iterdir()), "导出轨写出了「已完成」的产物（审计 BF5）"
+
+
 def test_a_job_in_a_stage_outside_the_queue_is_failed_loudly(
     db_path: Path,
     workspace: object,

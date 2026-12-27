@@ -528,11 +528,17 @@ def test_retrying_with_a_stale_expected_status_is_refused(tmp_path: Path) -> Non
     assert after["status"] == "failed"
 
 
-def test_the_terminal_states_still_have_no_outgoing_edges(tmp_path: Path) -> None:
-    """**终态出边保持为空**（审计 **BE3** · P3）——「重试」是**显式入口**，不是普通回写。
+@pytest.mark.parametrize("terminal", ["done", "failed", "canceled"])
+def test_the_terminal_states_still_have_no_outgoing_edges(tmp_path: Path, terminal: str) -> None:
+    """**三个终态的出边都保持为空**（审计 **BE3** · P3 / **BF4** · P2）。
 
-    ⚠️ **反例**：在 `JOB_STATUS_TRANSITIONS` 里给 `failed` 加一条 `("queued",)`
-    → `update_job` 就能把终态拖回队列 → **第二个绕过点** → 本用例**红**。
+    ⚠️ **为什么必须逐个跑**（审计 **BF4**）：原断言**只举 `failed`**
+    → 给 `done` 或 `canceled` 加一条出边（`("queued",)`）→ **仓内全部测试仍全绿**
+    → 终态作业可被普通回写拖回队列 → **终态不再终态**（**不报错**）。
+
+    ⚠️ **反例 ①**：给 `done` 加一条 `("queued",)` → 本用例**红**。
+    ⚠️ **反例 ②**：给 `canceled` 加一条 `("queued",)` → 本用例**红**。
+    ⚠️ **反例 ③**：给 `failed` 加一条 `("queued",)` → 本用例**红**。
     """
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
@@ -543,21 +549,28 @@ def test_the_terminal_states_still_have_no_outgoing_edges(tmp_path: Path) -> Non
         update_job(
             conn,
             "job_lease",
-            status="failed",
+            status=terminal,
             expected_status="running",
             expected_lease_epoch=1,
             now=NOW,
         )
 
+    # 终态 → `queued`：**没有合法迁移** → 必须被状态机拒
     with db.session(db_path) as conn, pytest.raises(JobStatusTransitionError):
         update_job(
             conn,
             "job_lease",
             status="queued",
-            expected_status="failed",
+            expected_status=terminal,
             expected_lease_epoch=1,
             now=LATER,
         )
+
+    # 被拒的回写不许留下任何痕迹（终态**仍然是**终态）
+    with db.session(db_path) as conn:
+        after = repository.get_job(conn, "job_lease")
+    assert after is not None
+    assert after["status"] == terminal, f"{terminal} 被拖回了别的状态（审计 BF4）"
 
 
 # ── BE3 · API 层 ──────────────────────────────────────────────────────────
