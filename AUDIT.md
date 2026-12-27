@@ -14247,7 +14247,7 @@ RESULT: PASS
 
 | 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
 |---|---|---|---|---|---|
-| **BA1** | **P2** | 批量下架**整批原子**；失败**逐条报告**哪些 id 失败 | `repository.takedown_materials` → **单事务**（`BEGIN IMMEDIATE` → 先查全部存在 → 再逐条改 → `COMMIT`；任一不存在 → `ROLLBACK` + 抛 `MaterialNotFoundError`（**明细逐条列出失败的 id**）→ API **404**）；计划 §6.1 写死「整批不生效 + 逐条报告」 | **BA1-M1**（去掉事务 → 逐条改）→ 🔴 **红** | ✅ **已清** |
+| **BA1** | **P2** | 批量下架**整批原子**；失败**逐条报告**哪些 id 失败 | `repository.takedown_materials` → **单事务**（`BEGIN IMMEDIATE` → 先查全部存在 → 再逐条改 → `COMMIT`；任一不存在 → `ROLLBACK` + 抛 `MaterialNotFoundError`（**明细逐条列出失败的 id**）→ API **404**）；计划 §6.1 写死「整批不生效 + 逐条报告」 | **BA1-M1**（去掉事务 → 逐条改）→ ⚠️ **存活**（**过度声称已订正** · 审计 **BC5**：审计方独立实测同一变异**存活** → 真正让用例变红的是「**先查后改**」的**次序**，**事务**那一层**当时无人守**） → **第五十五轮已补**事务层反例 → 重测：去掉事务 → 🔴 **红** | ✅ **已清** |
 | **BA2** | **P2** | 「获取日期」缺失 → **拒绝登记**（不是警告）；根因在**规格层** | **§11 三步**：**规格** `实施方案.md` §5.4 的字段清单补 `source_captured_at` + 必填口径 → **计划** §6.1 补「审核字段必填」条目 → **代码** `models.py`（`Field(min_length=1)`）· `repository.REVIEW_FIELDS` · `db.py`（`NOT NULL`）。**`AGENTS.md` 未动**（红线本就要求「获取日期」→ 第二步不触发） | **BA2-M1**（仓储层去掉该字段）→ 🔴 **红** · **BA2-M2**（契约层改回可省）→ 🔴 **红** | ✅ **已清** |
 | **BA3** | P3 | `job_id` 用**短随机**（重启不撞）；同类冲突 → **409** | `app.py`：`secrets.token_hex(3)` 取代进程内计数器（`itertools.count` 已删）· `_http_error` 补 `sqlite3.IntegrityError` → **409**；计划 §6.1 写死「短随机」 | **BA3-M1**（尾段改回常量 → 撞主键）→ 🔴 **红** · **BA3-M2**（删掉 409 映射）→ 🔴 **红** | ✅ **已清** |
 | **BA4** | **P2** | stage 回写**并发**不许回退（TOCTOU） | `repository.update_job` → **比较并交换**：`UPDATE … WHERE id = ? AND stage = ?` + **检查受影响行数**（0 行 → 抛 `StageTransitionError` → **409**）；`stage` 未指定 → **不写 stage 列**（旧写法的回退源）；`stages.py` / `db.py` 写明并发口径 | **BA4-M1**（`stage` 未指定时也写 stage）→ 🔴 **红** · **BA4-M2**（去掉 `AND stage = ?`）→ 🔴 **红** | ✅ **已清**（**T20 开工前置**已满足） |
@@ -14385,7 +14385,7 @@ PASS   | P8 凭证只在 license/ 子目录 | ['license']
 
 | 编号 | 落点（文件 · 行） | 断言 / 反例名 | 反例是否真的变红 | 实测输出 | 状态 |
 |---|---|---|---|---|---|
-| **BA1** | `services/tool-api/src/tool_api/repository.py`（`takedown_materials` · 单事务）· `后台工具实施计划.md` §6.1 | `test_the_batch_takedown_is_atomic` | ✅ **红**（变异 **BA1-M1**：去掉事务 → 逐条改 → 第 1 条已落库） | **1 failed, 13 passed**（`test_the_batch_takedown_is_atomic`） | ✅ **已清** |
+| **BA1** | `services/tool-api/src/tool_api/repository.py`（`takedown_materials` · 单事务）· `后台工具实施计划.md` §6.1 | `test_the_batch_takedown_is_atomic` | ⚠️ **过度声称已订正**（审计 **BC5**）：当时的 **BA1-M1**（去掉事务 → 逐条改）**存活**（审计方独立实测一致）→ 真正让 `test_the_batch_takedown_is_atomic` 变红的是「**先查后改**」的**次序**，**事务**那一层**当时无人守** → **第五十五轮补**事务层反例 `test_the_batch_takedown_runs_inside_one_transaction` → **重测：去掉事务 → 🔴 红** | 第五十四轮：**1 failed, 13 passed**（次序变异 · `test_the_batch_takedown_is_atomic`）· 第五十五轮重测（**去事务**）：**2 failed, 71 passed**（`test_the_batch_takedown_runs_inside_one_transaction` + `test_the_batch_takedown_refuses_to_overstate_the_count`） | ✅ **已清** |
 | **BA2** | `实施方案.md` §5.4（规格）· `后台工具实施计划.md` §6.1（计划）· `models.py`（`Field(min_length=1)`）· `repository.py`（`REVIEW_FIELDS`）· `db.py`（`NOT NULL`） | `test_the_registration_model_requires_the_capture_date` + `test_the_repository_refuses_a_registration_without_the_capture_date` + `test_the_material_registration_requires_every_review_field` | ✅ **红** ×2（变异 **BA2-M1** 仓储层去掉该字段 / **BA2-M2** 契约层改回可省） | **1 failed, 14 passed**（两条各一次） | ✅ **已清** |
 | **BA3** | `services/tool-api/src/tool_api/app.py`（`secrets.token_hex(3)` · `_http_error` 的 **409** 映射）· `后台工具实施计划.md` §6.1 | `test_a_restart_in_the_same_second_does_not_collide` + `test_many_jobs_created_in_the_same_second_get_unique_ids` + `test_a_duplicate_key_is_reported_as_a_conflict` | ✅ **红** ×2（变异 **BA3-M1** 尾段改回常量 → 撞主键 / **BA3-M2** 删掉 409 映射） | **3 failed, 11 passed** / **1 failed, 13 passed** | ✅ **已清** |
 | **BA4** | `services/tool-api/src/tool_api/repository.py`（`update_job` 的**比较并交换**）· `stages.py` / `db.py` 的并发口径 | `test_a_stale_write_back_cannot_regress_the_stage` + `test_two_concurrent_stage_writers_leave_exactly_one_winner` | ✅ **红** ×2（变异 **BA4-M1** `stage` 未指定时也写 stage / **BA4-M2** 去掉 `AND stage = ?`） | **1 failed, 9 passed**（两条各一次） | ✅ **已清** |
@@ -14713,6 +14713,35 @@ PASS   | P8 凭证只在 license/ 子目录 | ['license']
 > **本轮对第五十四轮 BA 批的整批评价**：**BA1 ~ BA9 九条逐条实测真闭环**（**审计方自造**的 16 条变异 → **13 红 / 3 存活**；每条存活都对应一个**新洞**并**自建了缺失的反例**）；**门禁 / pytest / ruff / 逐提交二分 / 契约零变化 / 历史原文**全部**逐字一致**；**实施方的两处偏离简报**（不改 §7AL 状态列 · 填 PP.1）**均合规**。
 > **但**：**BA4 的整改只覆盖了 `stage` 一列** → 同函数的 `status` / `progress` / `error` 仍把陈旧读值写回 → **并发下同一条作业可被两个 worker 重复领取** → **BC1（P2）· T20 不得开工**。
 
+## 7AP 实施方**闭环台账**（第五十五轮 · 编号段 `BC` · 2026-12-28）
+
+> 📌 **本节由实施方创建**（第五十五轮的整改批次）。审计方的**第五十五轮台账**在 **§7AN**
+> （本节**不覆盖**它 —— 审计方的原文**一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+> ⚠️ **§7AN 的「状态」列仍写着「⬜ 待实施方清」** —— 那是**审计方自己的台账**；
+> 按历轮先例（第五十四轮的 **§7AL** · 第五十三轮的 **§7AJ**），**实施方的闭环状态登记在本节**，
+> **不改审计方的那一列**（`README.md` 与 `后台工具实施计划.md` 头部的指针也写着同一条口径）。
+> 📌 **台账口径**（审计 **BC9** · P3）：**审计方台账的「状态」列 = 开轮时的快照**
+> （第五十二 ~ 五十五轮的审计方台账**同**）→ **只扫那一列会误判「还开着」**
+> → **闭环结论看本节 + 附录 QQ.4（实施方执行记录）**，以及**审计方下一轮台账的页脚**（审计方自己的活）。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BC1** | **P2** | `update_job` **只写调用方明确提供的列** + `status` 走**比较并交换** | `repository.update_job` 改成**动态 SET 子句**（未提供的列**根本不进 SQL**）；`status` 显式提供时走 `WHERE … AND status = <旧值>` → 影响 **0 行** → **当场拒绝**（`JobConflictError` → **409**）；`app.py` 补 409 映射 | **BC1-M1**（去掉 `status` 的比较并交换）→ 🔴 **红**（1 条）· **BC1-M2**（未提供 `status` 时也把旧值写回）→ 🔴 **红**（2 条） | ✅ **已清** |
+| **BC2** | P3 | `REVIEW_FIELDS` 加「版本类型」 | `repository.REVIEW_FIELDS` 补 `version_type` + `review_values` 映射（仓储层**拒空版本类型**） | **BC2-M1**（`REVIEW_FIELDS` 去掉「版本类型」）→ 🔴 **红**（2 条） | ✅ **已清** |
+| **BC3** | P3 | 两条受控列补 **CHECK** | `db.py`：`jobs.source_kind`（`url` / `local`）· `materials.stage_rotation`（±2π）；计划 §6.1 的措辞改成「**受控列**」 | **BC3-M1**（去掉 `source_kind` 的 CHECK）→ 🔴 **红**（2 条）· **BC3-M2**（去掉 `stage_rotation` 的 CHECK）→ 🔴 **红**（1 条） | ✅ **已清** |
+| **BC4** | P3 | 计划 §6.1 补 `NOT NULL` + 守卫加维度 | 计划 §6.1 的 materials **七个必填列**补 `NOT NULL`；`test_plan_contract.py` 的守卫加「**可空性**」+「**取值域**」 | **BC4-M1**（`source_captured_at` 改回可空）→ 🔴 **红** · **BC4-M2**（去掉 `jobs.source_kind` 的取值域注释）→ 🔴 **红** | ✅ **已清** |
+| **BC5** | P3 | 事务层有人守 + **订正**台账的变异描述 | `takedown_materials` 每条 UPDATE **查 `rowcount`**（0 行 → 当场抛错 → 整批回滚 → `count` 不虚报）；新增**事务层**反例 + 不虚报 count 的反例；**订正**本节与附录 PP.1 的 **BA1 行**（**过度声称**） | **BC5-M1**（去掉**事务**）→ 🔴 **红**（2 条）· **BC5-M2**（去掉「检查受影响行数」）→ 🔴 **红**（1 条） | ✅ **已清** |
+| **BC6** | P3 | 过强措辞清干净 | `db.py` 的 `connect` docstring + 计划 T19 实施记录（加「⚠ 本节是 T19 当时的实现」） | ——（**文档留痕** → **不可变异**） | ✅ **已清** |
+| **BC7** | P3 | README 指针与被审对象**同轮** | `README.md` 的 AUDIT.md 指针行改成**第五十五轮 · 「BA1 ~ BA9 整改批」的实施审计 · BC1 ~ BC9**；**其余指针逐条核对**（探针） | 探针 `workspace/probe_ptr2.py`：**改前 2 处不同轮** → **改后 0 处** | ✅ **已清** |
+| **BC8** | P3 | 同步状态刷新 | 计划里 **14 处**写死的「只 commit、未 push」改成**指针式**（`git log origin/main`）+ README 状态段补同一条指针 | 改后计划里**再无**「只 commit、未 push」字样 | ✅ **已清** |
+| **BC9** | P3 | 台账口径写清 | 本节**页脚** + README 状态段 + 计划头部：写明「**状态列 = 开轮时的快照**」；**审计方的 §7AN 状态列一字未改** | `git diff` 里**不出现** §7AN 的状态列 | ✅ **已清** |
+
+> 📌 **BC5 的订正细节**：第五十四轮台账写「**BA1-M1**（去掉事务 → 逐条改）→ 🔴 **红**」→ **过度声称**
+> （审计方独立复现同一变异 → **存活**；真正让用例变红的是「**先查后改**」的**次序**，**事务**那一层**当时无人守**）
+> → 本棒**补了事务层的反例**并**重测**（去掉事务 → 🔴 **红**）→ **订正**见本节与附录 PP.1 的 BA1 行。
+> ⚠️ **本节不覆盖 §7AN** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
 ---
 
 ## 附录 QQ：**第五十五轮 · 审计方实测台账**（BA1 ~ BA9 整改批 · 2026-12-28）
@@ -14761,3 +14790,32 @@ BA9 可空性 · materials 的 7 列：计划=可空 / 代码=NOT NULL
 ```
 
 ---
+
+## 附录 QQ.4：实施方执行记录（第五十五轮 · **BC1 ~ BC9** · 已由实施方于 2026-12-28 填写）
+
+> 📌 **本附录由实施方填写**（第五十五轮的整改批次）。**审计方**的第五十五轮台账与实测台账在 **§7AN** / **附录 QQ**（**原文一字未改**）。
+> **纪律**（沿用附录 PP.1 的）：**不许**用「已加断言」代替「**加了断言 + 给了反例 + 反例确实变红**」；
+> **不许**把「还原」写成「`git checkout -- .`」→ **备份式还原 + sha256 校验**（审计 **AY6** 已定稿）。
+
+| 编号 | 落点（文件 · 行） | 断言 / 反例名 | 反例是否真的变红 | 实测输出 | 状态 |
+|---|---|---|---|---|---|
+| **BC1** | `services/tool-api/src/tool_api/repository.py`（`update_job` · 动态 SET 子句 + `status` 比较并交换）· `app.py`（`JobConflictError` → **409**） | `test_a_write_back_that_omits_a_column_never_changes_it` · `test_the_update_writes_only_the_columns_that_were_provided` · `test_a_stale_status_write_back_is_refused` · `test_a_job_held_by_one_worker_can_never_be_held_by_another` | ✅ **红** ×2（变异 **BC1-M1** 去掉 `status` 的比较并交换 / **BC1-M2** 未提供 `status` 时也把旧值写回） | **BC1-M1**：**1 failed, 72 passed**（`test_a_stale_status_write_back_is_refused`）· **BC1-M2**：**2 failed, 71 passed**（`test_the_update_writes_only_the_columns_that_were_provided` + `test_a_job_held_by_one_worker_can_never_be_held_by_another`） | ✅ **已清** |
+| **BC2** | `services/tool-api/src/tool_api/repository.py`（`REVIEW_FIELDS` + `review_values`） | `test_the_repository_refuses_a_registration_without_the_version_type` · `test_the_repository_checks_every_review_field_of_the_red_line` | ✅ **红** ×2（变异 **BC2-M1** `REVIEW_FIELDS` 去掉「版本类型」） | **2 failed, 71 passed** | ✅ **已清** |
+| **BC3** | `services/tool-api/src/tool_api/db.py`（`jobs.source_kind` · `materials.stage_rotation` 两条 CHECK）· `services/tool-api/tests/test_value_domains.py` | `test_the_database_refuses_an_illegal_job_source_kind` · `test_the_database_refuses_an_out_of_range_material_stage_rotation` · `test_the_plan_and_the_code_agree_on_every_value_domain` | ✅ **红** ×2（变异 **BC3-M1** 去掉 `source_kind` 的 CHECK / **BC3-M2** 去掉 `stage_rotation` 的 CHECK） | **BC3-M1**：**2 failed, 71 passed** · **BC3-M2**：**1 failed, 72 passed** | ✅ **已清** |
+| **BC4** | `后台工具实施计划.md` §6.1（materials 的**七个必填列**补 `NOT NULL`）· `services/tool-api/tests/test_plan_contract.py` | `test_the_plan_and_the_code_agree_on_every_column_nullability` · `test_the_plan_and_the_code_agree_on_every_value_domain` | ✅ **红** ×2（变异 **BC4-M1** `source_captured_at` 改回可空 / **BC4-M2** 去掉 `jobs.source_kind` 的取值域注释） | **BC4-M1**：**1 failed, 72 passed** · **BC4-M2**：**1 failed, 72 passed** | ✅ **已清** |
+| **BC5** | `services/tool-api/src/tool_api/repository.py`（`takedown_materials` · 逐条查 `rowcount`）· `services/tool-api/tests/test_materials_api.py` · **`AUDIT.md` §7AM / 附录 PP.1 的 BA1 行（订正）** | `test_the_batch_takedown_runs_inside_one_transaction` · `test_the_batch_takedown_refuses_to_overstate_the_count` | ✅ **红** ×2（变异 **BC5-M1** 去掉事务 / **BC5-M2** 去掉「检查受影响行数」） | **BC5-M1**：**2 failed, 71 passed** · **BC5-M2**：**1 failed, 72 passed** | ✅ **已清**（**台账的过度声称已订正**） |
+| **BC6** | `services/tool-api/src/tool_api/db.py`（`connect` 的 docstring）· `后台工具实施计划.md`（T19 实施记录段） | ——（**文档留痕**；**没有断言在守一句话的措辞**） | ——（**不可变异**：没有断言在守一句话的措辞） | 措辞已改成与实现一致 | ✅ **已清** |
+| **BC7** | `README.md`（AUDIT.md 指针行 + 状态段） | ——（**探针**：`workspace/probe_ptr2.py` · README ↔ AUDIT 的**同轮**核对） | ——（**指针层** → 不进 pytest 变异矩阵） | 探针：**改前 2 处不同轮** → **改后 0 处** | ✅ **已清** |
+| **BC8** | `后台工具实施计划.md`（**14 处**写死的同步状态）· `README.md`（状态段） | ——（**口径层** → 同上） | —— | 改后计划里**再无**「只 commit、未 push」字样 → 全部改成**指针式**（`git log origin/main`） | ✅ **已清** |
+| **BC9** | `后台工具实施计划.md`（头部）· `README.md`（状态段）· `AUDIT.md` **§7AP 的页脚** | ——（**口径层** → 同上） | —— | 写明「**状态列 = 开轮时的快照**」；**§7AN 的状态列一字未改**（`git diff` 里不出现） | ✅ **已清** |
+
+> 📌 **实施方的自建变异**：**9 条 → 9 红 / 0 存活**（**13 处断言变红**）；
+> 口径 = **备份式写入（字节级 · 保 CRLF / LF）→ `pytest services/tool-api/tests -q` → 备份式还原 + sha256 校验**（**不用** `git checkout -- .`）；
+> 探针脚本在 `workspace/`（已 gitignore，**未入库**）；**9/9 条还原后 sha256 与变异前逐字节相同**。
+> ⚠️ **BC6 / BC7 ~ BC9 不进变异矩阵**：**文档留痕**与**指针 / 口径层** → 如实登记，**不冒充**「有牙」。
+> ⚠️ **本棒未做 / 未验证**：**T20 ~ T25 一条未开工** · 并发**只到连接级探针**（**没起过真 worker 进程**）·
+> **没真的起过 uvicorn** · **真实素材未跑**（门禁 ⑫ 层 2 未验证）· **`job_logs` / `job_files` 未建表**
+> （登记为 T20-B1）· **审计方的复审尚未进行**。
+> 📌 **同步状态**：本棒提交**尚未推送**（`origin/main` 仍停在 `943b834` = 第五十五轮审计报告那笔）
+> → **推送与发布由项目作者做**（`AGENTS.md` §7.2）→ **文档里一律用 `git log origin/main` 作指针，不写死**。
+> 📌 **门禁实测 / 契约零变化 / 逐提交可二分**见 `后台工具实施计划.md` 的「✅ BC1 ~ BC9 整改批次实施记录」（**实施方亲自跑**，非采信历史数字）。
