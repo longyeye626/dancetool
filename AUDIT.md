@@ -16844,3 +16844,90 @@ git diff --name-status a8b13bb HEAD -- schema packages/material/src packages/mat
 | 追加后校验 | **前缀逐字节未变**（新[:旧长度] == 旧）· 全文件 **lone LF = 0** · U+FFFD 仍 **2 枚** |
 | `git diff --numstat AUDIT.md` | **纯新增**（**删除行数 0**）→ 实施方与上一轮审计方的段落**一字未改** |
 | 计划头部指针 | 插入**一行** → **移除该行后与 `HEAD` 逐字节相同** |
+
+---
+
+## 7AW 实施方**闭环台账**（第六十轮的 `BH` 段 · 2026-12-28）
+
+> 📌 **本节由实施方创建**（第六十轮 **BH1 ~ BH2** 的整改批次 + **T21** 本体）。
+> 审计方的**第六十轮台账**在 **§0.78** / **附录 ZZ**（本节**不覆盖**它 —— 审计方的原文**一字未改**，
+> 本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BH1** | P3 | 「**只刷 `updated_at`**」那条**被拒路径的诊断文案无守门** | 在 BG4 那条用例里**补诊断断言**：拒因码 = 缺凭据（`missing_lease_credential`）· 诊断**点名字段名** `expected_lease_epoch` · 与「租约世代已变」**可区分**（**靠码，不靠措辞**） | **BH-M1**（把 `_raise_write_conflict` 里那条「缺凭据」的分支改成 `if False:`）→ 🔴 **红**（**3 条**守门全红） | ✅ **已清**（**待审计方复审**） |
+| **BH2** | P3 | BG3 的守门断言的是**中文措辞** → **守门脆** → 改成断言**结构性事实**（错误类型 / HTTP 状态码 / 诊断里含 `expected_lease_epoch` 字段名 / 与另一条拒因**可区分**），**不许**把中文措辞写进断言 | ① `JobConflictError` 加**机器可读的拒因码** `reason`（`missing_lease_credential` / `lease_generation_mismatch` / `status_conflict` / `write_conflict`）② 409 的 `detail` 带 `[<reason>]` 前缀 → 码能传到 API 层 ③ 两条 BG3 守门**改成打码 / 打字段名 / 打状态码**（**中文措辞一个字都不打**） | **BH-M2**（把诊断文案改成**不含字段名的通用文案**）→ 🔴 **红**（**3 条**守门全红） | ✅ **已清**（**待审计方复审**） |
+
+> 📌 **页脚**：**第六十轮的 BH1 ~ BH2 两条 P3 已由实施方于 2026-12-28 落地**；**同批落地 T21**；
+> 实施方的**自建变异 2 条 → 2 红 / 0 存活**；门禁 / pytest / ruff / 契约零变化的**实测**
+> 见 **附录 ZAA**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §0.78 / 附录 ZZ** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 ZAA：**第六十轮 · 实施方执行记录**（BH1 ~ BH2 + T21 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 四道门禁、**自建变异 2 条**
+> **全部由实施方自己跑**。
+
+### ZAA.1 落点清单
+
+| 文件 | 改了什么 |
+|---|---|
+| `services/tool-api/src/tool_api/repository.py` | **拒因码** `JobConflictError.reason`（四个码）+ 重试 / 清错的冲突也归 `status_conflict` |
+| `services/tool-api/src/tool_api/app.py` | 409 的 `detail` 带 `[<reason>]` 前缀（**码传到 API 层**）+ **四个新端点**（导入 / 清单 / 机位档位 / 导出作业） |
+| `services/tool-api/src/tool_api/stages.py` | `REVIEW_FIELD_LABELS` / `REVIEW_FIELD_KINDS` / `EXPORTABLE_MATERIAL_STATUSES` |
+| `services/tool-api/src/tool_api/models.py` | `ImportRequest` / `ImportResult` / `ImportFieldOut` / `StageRotationPresetOut` + `artist` / `updated_at` |
+| `services/tool-api/src/tool_api/db.py` | `materials.artist` + `materials.updated_at` |
+| `services/tool-worker/src/tool_worker/{contracts,runner,handlers}.py` | **机位角从素材行一路传到阶段上下文**（**不再拿 0 顶替** · 补上 T20 登记的缺口） |
+| `services/tool-api/tests/test_import_api.py` | **新建**：导入 / 清单 / 机位 / 导出作业的守门 |
+| `services/tool-api/tests/test_job_lease.py` | **BH1 / BH2**：三条守门**改成结构化断言** |
+| `services/tool-worker/tests/test_worker_stages.py` | 机位角的两条守门（**有素材 → 真角** / **没素材 → 0**） |
+| `tool-web/src/api/client.ts` · `tool-web/src/app/*.ts(x)` | **新建**：API 客户端 + 素材库视图 + 任务队列 + 导入弹窗 + 两个**纯逻辑**模块 |
+| `tool-web/test/{import-form,material-list}.test.ts` | **新建**：**26 条**纯逻辑单测 |
+| `scripts/gate-baseline.json` | tool-web 的**测试文件数 / 用例数**基线同步（**少了 = 测试被删 · 多了 = 基线过期**） |
+| `实施方案.md` | **§5.4**（**导入**那一段 + 409 的**拒因码**口径 + 素材表的 `artist` / `updated_at`） |
+| `后台工具实施计划.md` | **§6.1** / **§6.2** / **§6.3** / **§6.4** + 头部指针 + 附录 B（**T21**） |
+| `AUDIT.md` | **§7AW**（本节）· **附录 ZAA**（本节）—— 审计方的 **§0.78 / 附录 ZZ** 一字未改 |
+| `README.md` | 审计轮次指针 + 本批登记 |
+
+### ZAA.2 **BH1 / BH2 的改法与守门**
+
+- **BH1**（诊断无守门）：BG4 那条用例（`test_a_write_that_only_refreshes_the_updated_at_also_needs_the_credential`）
+  **补三条诊断断言**：拒因码 = `missing_lease_credential` · 诊断**点名字段名** `expected_lease_epoch`
+  · 与「租约世代已变」那条**可区分**（**靠码**）。
+- **BH2**（守门脆）：**机器可读的拒因码** → 守门断言打**码 / 字段名 / 状态码**，
+  **中文措辞一个字都不打** → 措辞可以自由打磨而守门不红。
+- ⚠️ **守门不许因此变弱**：两条变异**仍转红** —— ①「诊断分支改成 `if False:`」②「文案不含字段名」
+  → **各 3 条守门全红**（**备份式还原 + sha256 校验 + 清 `__pycache__`**）。
+
+### ZAA.3 **T21 的两个裁决**（实施方自己裁）
+
+| 裁决点 | 裁决 | 理由 |
+|---|---|---|
+| **必填清单一份真相源** | **后端暴露清单**（`GET /api/import-fields` → `REVIEW_FIELDS`）→ 前端**按它渲染** | 清单**后端已有一份**（登记层与发布层共用）→ 前端再抄一份 = 两处各说各话；前端**数据驱动** → 后端加一项 → 前端自动多一个输入框 → **漂移不可能** |
+| **来源记录 + 机位不许丢** | **落点 = 素材行**（导入时**同时**登记素材 + 建作业 · **一个事务**） | 它们**都是素材级字段**（表里已全部具备）→ 作业表再存一份 = 两处各说各话；「今天不记两年后补不上」→ **在登记那一刻就必须真的记下来**；顺带**补上 T20 登记的「作业表里没有机位角」那个缺口** |
+
+### ZAA.4 门禁实测（**实施方亲自跑** · 只写口径）
+
+| 门禁 | 实测 |
+|---|---|
+| `uv run pytest -q` | **全量**通过 · **每条 skip 都打印了原因** |
+| `uv run ruff format --check services scripts` / `ruff check` | **全部已格式化** / **All checks passed!** |
+| `node scripts/check.mjs` | **全绿**（**跳过项均打印原因**） |
+| `pnpm -r typecheck` / `pnpm -r test` / `pnpm install --frozen-lockfile` | **全过**（**锁文件未漂移**） |
+| **自建变异** | **2 条 → 2 红 / 0 存活** |
+
+### ZAA.5 未做 / 未验证（如实登记）
+
+- **前端视觉验证本机做不了**（浏览器 MCP 不可用）→ **不许**承诺截图 / 像素级验证 → 只有
+  **纯逻辑单测 + 类型检查 + 构建**三项证据；
+- **前端组件本身没有单测**（**无 jsdom** → **不许**新增依赖）；
+- **素材超过 100 条时只显示前 100 条**（端点默认 limit）→ 分页属后续；
+- **导出的处理器仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕；
+- **库结构变更 → 本地 `workspace/tool.db` 需重建**（**无迁移机制**）；
+- **姿态 / 候选两格仍未用真实素材跑过**（本机**无 MediaPipe 权重**）；
+- **进程级并发仍未由实施方自己用真 worker 进程验证**；
+- **`job_files` 仍未建表**（→ **T20-B1**）；
+- **审计方的复审尚未进行** → **闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。
