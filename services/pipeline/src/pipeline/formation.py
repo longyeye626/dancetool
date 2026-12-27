@@ -4,16 +4,21 @@
 
 **职责边界（不与 T13 / T14 / T15 / T17 重叠）**：
 
-* **本模块负责**：**root** 的定义落地（髋部在地面上的水平投影）、**单人像素代理** →
+* **本模块负责**：**root** 的定义落地（角色在世界坐标里的位置 / 走位锚点）、
+  「root ≡ 髋部地面投影」的**前提断言**、**单人像素代理** →
   舞台坐标的映射、**root 轨**（x, z, facing 三元组序列 + `start_index`）的装配；
 * **本模块不负责**：归一化 / 接地 / 世界化（**T14**）· 朝向解算（**T15**）·
   **舞台整帧旋转**（**T17** —— `stage_rotation`）· 节拍（**不读 `beats.py` 的任何产物**）·
   组包（**T18**）。
 
-**九条硬口径**（逐条都有**真能触发它的反例**，见 `tests/test_formation.py`）：
+**十条硬口径**（逐条都有**真能触发它的反例**，见 `tests/test_formation.py`）：
 
-1. **root = 髋部在地面上的水平投影**（`root.y = 0`）—— `AGENTS.md` §3.1；
-   root 的水平坐标 `(x, z)` **就是走位**。
+1. **root 的唯一口径**（`AGENTS.md` §3.1 · 第四十九轮 **AV1** 合并）：
+   **root = 角色在世界坐标里的位置** —— 地面 `Y = 0` 上的**走位锚点**
+   （`root.y = 0`；root 的水平坐标 `(x, z)` **就是走位**，米，世界坐标）。
+   ⚠️ 「root = 髋部在地面上的水平投影」**不是并列的第二句定义** —— 它是上面那句在
+   「**局部 hips ≡ (0,0,0)**」（MediaPipe `worldLandmarks` 的原点 = 髋部中点）下的
+   **推论**；该前提在本模块是**代码级断言**（`assert_root_projection`）。
 2. **v1 走位的唯一自动数据源 = 单人像素代理**（MediaPipe 是**单人**检测器）；
    **多成员队形 = 人工标注** → 本模块**不做**任何多目标检测。
 3. **root 轨的布局是 schema 已定的**：`kind = "root"` · `root_format = "bin_root_f32_v1"` ·
@@ -48,6 +53,7 @@ from pipeline.transform import WorldJoint
 __all__ = [
     "MANUAL_SOURCE",
     "PIXEL_PROXY_SOURCE",
+    "ROOT_PROJECTION_TOLERANCE_M",
     "ROOT_TRACK_FORMAT",
     "ROOT_TRACK_LAYOUT",
     "ROOT_TRACK_STRIDE",
@@ -58,7 +64,9 @@ __all__ = [
     "FormationWarning",
     "RootSample",
     "RootTrack",
+    "assert_root_projection",
     "build_root_track",
+    "check_root_projection",
     "pixel_proxy_root",
     "root_from_hips",
 ]
@@ -93,8 +101,18 @@ PIXEL_PROXY_SOURCE: Final[FormationSource] = "pixel_proxy"
 #: **人工标注**（多成员队形的**唯一**来源；单人素材也可用它覆盖代理结果）。
 MANUAL_SOURCE: Final[FormationSource] = "manual"
 
-#: `hips` 在 `JOINT_NAMES` 里的下标（root 的定义就是髋部的水平投影）。
+#: `hips` 在 `JOINT_NAMES` 里的下标（root 的读侧口径就是髋部的水平投影）。
 _HIPS_INDEX: Final[int] = JOINT_NAMES.index("hips")
+
+#: root 的 `y` 必须为 0（root 是**地面上的走位锚点**）—— 允许的浮点容差（米）。
+_ROOT_Y_TOLERANCE_M: Final[float] = 1e-9
+
+#: 「世界帧的 `hips` 水平投影 == `root`」的**容差**（米）。
+#:
+#: ⚠️ 它守的是**前提**（**局部 `hips` ≡ `(0,0,0)`**）→ **生产口径下恒成立**
+#: （MediaPipe `worldLandmarks` 的原点**就是**髋部中点）。
+#: ⚠️ **不是**「走位允许有误差」的容差 —— 走位是**世界坐标**，误差另有来源。
+ROOT_PROJECTION_TOLERANCE_M: Final[float] = 1e-6
 
 
 class FormationError(RuntimeError):
@@ -182,24 +200,31 @@ class RootTrack:
 
 
 def root_from_hips(world_frame: Sequence[WorldJoint]) -> tuple[float, float, float]:
-    """**root = 髋部在地面上的水平投影**（`root.y = 0`）。
+    """**读侧**：把**已经世界化**的一帧里 `hips` 的坐标**投影到地面**。
 
     ```text
     root = (world_hips.x, 0.0, world_hips.z)
     ```
 
+    ⚠️ **它不是走位（root）的生产者** —— 走位由**像素代理 / 人工标注**产出
+    （见 `pixel_proxy_root` / `build_root_track`）；本函数只把**世界帧**里
+    **已经算好的** `hips` 读回来。
     ⚠️ **输入是【世界坐标】**（**已经乘过 `scale`**）→ **不许**再乘一次 `scale`
     （走位与骨架**不同尺度** → 队形图里高矮不一 → **不报错**）。
     ⚠️ **不许**拿**缩放前**的局部坐标当走位。
 
-    ⚠️ **口径（第四十八轮 AT6 裁决）**：本函数是**读侧** —— 它把**已经世界化**的一帧里
-    `hips` 关节的坐标**投影到地面**；它**不是**走位（root）的**生产者**
-    （走位由**像素代理 / 人工标注**产出，见 `pixel_proxy_root` / `build_root_track`）。
+    ⚠️ **口径（第四十八轮 AT6 裁决 / 第四十九轮 AV1 合并）**：**root 的唯一口径**是
+    「**root = 角色在世界坐标里的位置**」（地面 `Y = 0` 上的走位锚点）；
+    本函数产出的值**恰好等于**它 **当且仅当局部 `hips` ≡ `(0,0,0)`**
+    （MediaPipe `worldLandmarks` 的原点**就是**髋部中点 → **生产数据下恒成立**）。
 
     ⚠️ **回灌禁令**：**不许**把本函数的产出再喂回 `transform.to_world(root=…)` ——
     `to_world` 的公式是 `world = root + scale × local` → 它的 `root` **必须**已经是
-    **世界坐标** → 回灌 = **重复施加权**：每步偏移 = `scale × 局部 hips 偏移`
-    （**cm 级**）→ **连续两次累计位移加倍 → 不幂等**（`AGENTS.md` §3.1 / §9）。
+    **世界坐标** → 回灌 = **把已经世界化的骨架再世界化一次**：**一旦局部 hips 的水平
+    分量非 0** 就产生 cm 级偏移且**不幂等**（连续两次累计位移加倍）；
+    ⚠️ **生产口径下（局部 hips ≡ 0）回灌偏移恰为 0、且是幂等的 no-op** ——
+    禁令的理由是「**`root` 的语义被误用**」，**不是**「生产数据下必然偏移」
+    （`AGENTS.md` §3.1 / §9 · 第四十九轮 AV1）。
 
     :param world_frame: 一帧的**世界坐标**关节（顺序 = `JOINT_NAMES`；`None` = 该关节缺失）
     :returns: `(x, 0.0, z)` —— 该帧的髋部在地面上的水平投影（**世界坐标**）
@@ -213,6 +238,67 @@ def root_from_hips(world_frame: Sequence[WorldJoint]) -> tuple[float, float, flo
     if hips is None:
         raise FormationError("hips 缺失 → 无法推导 root（该帧的髋部没有有效读数）")
     return (hips[0], 0.0, hips[2])
+
+
+def check_root_projection(
+    root: tuple[float, float, float],
+    world_frame: Sequence[WorldJoint],
+    *,
+    tolerance_m: float = ROOT_PROJECTION_TOLERANCE_M,
+) -> str | None:
+    """检查 **root 就是该帧髋部在地面上的水平投影**（= 前提「局部 hips ≡ 0」）。
+
+    ⚠️ **为什么要有这条断言**（第四十九轮 **AV1** 整改）：红线的
+    「髋部中心 (hips) = (root.x, hip_height(t), root.z)」**当且仅当**
+    **局部 `hips` ≡ `(0,0,0)`** → 本检查是那个前提的**等价形式**（世界坐标下）：
+    世界帧的 `hips` 水平分量 = `root + 局部 hips × scale`
+    → 它等于 `root` **当且仅当**局部 hips 的水平分量 ≡ 0。
+
+    ⚠️ **生产口径下永远通过**（局部 hips ≡ 0）→ 它**只**在**退化输入**下才红
+    （合成夹具 / 将来任何「逐帧重定心」步骤）→ **红 = 数据前提被破坏**，不是噪声。
+
+    :param root: 该帧的 root（**世界坐标**，米；`root.y` 必须为 0）
+    :param world_frame: 一帧的**世界坐标**关节（顺序 = `JOINT_NAMES`）
+    :param tolerance_m: 允许的偏差（米）
+    :returns: 错误说明（`None` = 通过）
+    """
+    if len(world_frame) != len(JOINT_NAMES):
+        return f"世界坐标帧的关节数必须是 {len(JOINT_NAMES)}，收到 {len(world_frame)}"
+    if abs(root[1]) > _ROOT_Y_TOLERANCE_M:
+        return f"root 是地面上的走位锚点 → root.y 必须为 0，收到 {root[1]!r}"
+    hips = world_frame[_HIPS_INDEX]
+    if hips is None:
+        return "hips 缺失 → 无法核对 root 与髋部地面投影的一致性"
+    dx = hips[0] - root[0]
+    dz = hips[2] - root[2]
+    if abs(dx) > tolerance_m or abs(dz) > tolerance_m:
+        return (
+            f"root 与该帧髋部的地面投影不一致（偏差 ({dx:+.6f}, {dz:+.6f}) m，"
+            f"容差 {tolerance_m} m）→ 局部 hips 的水平分量非 0 → "
+            "「root = 髋部在地面上的投影」这个推论**不成立**"
+        )
+    return None
+
+
+def assert_root_projection(
+    root: tuple[float, float, float],
+    world_frame: Sequence[WorldJoint],
+    *,
+    tolerance_m: float = ROOT_PROJECTION_TOLERANCE_M,
+) -> None:
+    """断言 **root 就是该帧髋部在地面上的水平投影**（前提：局部 hips ≡ 0）。
+
+    ⚠️ **组包（T18）逐帧调用**它 → 前提不成立就**报错**，不许把
+    「root ≠ 髋部投影」的数据悄悄装进包里。
+
+    :param root: 该帧的 root（**世界坐标**，米；`root.y` 必须为 0）
+    :param world_frame: 一帧的**世界坐标**关节（顺序 = `JOINT_NAMES`）
+    :param tolerance_m: 允许的偏差（米）
+    :raises FormationError: 前提不成立时（错误说明来自 `check_root_projection`）
+    """
+    problem = check_root_projection(root, world_frame, tolerance_m=tolerance_m)
+    if problem is not None:
+        raise FormationError(problem)
 
 
 def pixel_proxy_root(
