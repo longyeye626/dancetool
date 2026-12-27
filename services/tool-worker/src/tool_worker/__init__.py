@@ -4,4 +4,31 @@
 （`--queue inference` / `--queue export`），不是同进程内串行 + 分队列。
 """
 
-__all__: list[str] = []
+from __future__ import annotations
+
+from .contracts import (
+    JobContext,
+    JobOutcome,
+    StageHandler,
+    StageInputMissingError,
+    StageNotImplementedError,
+)
+from .handlers import build_default_handlers
+from .runner import Worker, WorkerConfig
+from .stages import EXPORT_STEPS, INFERENCE_STEPS, QUEUE_STEPS, StageStep, steps_for
+
+__all__ = [
+    "EXPORT_STEPS",
+    "INFERENCE_STEPS",
+    "QUEUE_STEPS",
+    "JobContext",
+    "JobOutcome",
+    "StageHandler",
+    "StageInputMissingError",
+    "StageNotImplementedError",
+    "StageStep",
+    "Worker",
+    "WorkerConfig",
+    "build_default_handlers",
+    "steps_for",
+]

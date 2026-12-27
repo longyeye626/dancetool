@@ -161,8 +161,16 @@ def create_job(
     queue: str,
     out_dir: str,
     now: str,
+    stage: str = "imported",
 ) -> dict[str, Any]:
-    """建一条作业（**入队即 `queued` · `imported`**）。
+    """建一条作业（**入队即 `queued`** · 起始 stage 可指定）。
+
+    ⚠️ **起始 stage = 「这条作业从哪一格开始」**（不是「跳级」）：
+    · **推理轨**的作业从 `imported` 起（默认）→ 跑完整条推理链；
+    · **导出轨**的作业从 `reviewed` 起（它的素材**已经过人工审核**）
+      → 导出货 worker 直接接在 `reviewed → exported` 这一格上
+      （方案 §5.2 的两条轨 · 导出轨的创建入口属 **T21**）。
+    → **stage 机管的是「迁移」**（不许跳级 / 不许回退），**创建时的起点不算迁移**。
 
     :param conn: 数据库连接
     :param job_id: 作业 id
@@ -172,15 +180,19 @@ def create_job(
     :param queue: 队列（`inference` / `export`）
     :param out_dir: 作业输出目录（**工作区相对路径**）
     :param now: 创建时间戳（**由调用方注入**）
+    :param stage: 起始 stage（**默认** `imported`）
     :returns: 作业行
+    :raises ValueError: `queue` 或 `stage` 不合法时
     """
     if queue not in QUEUES:
         raise ValueError(f"queue 不合法：{queue!r}（取值机 = {QUEUES}）")
+    if stage not in STAGES:
+        raise ValueError(f"stage 不合法：{stage!r}（取值机 = {STAGES}）")
     conn.execute(
         "INSERT INTO jobs (id, title, source_kind, source, queue, status, stage, progress,"
         " error, out_dir, material_id, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, 'queued', 'imported', 0, NULL, ?, NULL, ?, ?)",
-        (job_id, title, source_kind, source, queue, out_dir, now, now),
+        " VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, NULL, ?, NULL, ?, ?)",
+        (job_id, title, source_kind, source, queue, stage, out_dir, now, now),
     )
     job = get_job(conn, job_id)
     assert job is not None

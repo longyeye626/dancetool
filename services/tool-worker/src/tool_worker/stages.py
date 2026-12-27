@@ -1,0 +1,94 @@
+"""**两条轨的阶段计划**（`jobs.stage` 机 · 方案 §5.4 / 计划 §6.2）。
+
+⚠️ **stage 机只许一格一格往前挪**（`tool_api.stages.assert_stage_transition`）：
+**不许跳级**（假装做完没做的事）· **不许回退**（状态标签与事实不符）。
+
+**两条轨的阶段切分**（`jobs.stage` 的 7 格 ↔ 方案 §5.5 的 12 步）：
+
+| 轨 | 起点 → 终点 | 这一格做什么 |
+|---|---|---|
+| `inference` | `imported` → `decoded` | ① 导入 + ② 音频（取源片 + 抽音频 + 转码 + **用完即删**） |
+| `inference` | `decoded` → `beats_done` | ③ 节拍（8 拍网格） |
+| `inference` | `beats_done` → `pose_done` | ④ 姿态（MediaPipe VIDEO 模式） |
+| `inference` | `pose_done` → `candidates_done` | ⑤ ~ ⑪ 转换 / 朝向 / 走位 / 舞台对齐 / 候选 |
+| `export` | `reviewed` → `exported` | 渲染 / 合成 / 队形图 / 封面（**T27** · 本棒**未实现**） |
+
+⚠️ **导出轨从 `reviewed` 起跑**（它的素材已经过人工审核）→ 导出作业**由谁创建、
+从哪一格起跑**属 **T21**（`POST /api/materials/{id}/export` 尚未实现）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+__all__ = [
+    "EXPORT_STEPS",
+    "INFERENCE_STEPS",
+    "QUEUE_STEPS",
+    "StageStep",
+    "step_index_for_stage",
+    "steps_for",
+]
+
+
+@dataclass(frozen=True)
+class StageStep:
+    """**一格**阶段（起点 → 终点 + 用哪个处理器）。
+
+    :param stage: **起点** stage（作业当前停在这一格 → 这一格还没做）
+    :param next_stage: 这一格**做完之后**进入的 stage
+    :param handler: 处理器的键（在 `handlers` 映射里查）
+    """
+
+    stage: str
+    next_stage: str
+    handler: str
+
+
+#: **推理轨**的阶段计划（方案 §5.2 的 inference 队列：导入 → 解码 → 节拍 → 姿态 →
+#: 朝向 → 走位 → 候选标注）。
+INFERENCE_STEPS: tuple[StageStep, ...] = (
+    StageStep("imported", "decoded", "ingest"),
+    StageStep("decoded", "beats_done", "beats"),
+    StageStep("beats_done", "pose_done", "pose"),
+    StageStep("pose_done", "candidates_done", "candidates"),
+)
+
+#: **导出轨**的阶段计划（方案 §5.2「export 队列 = 渲染 → ffmpeg 合成 → 队形图 → 封面」）。
+#:
+#: ⚠️ **处理器本棒未实现**（属 **T27**）→ 撞上就**明确失败**（`StageNotImplementedError`）。
+EXPORT_STEPS: tuple[StageStep, ...] = (StageStep("reviewed", "exported", "export"),)
+
+#: **队列 → 阶段计划**（两条轨**各领各的** · 方案 §5.2「分轨必须真的有并发」）。
+QUEUE_STEPS: dict[str, tuple[StageStep, ...]] = {
+    "inference": INFERENCE_STEPS,
+    "export": EXPORT_STEPS,
+}
+
+
+def steps_for(queue: str) -> tuple[StageStep, ...]:
+    """取一条队列的阶段计划。
+
+    :param queue: 队列（`inference` / `export`）
+    :returns: 阶段计划
+    :raises ValueError: 队列不在取值机里时
+    """
+    if queue not in QUEUE_STEPS:
+        raise ValueError(f"queue 不合法：{queue!r}（取值机 = {tuple(QUEUE_STEPS)}）")
+    return QUEUE_STEPS[queue]
+
+
+def step_index_for_stage(steps: tuple[StageStep, ...], stage: str) -> int | None:
+    """某个 stage 在阶段计划里的下标（= **从这一格继续**）。
+
+    ⚠️ **找不到 = 这一格不属于本轨** → 返回 `None`（调用方据此**明确失败**，
+    **不许**假装做完了）。
+
+    :param steps: 阶段计划
+    :param stage: 当前 stage
+    :returns: 下标（不在计划里时为 `None`）
+    """
+    for index, step in enumerate(steps):
+        if step.stage == stage:
+            return index
+    return None
