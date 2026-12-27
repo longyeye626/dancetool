@@ -13667,6 +13667,29 @@ RESULT: PASS
 
 ---
 
+## 7AK 实施方**闭环台账**（第五十三轮 · 编号段 `AZ` · 2026-12-27）
+
+> 📌 **本节由实施方创建**（第五十三轮的实施批次）。审计方的**第五十三轮台账**在 **§7AJ**
+> （本节**不覆盖**它 —— 审计方的原文**一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+> ⚠️ **§7AJ 的「状态」列仍写着「⬜ 待实施方清」** —— 那是**审计方自己的台账**；
+> 按历轮先例（第五十二轮的 **§7AI**），**实施方的闭环状态登记在本节**，**不改审计方的那一列**。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测 | 状态 |
+|---|---|---|---|---|---|
+| **AZ1** | P3 | 计划里「T18-B2 尚未开工 / 已落地」不许**并存**；`[x]` 条目里的待办必须指向**未完成**的任务号 | 状态段改成「**层 1 已落地 · 层 2 未跑过**」；**新开 `T18-B3`** 承接遗留四项；**7 处**前向指针改指 `T18-B3`（计划 **5 处** + `candidates.py` 的 docstring + `实施方案.md` §5.5 ⑪）；`services/pipeline/tests/test_candidates.py` 补两条断言 | 变异 **AZ1-1**（指针改指已关闭的 T18-B2）→ 🔴 **红** · **AZ1-2**（把 T18-B3 标成 `[x]`）→ 🔴 **红** | ✅ **已清** |
+| **AZ2** | P3 | 门禁 ⑫ 的**参照独立性**要有守卫（不许自证） | `services/pipeline/tests/test_mirror_guard_reference.py`（**新** · **108 行**）：参照必须能从包的 `.bin` 关节**重算**出来；端到端那一段**不许**调用 `profileFromImage` | 变异 **AZ2-1**（参照换成渲染画面摊的曲线）→ 🔴 **红** · **AZ2-2**（门禁工具自证）→ 🔴 **红** | ✅ **已清** |
+| **AZ3** | P3 | AY2 的**规格侧块边界** = 「**到下一个步骤标记（⑫）为止**」（不再用缩进启发式） | `test_candidates.py` 的 AY2 用例改按**步骤标记**切块 | 变异 **AZ3-1**（把「歌曲段落 v1 不产出候选」那句从 ⑪ 挪到 ⑫）→ 🔴 **红** | ✅ **已清** |
+| **AZ4** | P3 | AY2 要补**拒绝型**断言（块内不许出现相反写法） | `test_candidates.py` 新增 `test_neither_side_may_claim_that_song_sections_are_produced`（⑪ 步块内**两侧**都查） | 变异 **AZ4-1**（块内把「不产出」改成「产出」）→ 🔴 **红** | ✅ **已清** |
+| **AZ5** | P3 | 阈值**唯一出处**的指针全部指向现址 + **失效指针判红** | **7 处**指针改指 `scripts/gate-thresholds.mjs`（计划 **5 处** + `overlay.ts` + `fixtures/__snapshots__/README.md`；另把 `check.mjs` 的**自指**提示也改成现址）；新增 `services/pipeline/tests/test_thresholds_pointers.py`（**84 行**） | 变异 **AZ5-1**（指针改回旧位置）→ 🔴 **红** | ✅ **已清** |
+| **AZ6** | P3 | 层 1 的**能力边界**要写全（前半句） | `实施方案.md` §5.5.1 ⑥ + §9.3「当前状态」段：层 1 守的是「**渲染器 / 相机的左右约定**」，**数据侧手性仍归层 2 / ⑥-c** 且**至今无人守** | ——（**不是**测试；是**口径登记**） | ✅ **已清** |
+| **AZ7** | P3 | 「判据分不开」分支要有反例 + 判据要有 TS 单测 + 取剖面**去重** | 新增 `tool-web/test/overlay-criterion.test.ts`（**109 行** · 3 例）；`mirror-guard-real.ts` 删掉重复实现 → 改 `import profileFromImage` | 变异 **AZ7-1**（`decisive` 恒真）→ 🔴 **红**（`tool-web` 侧） | ✅ **已清** |
+| **T19** | —— | 工具端 API 落地（jobs / materials 路由 + SQLite + queue 字段 + 队列领取）+ **AN5 的生产接线** | `services/tool-api`：**四张表**（取值机写进 **CHECK 约束**）· **stage 机**（不许跳级 / 不许回退）· **原子队列领取**（**一条** `UPDATE … RETURNING` + 先 `BEGIN IMMEDIATE` 拿写锁）· **R16 只监听回环** · **素材登记真的调用 `pipeline.store.attach_license()`**（路由 → `repository.register_material` → 落盘**唯一执行点**）· 审核字段**必填** · 许可未知不许发布 · **批量下架** · 时钟**注入** | 自建变异 **16 条 → 15 红 / 1 存活**（存活的那条**已解释**：只拆**两层防御**里的一层 → 不变量仍成立）；`pytest -q` **678 passed / 3 skipped** · 门禁 **20 通过 / 2 跳过 / 0 失败** | ✅ **已落地** |
+
+> ⚠️ **本棒**（第五十三轮 AZ 批 + T19）的**逐条落点 + 实测数字**见 **附录 O1**（实施方执行记录）。
+
+---
+
 ## 附录 NN：**第五十三轮 · 审计方实测台账**（AY1 ~ AY6 + T18-B2 批次 · 2026-12-27）
 
 > **本附录是审计方自己的实测留痕** —— 探针与临时脚本全在 `workspace/audit_az/`（已 gitignore，**结束前清理**）。
@@ -13736,3 +13759,135 @@ RESULT: PASS
 - **还原纪律**：全部 **25 条**变异**逐条**备份 → 写回 → **sha256 逐字节校验**（`restored = true × 25`）→ **清 `__pycache__`**；**未使用** `git checkout -- .`（⚠️ 第五十一 / 五十二轮的还原 bug 教训）。
 - **探针清理**：`workspace/audit_az/` 下的全部脚本与临时产物在交付前**删除**（该目录**已 gitignore**）；收尾 `git status --short --untracked-files=all` **空**（除审计方自己的 `AUDIT.md` 提交与计划头部指针）。
 - **未做**：**未改**任何实现代码 / 测试 / 规格正文 / 计划正文**其余部分** / README / AGENTS.md / schema / packages / fixtures / scripts；**只**写入本文件（`AUDIT.md`）+ 计划的**头部指针一句**；**只 commit、未 push**。
+## 附录 O1：**第五十三轮 · 实施方执行记录**（AZ1 ~ AZ7 整改批 + T19 · 2026-12-27）
+
+> **本附录是实施方自己的实测留痕** —— 探针与临时脚本全在 `workspace/`（已 gitignore）。
+> ⚠️ **第五十三轮审计方的原文（§0.71 / §7AJ / 附录 NN）一字未改**；本附录只登记**实施方自己的动作**。
+> 📌 **编号占用**：本附录用 **O1**（**字母 + 数字**形式，**避开**审计方已占用的两字母段 `NN` / `LL` / `MM` / `KK` / `II` …）；
+> 台账用 **§7AK**（紧接审计方的 **§7AJ**）→ **写入前**全仓扫描：**「附录 O1」0 命中 · 「§7AK」0 命中**（除本棒新写的指针）。
+
+### O1.1 本棒的两块与四个提交
+
+| 块 | 内容 | 提交 |
+|---|---|---|
+| **A** | 清掉第五十三轮的 **AZ1 ~ AZ7 七条 P3**（AZ1 ~ AZ6 只落**文档 / 测试层**；AZ7 允许在 `tool-web/test/` 下新增一条单测 —— **不改实现语义**） | `1313964` |
+| **B（库层）** | **T19 库层**：四张表的结构 + 取值机 + **stage 机** + **原子队列领取** | `30f887b` |
+| **B（路由层）** | **T19 路由**：FastAPI 应用 + 四组路由 + **AN5 的生产接线** `attach_license` | `25bbdde` |
+| **C** | 登记（本附录 + §7AK + 计划 + README） | 本提交 |
+
+### O1.2 落点清单（**实测行数** · `splitlines()` 计数）
+
+**完整的逐文件清单见 `后台工具实施计划.md` 的「✅ AZ1 ~ AZ7 + T19 实施记录」**（同一份实测数字）。
+本棒**新增 / 改动**的代码与测试文件（行数 = 本提交后的实测值）：
+
+| 文件 | 行数 | 本棒做了什么 |
+|---|---|---|
+| `services/tool-api/src/tool_api/db.py` | **157** | 四张表的库结构（**取值机写进 CHECK 约束**） |
+| `services/tool-api/src/tool_api/stages.py` | **134** | 取值机 + **stage 机** + `assert_publishable` |
+| `services/tool-api/src/tool_api/repository.py` | **582** | 仓储层 + **原子队列领取** + **`attach_license` 落盘** |
+| `services/tool-api/src/tool_api/models.py` | **208** | pydantic 模型（**审核字段必填**那一层） |
+| `services/tool-api/src/tool_api/app.py` | **367** | FastAPI 应用 + **四组路由** + **AN5 接线** + 批量下架 |
+| `services/tool-api/src/tool_api/config.py` | **84** | **绑定地址只允许回环**（R16） |
+| `services/tool-api/src/tool_api/clock.py` | **57** | **时钟注入** |
+| `services/tool-api/src/tool_api/__init__.py` | **39** | 导出面 |
+| `services/tool-api/tests/test_queue_claim.py` | **165** | **原子领取**的并发探针 |
+| `services/tool-api/tests/test_schema_contract.py` | **70** | 四张表的字段清单**从规格里读** |
+| `services/tool-api/tests/test_materials_api.py` | **182** | 素材登记（审核字段 / 许可未知 / AN5 接线） |
+| `services/tool-api/tests/test_bind_address.py` | **117** | **R16 只监听回环** |
+| `services/tool-api/tests/test_jobs_api.py` | **104** | 作业路由 + **stage 机** |
+| `services/tool-api/tests/test_determinism.py` | **64** | **业务层不读时钟** |
+| `services/tool-api/tests/test_requests_settings_api.py` | **55** | `requests` / `settings` 路由 |
+| `services/tool-api/tests/conftest.py` | **55** | 夹具（临时库 + 注入时钟） |
+| `services/tool-api/tests/helpers.py` | **15** | 夹具辅助 |
+| `services/pipeline/tests/test_mirror_guard_reference.py` | **108** | **AZ2** 参照独立性守卫（**新**） |
+| `services/pipeline/tests/test_thresholds_pointers.py` | **84** | **AZ5** 失效指针判红（**新**） |
+| `services/pipeline/tests/test_candidates.py` | **1112** | **AZ1 / AZ3 / AZ4** 的三条断言 |
+| `services/pipeline/src/pipeline/candidates.py` | **567** | **AZ1** 前向指针改指 T18-B3 |
+| `tool-web/test/overlay-criterion.test.ts` | **109** | **AZ7** 判据单测（**新**） |
+| `tool-web/scripts/visual/overlay.ts` | **246** | **AZ5** 阈值指针改现址 |
+| `tool-web/scripts/visual/thresholds.ts` | **120** | **AZ5** 唯一出处的说明改现址 |
+| `tool-web/scripts/visual/mirror-guard-real.ts` | **305** | **AZ7** 取剖面**去重** |
+| `scripts/gate-thresholds.d.mts` | **47** | 阈值模块的**类型面**（**新**） |
+| `scripts/check.mjs` | **3193** | **AZ5** 自指的阈值提示改现址（**步骤数不变**） |
+| `scripts/gate-baseline.json` | **19** | 基线按新增的 1 个测试文件 / 3 个用例如实更新 |
+| `packages/material/fixtures/__snapshots__/README.md` | **125** | **AZ5** 的 1 行指针（**`packages/` 内唯一的改动**） |
+
+### O1.3 T19 的关键口径（七条）
+
+1. **四张表**（`jobs` / `materials` / `requests` / `settings`）—— 字段**逐条**按 `实施方案.md` §5.4；
+   实施计划 §6.1 的额外字段以「+」标出（`jobs` + title / source_kind / material_id；`materials` + source_kind /
+   source_captured_at / stage_rotation；`requests` + 自增 id）。
+   ⚠️ **字段清单从规格里读**（`test_schema_contract.py` **不抄一份**）→ 规格改了**立刻变红**。
+2. **取值机写进库里的 CHECK 约束** → **不可能**存进非法值（**不止**靠应用层自觉）。
+3. **stage 机**（`stages.py`）：`imported → decoded → beats_done → pose_done → candidates_done → reviewed → exported`
+   —— **不许跳级**（假装做完没做的事）、**不许回退**（状态标签与事实不符 = 审计 AF3 / Y8 同族）→ 两者**都拒绝**（**409**）。
+4. **原子队列领取**（`repository.claim_next_job`）：**一条** `UPDATE jobs SET status='running' … WHERE id =
+   (SELECT id FROM jobs WHERE status='queued' AND queue=? ORDER BY created_at, id LIMIT 1) RETURNING …`，且**先
+   `BEGIN IMMEDIATE`**（拿写锁）→ **两个 worker 不会领到同一条**。⚠️ **不许**改写成「先 SELECT 再 UPDATE」—— 那是**竞态**。
+5. **R16**：绑定地址**只允许回环**（`config.assert_loopback_host` → `0.0.0.0` / `::` **当场拒绝**，`Settings` 构造也拒绝）
+   · CORS 只放行工具前端那两个本地源 · **不做公网部署 / 多用户 / 账号**（源码级守卫：包里不许出现
+   `password` / `oauth` / `jwt` / `login` 那一族，也**不许**出现公网绑定地址）。
+6. **AN5 的生产接线**：**素材登记路由**（`POST /api/materials`）→ `repository.register_material()` → **真的调用**
+   `pipeline.store.attach_license()`（授权凭证落盘的**唯一执行点**）→ 凭证实体落 `workspace/materials/<material_id>/license/`
+   → **包内只记相对路径** → **不进包、不进 CDN、不进 `jobs/`**。
+7. **审核字段必填**（`source_url` / `license` / `license_evidence` / `reviewer` / `reviewed_at`）→ 缺任一**拒绝登记**
+   （**不是警告**）· **`license == "unknown"` 不许**进可发布状态 · **批量下架**（`POST /api/materials/takedown`
+   → 法务要求的下架能力，`AGENTS.md` §5 规则 5）· **时钟注入**（业务层**不许**直接读系统时间 · 源码级守卫）。
+
+### O1.4 本棒的门禁实测（**亲自跑** · 非采信任何历史数字）
+
+| 门禁 | 实测输出 |
+|---|---|
+| `uv run ruff format --check services scripts` | **65 files already formatted** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `uv run pytest -q` | **678 passed, 3 skipped, 5 warnings**（3 条跳过**均打印原因**：ffmpeg 集成 / MediaPipe 集成 / 真实素材镜像守门，各需显式 env 开关） |
+| `node scripts/check.mjs` | **=== 汇总：20 通过 / 2 跳过 / 0 失败 ===**（2 条跳过**均打印原因**：跨宿主 parity 依赖产品端未实现 · 线上渲染器校验依赖 `web/` 未实现 + `CDN_BASE_URL` 未配置） |
+| `pnpm -F tool-web test` | **Test Files 2 passed (2) / Tests 10 passed (10)** |
+| `pnpm -F @material/material test` | **Test Files 15 passed (15) / Tests 306 passed (306)** |
+| `pnpm -F tool-web typecheck` | 通过（`tsc --noEmit` 无输出） |
+
+> ⚠️ 门禁**既有步骤未被静默跳过 / 删除**；门禁登记表（计划 §12.1）**16 道**（常开 **14** / 条件启用 **2** / 待落地 **0**）——
+> 门禁的自检步骤**实读**计划 §12.1 并**逐条比对**（输出里印着「一致」）。
+
+### O1.5 逐提交可二分（主仓 **detached checkout** · **不用 junction** · 断言导入来自仓内）
+
+| 提交 | 含义 | `pytest -q` | 工作树 | 导入来源 |
+|---|---|---|---|---|
+| `153808c` | 基线（第五十三轮审计报告） | **628 passed / 3 skipped** | 干净 | 仓内 `services/pipeline/src/pipeline/` ✅ |
+| `1313964` | AZ1 ~ AZ7 整改批 | **638 passed / 3 skipped** | 干净 | 同上 ✅ |
+| `30f887b` | T19 库层（四张表 + stage 机 + 原子领取） | **646 passed / 3 skipped** | 干净 | 同上 ✅ |
+| `25bbdde` | T19 路由（FastAPI + 四组路由 + AN5 接线） | **678 passed / 3 skipped** | 干净 | 同上 ✅ |
+| （本提交） | 登记（计划 + `AUDIT.md` + README） | **678 passed / 3 skipped** | 干净 | 同上 ✅ |
+
+> 📌 **未用 junction**（第五十轮踩过的坑）：用**主仓 detached checkout**，导入**天然跟随**
+> （`pyproject.toml` 的 `pythonpath`），并**逐次断言** `pipeline.__file__` 落在**仓内** → 结束时回到
+> `feat/t16-formation`，工作树**干净**。
+
+### O1.6 契约零变化（实测）
+
+- `git diff --name-status 153808c HEAD -- schema services/pipeline/src/pipeline/generated uv.lock AGENTS.md` → **空**；
+- `schema_version` 仍为 **1**；`AGENTS.md` 的 **R1 ~ R21 决策表一行未动**（整份文件**未动**）；
+- `packages/material/src/**`（共享层源码）**一行未改**；**fixtures 二进制未动**；
+- ⚠️ **唯一的例外（如实登记）**：`packages/material/fixtures/__snapshots__/README.md` 的 **1 行**指针
+  （AZ5 要求阈值指针改指现址）→ **这是基线说明文档的一行文字**，**不是数据契约、不是二进制、不是共享层源码**；
+  已在本附录与计划的「契约零变化」处**逐处写明**，**不许**把它说成「`packages/` 一行未动」。
+
+### O1.7 新增依赖
+
+**无。** `uv.lock` **一行未动**（`git diff 153808c HEAD -- uv.lock` **空**）、`pnpm-lock.yaml` **未动**。
+本棒**第一次真正启用**但**早已登记**的三个依赖（版本与许可取自**本机已装包的元数据**）：
+**`fastapi` 0.166.0（MIT）** · **`uvicorn` 0.56.0（BSD-3-Clause）** · **`httpx` 0.29.0（BSD-3-Clause）**
+→ **R1 / R2 无冲突**（均不含任何模型权重）。
+
+### O1.8 未做 / 未验证（如实登记）
+
+- **T20 ~ T25 一条未开工**（worker 进程 / 素材库视图 / 编辑台 / 时间轴 / `@material/tool` / 俯视队形图）；
+- **并发只到「领取原子性」这一层**（两个连接并发领的探针 → **没有真的起两个 worker 进程**，**没有真的分轨跑过**）；
+- **未起服务**（本棒只测了路由与数据层 → **没有真的起过 uvicorn**）；
+- **只 commit、未 push**（推送与发布由项目作者做 —— `AGENTS.md` §7.2「发布前必须人工确认」）；
+- **真实素材未跑**（本仓无真实源视频、无 MediaPipe 权重 → **门禁 ⑫ 层 2 仍未验证**）；
+- **⑥-c 未做**（依赖 `drawFormation` · **T25 尚未实现** → 依赖未就位）；
+- **本棒的自建变异**：**16 条 → 15 红 / 1 存活**（存活的那条**已解释**：只拆掉**两层防御**里的一层 → 不变量仍成立）；
+- ⚠️ **本棒的变异口径受限**：只覆盖「守门的前提被改弱」之外的常见改法 —— 与历轮同样的口径限制
+  （审计 NN.4 对上一轮的自报给过同类口径提醒）。
+
