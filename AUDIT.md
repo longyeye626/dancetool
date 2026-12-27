@@ -11772,3 +11772,91 @@ x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = fa
 | 七条逐条「已清」 | ✅ **七条全部闭环**（AU1 ~ AU5 / AT5 的反例**真实可触发**）；⚠️ **AT5 / AT6 的守卫与口径仍各有一处洞**（AV3 / AV1） |
 | 「AU1 ~ AU5 只落测试层」 | ✅ **属实**（`29dce40` 只碰 `tests/**`） |
 | 「AT6 改了 `formation.py` / `transform.py` 的 docstring」 | ✅ **不判越界**（AT6 走 §11 第三步**本就要改代码**；逐行核对**仅 docstring**） |
+
+## 7AC 实施方**闭环台账**（第四十九轮 · 编号段 `AV` · 2026-12-27）
+
+> 📌 **本节由实施方创建**（第四十九轮的实施批次）。审计方的**第四十九轮台账**在 **§7AB**
+> （本节**不覆盖**它 —— 审计方的原文**一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测 | 状态 |
+|---|---|---|---|---|---|
+| **AV1** | **P2** | 「root 的唯一口径」**合并成一句**并写明**前提**；或把前提写成**代码级不变式 / 断言** | **两条路都走**：① **§11 三步**（`实施方案.md` §3.2 / §5.5.4 / §13.16 → `AGENTS.md` §3.1 / §9 / §10 / §12 → 代码）把口径**合并成唯一一句**（`root = 角色在世界坐标里的位置`），旧句降级为「**局部 `hips` ≡ `(0,0,0)`**」下的**推论**，**回灌禁令的失败条件改写为写实**；② **前提写成代码级断言**（`formation.check_root_projection` / `assert_root_projection` —— 组包时**逐帧核对**） | 生产口径样本：回灌偏移 **(+0.000000, +0.000000) m**、**幂等**；非退化样本（局部 hips = `(0.005, −0.025, −0.005)` · `scale = 2`）：偏移 **(+0.010, −0.010) m**（**0.014142 m**）、**不幂等** | ✅ **已清**（**期限 = T18 组包接线之前** → 已满足） |
+| **AV2** | P3 | 白名单判据扩到「模块层**所有绑定名**」；**或**把「模块层赋值」「嵌套 def」**如实登记** | **两条都做**：判据扩到「模块层的**所有绑定**（`Assign` / `AnnAssign` / 导入别名 / `for` 目标 / `with` / `except` …）+ **嵌套 def / class**（限定名 `outer.inner` / `Class.method`）」；`source_guards.py` 的 docstring **如实写明实测覆盖面**（仍不声称能挡住运行期反射 / 动态导入） | 三条反例（模块层赋值 / 嵌套 def / 类方法）**全部变红**（变异 M02 / M11） | ✅ **已清** |
+| **AV3** | P3 | AT5 判据扩到「乘 / 除 / 幂 / 任何标量因子」；**反例改为从零构造最小模块**（不再依赖源码锚点） | 判据扩到「`root_from_hips` 的返回路径上**不许有任何二元运算 / 额外的调用 / 内联常数**」；三条反例**全部从零构造**最小模块（合法 Python） | 改名 + 除法 / 乘法藏进别的函数 / 内联常数 → **三条反例全部变红**（变异 M03） | ✅ **已清** |
+| **AV4** | P3 | 回灌守卫判据扩到「**任何名字**的 `root_from_hips`」+ `**kwargs` / 元组 / 下标**；扫描改递归 | 判据扩到「**任何名字**的调用（含导入别名）+ `**kwargs` 字典值 + 元组 / 下标」；扫描改 **`rglob`**（子包也在范围内） | 别名 / `**kwargs` / 元组 → **三条反例全部变红**（变异 M04） | ✅ **已清** |
+| **AV5** | P3 | 「不读节拍产物」守卫改「全量扫 + 允许名单」；**或**登记「逐模块挂、新模块漏挂」 | 改成**全量扫 + 允许名单**（`beats.py` 自身 + `assemble.py`，逐条写明理由）+ **负控制**（新建一个导入 beats 的模块 → 必须报） | 「新建模块」→ **变红**（变异 M05）；真实源码树 → 通过 | ✅ **已清** |
+| **AV6** | P3 | AU3 三条反例改成**可导入**的真实写法（多行 import 放在 `from __future__` **之后**） | 三条反例改成**放在 `from __future__` 之后**的真实写法 + 新增 `assert_legal_python` / `import_module_from_path` 两个助手 + 一条「反例文件**必须真能 import**」的断言 | 反例改回「future 之前」→ **变红**（变异 M06） | ✅ **已清** |
+| **T18-A** | — | （本棒**新开**）组包：`pipeline/assemble.py` | 落地：`package.json` + 每条轨一个 `.bin`（**ASCII 文件名**）· `stage_rotation` 写进包 · `members[]` 才有 name / role · `facing_overrides` 四字段 · `grid.cues → annotations.cues` · stride 77 / 3（**对着字节布局断言**）· 轨长校验 · **走位前提逐帧核对** · 确定性 · 无音频 / 视频 / 真人画面 · **跨层**：共享层的真解析器读得懂 | 25 条用例 + 3 条跨层用例（含两条负控制：截断 `.bin` → `TrackDataError`、`schema_version = 2` → `UnsupportedSchemaVersionError`） | ✅ **已落地**（**T18-B 未开工**） |
+
+---
+
+## 附录 GG：**第四十九轮 · 实施方执行记录**（AV1 ~ AV6 整改 + T18-A 组包 · 2026-12-27）
+
+> **本附录是实施方自己的实测留痕** —— 探针与临时脚本全在 `workspace/`（已 gitignore）。
+> ⚠️ **第四十九轮原文（审计方的 §0.67 / §7AB / 附录 FF）一字未改**。
+
+### GG.1 落点表（逐条）
+
+| 编号 | 落点（文件 → 内容） |
+|---|---|
+| **AV1** | `实施方案.md`（§3.2 的「走位 / 队形数据落在哪」· §5.5.4 的「T16 的走位口径」· **§13.16** 新增变更记录）· `AGENTS.md`（§3.1 的坐标系块 · §9 的两条 checklist · §10 的术语表 · **§12** 新增变更记录）· `后台工具实施计划.md`（§5.3 ⑥ 的第 6 步 · 头部指针 · 附录 B 的 T18-A）· `services/pipeline/src/pipeline/formation.py`（`check_root_projection` / `assert_root_projection` / `ROOT_PROJECTION_TOLERANCE_M` + docstring）· `services/pipeline/tests/test_root_projection.py`（**新** · 6 条用例） |
+| **AV2** | `services/pipeline/tests/source_guards.py`（`module_definitions` 扩到**所有绑定** + 嵌套限定名 · `_collect_bindings` / `_target_names` 两个助手）· `services/pipeline/tests/test_joints.py`（3 条反例 + 白名单扩容）· `services/pipeline/tests/test_confidence.py`（2 条反例 + 白名单扩容） |
+| **AV3** | `services/pipeline/tests/test_formation.py`（`_root_from_hips_violations`（二元运算 / 调用 / 内联常数）· `_MINIMAL_ROOT_FROM_HIPS` · `_write_minimal` · 三条反例） |
+| **AV4** | `services/pipeline/tests/test_formation.py`（`_root_from_hips_names` / `_is_call_to` / `_contains_call` / `_contains_name` · `_re_injection_sites` 扩到别名 / `**kwargs` / 元组 + 递归扫描 · 三条反例） |
+| **AV5** | `services/pipeline/tests/source_guards.py`（`BEATS_IMPORT_ALLOWLIST` + `assert_no_module_reads_beats`）· `services/pipeline/tests/test_source_guards.py`（许可型 + 负控制两条） |
+| **AV6** | `services/pipeline/tests/source_guards.py`（`assert_legal_python` · `import_module_from_path`）· `services/pipeline/tests/test_transform.py` / `test_pose.py` / `test_confidence.py`（三条反例改成**可导入**的真实写法）· `services/pipeline/tests/test_source_guards.py`（「反例文件必须真能 import」） |
+| **T18-A** | `services/pipeline/src/pipeline/assemble.py`（**新** · 616 行 · 十条硬口径）· `services/pipeline/src/pipeline/joints.py`（`JOINT_ROLES` / `JOINT_PARENTS`）· `services/pipeline/tests/test_assemble.py`（**新** · 25 条用例）· `services/pipeline/tests/probes/`（**新** · 跨层探针三件套）· `services/pipeline/tests/test_formation.py`（facing 落位改成**对着字节布局**的断言）· `services/pipeline/tests/test_joints.py`（白名单补两张表） |
+
+### GG.2 AV1 的自测数值（合成人偶 · **非恒真**）
+
+- **生产口径样本**（局部 `hips` ≡ `(0, 0, 0)` —— MediaPipe `worldLandmarks` 的原点就是髋部中点）：
+  回灌偏移 **(+0.000000, +0.000000) m** → **幂等的 no-op**；
+  `assert_root_projection` **通过**。
+- **非退化样本**（局部 `hips` = `(0.005, −0.025, −0.005)` · `scale = 2`）：
+  回灌偏移 **(+0.010, −0.010) m**（量级 **0.014142 m ≈ 1.41 cm**）→ 连续两次**累计位移加倍**
+  → **不幂等**；`assert_root_projection` **抛错**。
+- ⚠️ **如实登记**：回灌禁令的失败模式**在生产数据下不成立** → 禁令的真正理由是
+  「**root 的语义被误用**」，**不是**「生产数据下必然偏移」。
+
+### GG.3 自建变异矩阵（**11 条有效变异 → 11 红 / 0 存活**）
+
+口径：每条 = **改真实源码**（字节级改写）→ 跑**全套** `pytest -q` → 还原。
+**不设任何 env 跳过**。
+
+| # | 变异 | 结果 | 抓它的守卫 |
+|---|---|---|---|
+| M01 | `check_root_projection` 永远通过（前提断言失效） | 🔴 红 | AV1 |
+| M02 | `joints.py` 模块层加 `tilt_world = lambda …` | 🔴 红 | AV2 |
+| M03 | `root_from_hips` 改用 `/ 1.7`（改名 + 除法） | 🔴 红 | AV3 |
+| M04 | 回灌守卫退回「只看 root 的直接值」 | 🔴 红 | AV4 |
+| M05 | 导入守卫退回「逐模块挂」（新模块无人守） | 🔴 红 | AV5 |
+| M06 | AU3 反例改回「`from __future__` 之前的多行 import」 | 🔴 红 | AV6 |
+| M07 | root 轨的 facing 写到别的落位 | 🔴 红 | T18-A |
+| M08 | 轨长校验失效（`expected` 改成轨的实际长度） | 🔴 红 | T18-A |
+| M09 | 去掉走位前提的逐帧核对 | 🔴 红 | T18-A |
+| M10 | 产物里塞进时间戳（破坏确定性） | 🔴 红 | T18-A |
+| M11 | 白名单判据退回「只看模块层的 def / class」 | 🔴 红 | AV2 |
+
+- ⚠️ **另有 2 条首轮变异**（把 `rglob` 改成 `glob` · 只关掉「roots 长度」那一道检查）
+  **改法没有真正破坏约束** → **不算有效变异** → **已换成忠实的改法重跑并变红**（M05 / M08）。
+  **不拿无效变异充数**（审计方在第四十八轮点过同一族毛病）。
+
+### GG.4 门禁与契约零变化
+
+- 门禁（**本批实测**）：`ruff format --check` **40 files already formatted** · `ruff check`
+  **All checks passed!** · `pytest -q` **572 passed / 2 skipped**（跳过项均打印原因）·
+  `node scripts/check.mjs` **19 通过 / 2 跳过 / 0 失败**（跳过项均打印原因）。
+- 契约零变化：`git diff --name-status 1a02e2e HEAD -- schema packages scripts fixtures
+  services/pipeline/src/pipeline/generated uv.lock` → **空**；`schema_version` 仍为 **1**；
+  fixture PNG 未动；`AGENTS.md` 的 **R1 ~ R21** 决策表未动；`scripts/check.mjs` 未动；**未新增依赖**。
+
+### GG.5 未做 / 未验证（如实登记）
+
+- **T18-B 尚未开工**：`candidates.py` · **镜像守门 ②**（门禁 ⑫）· §5.5.1 ① ~ ⑧ 的**端到端断言**。
+- **真实 K-pop 素材未跑**（本棒全用**合成关节序列**；MediaPipe 集成测试需
+  `DANCETOOL_RUN_MEDIAPIPE_TESTS=1` + 模型文件）。
+- **没有**造一个「渲染出来」的假包冒充端到端跑通。
+- **AST 级守卫仍不声称**能挡住**运行时反射 / 动态导入**；**全量白名单仍不声称**能挡住
+  **运行期动态绑定**。
+- **只 commit、未 push**。
