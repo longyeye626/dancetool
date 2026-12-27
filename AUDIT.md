@@ -13111,6 +13111,26 @@ x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = fa
 
 ---
 
+## 7AI 实施方**闭环台账**（第五十二轮 · 编号段 `AY` · 2026-12-27）
+
+> 📌 **本节由实施方创建**（第五十二轮的实施批次）。审计方的**第五十二轮台账**在 **§7AH**
+> （本节**不覆盖**它 —— 审计方的原文**一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测 | 状态 |
+|---|---|---|---|---|---|
+| **AY1** | P3 | 规格 §5.5 ⑪ 的**摘要行**必须写「朝向分段」，不许写裸的「段落」 | `tests/test_candidates.py` 新增 `test_the_spec_summary_line_of_step_eleven_names_the_facing_block`（判据分型 = **拒绝型**：摘要行去掉「朝向分段」后**不许**出现裸「段落」） | 变异 **V12-AYM-01**（摘要行改回「段落」）→ 🔴 **红** | ✅ **已清** |
+| **AY2** | P3 | 「歌曲段落 v1 不产出候选」必须**锚定到第 ⑪ 步的块内**（两侧强度对称） | `tests/test_candidates.py` 新增 `test_the_song_section_clause_is_anchored_in_the_spec_and_the_plan_step_eleven`（规格 §5.5 ⑪ **与** 计划 §5.3 ⑪ **两侧都锚定**） | 变异 **V12-AYM-02**（删规格第 ⑪ 步那句）→ 🔴 **红**；**V12-AYM-03 / 04**（各删计划侧**一处**登记）→ 🟢 **存活**（**已解释**：计划 §5.3 ⑪ 把同一句登记**写了两遍** → 删其中一遍**不违反**不变量）；**V12-AYM-05**（**两处都删**）→ 🔴 **红** | ✅ **已清** |
+| **AY3** | P3 | 入口级守卫的**别名 / from-import / 名字**三条分支都要有反例在守 | `tests/test_probe_flags.py` 新增 `test_the_entry_guard_catches_alias_from_import_and_name_forms`（三条分支各一条**合成源码**） | 变异 **V12-AYM-06 / 07 / 08**（分别删别名 / from-import / 名字分支）→ 🔴 **红 / 红 / 红** | ✅ **已清** |
+| **AY4** | P3 | AST 守卫必须**有牙**（判据可喂源码），不能只断言当前文件干净 | `tests/test_candidates.py` 把判据抽成**可喂源码的函数** `_forbidden_import_roots()`，新增 `test_the_ast_guard_catches_every_forbidden_import_form`（**7 例合成源码** + 负控制） | 变异 **V12-AYM-09**（forbidden 去掉 `random`）→ 🔴 **红** | ✅ **已清** |
+| **AY5** | P3 | 源码级守卫的**扫描范围 / 入口级判据**要与 docstring 的承诺一致 | `tests/test_probe_flags.py`：后缀集合补 `.cjs/.jsx/.mjsx`；抽出 `_node_invocation_offenders(source)`；新增 `test_the_entry_guard_catches_which_and_concatenated_node_references` + `test_the_source_guard_scans_commonjs_and_jsx_sources`（用 `tmp_path` 造 `.cjs/.jsx/.mjsx`） | 变异 **V12-AYM-10**（后缀去掉 `.cjs`）→ 🔴 **红**；**V12-AYM-11**（入口级判据收窄回只认字面量）→ 🔴 **红** | ✅ **已清** |
+| **AY6** | P3 | 首轮脚本「checkout 全量还原 → 抹掉两条未提交反例」的事故必须留痕 | `AUDIT.md` **附录 KK.6**（事故经过 + 两条反例的去向 + **新纪律**：还原一律**备份式 + sha256 逐字节校验**）+ 计划「✅ AX1 ~ AX6 整改批次实施记录」同口径留痕 | ——（**不是**测试；是**文档留痕**） | ✅ **已清** |
+| **T18-B2** | —— | 门禁 ⑫（镜像守门 ② · 叠加比对版）落地 | **规格先行**（`实施方案.md` §5.5.1 ⑥「落地分两层」+ §9.3「手性 / 镜像」验收行补**当前状态** + §13.18 变更记录）→ 再落代码：判据 `tool-web/scripts/visual/overlay.ts` + 层 1 工具 `tool-web/scripts/visual/mirror-guard-real.ts` + 夹具 `services/pipeline/tests/mirror_guard_fixture.py` + 门禁接线 `scripts/check.mjs`（**新步骤 `gate-mirror-guard-real`**）+ 阈值唯一出处 `scripts/gate-thresholds.mjs`；**层 2** = `services/pipeline/tests/test_mirror_guard_real.py`（默认 skip + 打印原因） | 门禁 ⑫ 实测 **PASS**（不翻转相关分 0.3236 / 翻转 -0.2108 / 差 -0.5344；翻转自检差 **0.5675**）；**自建 6 条变异 → 6 红 / 0 存活**（`restored = true` × 6） | ✅ **层 1 + 层 2 已落地**（⚠️ **层 2 未真跑过** —— 本仓无真实源视频 / MediaPipe 权重） |
+
+> ⚠️ **本棒**（第五十二轮 AY 批 + T18-B2）的**逐条落点 + 实测数字**见 **附录 MM**（实施方执行记录）。
+
+---
+
 ## 附录 LL：**第五十二轮 · 审计方实测台账**（AX1 ~ AX6 整改批 · 2026-12-27）
 
 > **本附录是审计方自己的实测留痕** —— 探针与临时脚本全在 `workspace/audit_ay/`（已 gitignore，**结束前清理**）。
@@ -13194,3 +13214,162 @@ x' = x·cosθ + z·sinθ ；y' = y ；z' = z·cosθ − x·sinθ ；facing' = fa
 - **遗留 worktree（如实登记，不动它）**：仓库里还挂着一棵 **`D:/dancetool-git`**（`HEAD = 63f85b3` · 检出 `feat/t16-formation`）—— **不是本轮创建的**（本轮的逐提交二分用的是**主仓 detached checkout**），且它**属另一个账号**（`CodexSandboxOffline`）→ git 报「dubious ownership」→ **审计方不清理、不触碰**（清理需由其属主处理）。`workspace/audit_ay/` 下的全部脚本与临时产物在交付前**删除**（该目录**已 gitignore**）。
 - **未做**：**未改**任何实现代码 / 测试 / 规格正文 / 计划正文 / README / AGENTS.md / schema / packages / fixtures / scripts；**只**写入本文件（`AUDIT.md`）+ 计划的**头部指针一句**；**只 commit、未 push**。
 
+---
+
+## 附录 MM：**第五十二轮 · 实施方执行记录**（AY1 ~ AY6 整改批 + T18-B2 · 2026-12-27）
+
+> **本附录是实施方自己的实测留痕** —— 探针与临时脚本全在 `workspace/`（已 gitignore）。
+> ⚠️ **第五十二轮审计方的原文（§0.70 / §7AH / 附录 LL）一字未改**；本附录只登记**实施方自己的动作**。
+
+### MM.1 本棒的三块与四个提交
+
+| 块 | 内容 | 提交 |
+|---|---|---|
+| **A** | 清掉第五十二轮的 **AY1 ~ AY6 六条 P3**（**只落测试层 / 文档留痕**） | `43d242a` |
+| **B（规格）** | **规格先行**：`实施方案.md` §5.5.1 ⑥ 补「落地分两层」+ §9.3 验收行补**当前状态** + §13.18 变更记录 | `bac43de` |
+| **B（层 1）** | 门禁 ⑫ **层 1**（机制验证 + 端到端接线自检）落地，门禁由「待落地」转「常开」 | `ba25526` |
+| **B（层 2）** | 门禁 ⑫ **层 2**（真实素材层）落地，默认 skip + 打印原因 | `bf8cc13` |
+| **C** | 登记（本附录 + §7AI + 计划 + README） | 本提交 |
+
+### MM.2 落点清单（**实测行数** · `splitlines()` 计数）
+
+| 文件 | 行数 | 本棒做了什么 |
+|---|---|---|
+| `tool-web/scripts/visual/overlay.ts` | **246** | **新**：判据纯函数（`profileFromImage` / `profileFromPairs` / `resampleProfile` / `correlation` / `judgeOverlay`） |
+| `tool-web/scripts/visual/mirror-guard-real.ts` | **336** | **新**：层 1 工具（判据自检 + 端到端 + 翻转自检） |
+| `services/pipeline/tests/mirror_guard_fixture.py` | **271** | **新**：确定性夹具（写死的**左右不对称**姿态 → 参照栅格 `oracle.json`） |
+| `services/pipeline/tests/test_mirror_guard_real.py` | **244** | **新**：层 2 集成测试（默认 skip + 打印原因） |
+| `scripts/gate-thresholds.mjs` | **73** | **新**：门禁阈值的**唯一出处**（`check.mjs` 与层 2 测试**都读它** → 不留两份副本） |
+| `scripts/check.mjs` | **3193** | 新增门禁步骤 `gate-mirror-guard-real`（**20 步**）+ `runVisualTool()` + `GATE_REGISTRY` 第 12 条转「常开」；阈值改为 import |
+| `tool-web/scripts/visual/server.ts` | **105** | `startHarnessServer({ fixturesDir })`（**必须绝对路径**） |
+| `tool-web/scripts/visual/main.ts` | **146** | 新增子命令 `mirror-guard-real`（`--fixtures-dir/ --fixture/ --profile/ --guard-frame/`） |
+| `tool-web/scripts/visual/thresholds.ts` | **119** | 新增 `mirrorReal` 阈值段 |
+| `services/pipeline/tests/probes/probe_args.py` | **168** | 新增 `ProbeResult` + `run_probe_result()`（层 2 的 node 调用**走共用入口** → 入口级守卫一并守住新代码） |
+| `services/pipeline/tests/test_candidates.py` | **896** | AY1 / AY2 / AY4 的反例 |
+| `services/pipeline/tests/test_probe_flags.py` | **457** | AY3 / AY5 的反例 |
+| `实施方案.md` | —— | §5.5.1 ⑥ + §9.3 状态 + §13.18（**第 1 步：规格**） |
+| `后台工具实施计划.md` | —— | §12.1 第 12 条 + 状态段 + 计数行 + 附录 B + 实施记录 + 头部指针 |
+| `README.md` | —— | 状态指针 |
+
+### MM.3 门禁 ⑫ 的落地证据
+
+**① 渲染侧走共享渲染器的路径证据**（**不是**自绘、**不是**另写一套离屏渲染）：
+
+```
+tool-web/scripts/visual/mirror-guard-real.ts
+  → ensureHarnessBuild()                    # 构建 harness（共享渲染页）
+  → startHarnessServer({ fixturesDir })     # 静态服务（fixtures 根 = 组好的包所在目录）
+  → renderFrame(page, server.baseUrl, {…})   # 打开 harness.html → @material/player 的 renderAt(t)
+  → decodePng(buffer)                       # 取回 PNG 像素
+```
+
+- `packages/material/**` **一行未改**（本次提交序列 `8bb5f2b..HEAD` 的 diff 里**不含**该目录）→
+  画面**只能**来自 `@material/player`；
+- `tool-web/src/harness/**` **一行未改** → 渲染页**一个字未动**；
+- 改动只在**工具端脚本**（`tool-web/scripts/visual/`）→ 让静态服务的 **fixtures 根可指定**。
+
+**② 翻转即判红 / ③ 不翻转判绿**（层 1 的实测输出）：
+
+```
+镜像守门 ②（层 1 · 机制验证 · **不是**「已用真实视频验证过手性」）：mirror_guard__fancam__edit01 第 1 帧 · 640×360 · 机位 front
+  判据自检：合成图对（不翻转 / 水平翻转）→ 判据给出**相反**的结论 ✅
+  端到端（组好的包 → 共享渲染器 → 叠加比对）：不翻转相关分 0.3236 · 水平翻转相关分 -0.2108 · 差 -0.5344 · 命中时移 1 帧
+  翻转自检：把渲染帧**水平翻转**后 → 不翻转相关分 -0.2439 · 翻转相关分 0.3236 · 差 0.5675
+RESULT: PASS
+```
+
+- **不翻转 → 判绿**：差 **-0.5344**（翻转**不**更吻合）→ 不判镜像 → 通过；
+- **翻转 → 判红**（实测）：把渲染帧**水平翻转**后差 **+0.5675 > 0.15** → 判成「镜像」→ 判红。
+- ⚠️ **绝对相关分不高（0.32）是预期的** → 门禁看的是**相对差**。
+
+**④ 两层各是什么、各自证明了什么**：
+
+| 层 | 内容 | 证明了 | **没有**证明 |
+|---|---|---|---|
+| **层 1**（默认门禁常开） | 判据自检 + 端到端接线自检（组好的包 → 共享渲染器 → 参照栅格比对 → 翻转即判红） | 「这套机制**有牙**」（判据恒真 / 恒假 / 阈值调松 / 对象左右对称 **都会判红**）+ 「端到端**接线正确**」 | ⚠️ **不证明「手性已被真实视频验证过」** —— 参照是**关节数据**摊出的曲线，**不是源视频帧** |
+| **层 2**（真实素材层 · 显式开关） | 真片抽帧 + **MediaPipe 真推理** + 共享层渲染 + 叠加比对 | （**本仓未跑过**） | ⚠️ **本仓两者皆无** → 默认 **skip 并打印原因** → **真实素材的手性仍未验证** |
+
+**⑤ 素材来源与许可**：真实素材由**使用者自备**（`DANCETOOL_MIRROR_GUARD_VIDEO` 指向本机文件），
+**只在本机读取**、**不入库**；**仓内不存任何真实视频 / 真人画面**（`AGENTS.md` R7 / §5 规则 2）。
+层 1 的夹具是**写死的合成关节序列**（`source.license = "owned"` · `kind = "editorial"` · 占位 URL）
+→ **不是**真实素材，**不冒充**。
+
+**⑥ 权重 / 素材不可得时的跳过口径与打印原因**（实测）：
+
+```
+可选集成测试：需显式设置 DANCETOOL_RUN_MIRROR_GUARD_TESTS=1（默认不跑 —— 需要**真实源视频** + **MediaPipe 权重**；本仓两者皆无）
+```
+
+- 层 2 是 **pytest 集成测试**（`skipif` + 打印原因）→ 跳过**可见**；
+- 门禁 ⑫ 本身的**层 2 状态**在门禁输出里**明写**：
+  「层 2（真实素材层）：**未启用** → 需显式设置 `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1` + MediaPipe 权重 + 真实源视频 → **真实素材的手性仍未验证**」。
+
+**⑦ 既有 19 步未被静默跳过 / 删除**（自查 `scripts/check.mjs` 的 diff）：
+
+- `GATE_REGISTRY` **16 道**一条未删；`STEPS` 由 **19 步 → 20 步**（**只增不改**：新增 `gate-mirror-guard-real`）；
+- `EXPECTED_GATE_IDS` 与 §12.1 清单**逐条一致**（门禁 ⑲ 自检实读计划 → **通过**）；
+- 本棒**没有**把任何既有步骤改成 `skip`、**没有**删除任何步骤、**没有**放宽既有阈值
+  （`visual` / `mirror` 两段的阈值**一字未改**；新增的 `mirrorReal` 段是**门禁 ⑫ 自己的**阈值）；
+- 实测：**20 通过 / 2 跳过 / 0 失败**，两个跳过项是**既有**的条件启用门禁
+  （② parity：产品端未实现 · ③ 线上渲染器：产品端 + CDN 未配置）→ **各有打印原因**。
+
+### MM.4 自建变异实测
+
+**块 A（AY 批 · 10 条 → 8 红 / 2 存活）** —— 口径 = 默认门禁 `uv run pytest -q`，
+**备份式还原 + sha256 逐字节校验**（`restored = true` × 10；**不用** `git checkout -- .`）：
+
+| # | 变异 | 结果 |
+|---|---|---|
+| V12-AYM-01 | 规格 §5.5 ⑪ 摘要行改回「段落」 | 🔴 红 |
+| V12-AYM-02 | 删规格第 ⑪ 步的「歌曲段落 … v1 不产出候选」 | 🔴 红 |
+| V12-AYM-03 | 删计划 §5.3 ⑪ 的**一处**登记 | 🟢 **存活**（**已解释**：同一句登记**写了两遍** → 删一遍**不违反**不变量） |
+| V12-AYM-04 | 删计划 §5.3 ⑪ 的**另一处**登记 | 🟢 **存活**（同上） |
+| V12-AYM-05 | 计划 §5.3 ⑪ 的**两处都删** | 🔴 红（证明计划侧断言**有牙**） |
+| V12-AYM-06 | 删入口级守卫的**别名**分支 | 🔴 红 |
+| V12-AYM-07 | 删入口级守卫的 **from-import** 分支 | 🔴 红 |
+| V12-AYM-08 | 删入口级守卫的**名字判定**分支 | 🔴 红 |
+| V12-AYM-09 | AST forbidden 去掉 `random` | 🔴 红 |
+| V12-AYM-10 | 后缀集合去掉 `.cjs` | 🔴 红 |
+| V12-AYM-11 | 入口级判据收窄回只认字面量 | 🔴 红 |
+
+> ⚠️ **两条存活的解释**：**不是**断言空洞，而是**文档冗余**（同一句登记写了两遍）
+> → 删其中一遍**不违反**被守的不变量；**两遍都删 → 红**（V12-AYM-05）→ 断言**有牙**。
+
+**块 B（门禁 ⑫ · 6 条 → 6 红 / 0 存活）** —— 口径 = 门禁 ⑫ 的工具退出码
+（`restored = true` × 6）：
+
+| # | 变异 | 结果 | 抓它的守卫 |
+|---|---|---|---|
+| V12-1 | `judgeOverlay` 恒**不**判镜像 | 🔴 红 | 判据自检 + 翻转自检 |
+| V12-2 | `judgeOverlay` 恒**判**镜像 | 🔴 红 | 判据自检 + 端到端 |
+| V12-3 | 渲染请求开启**镜像**（画面真的左右翻转） | 🔴 红 | 端到端 + 翻转自检 |
+| V12-4 | 阈值 `mirrorMargin` 调松到 0.9 | 🔴 红 | 翻转自检 |
+| V12-5 | 阈值 `minGap` 调松到 0.9 | 🔴 红 | 「判据分不开」+ 翻转自检 |
+| V12-6 | 夹具改成**左右完全对称** | 🔴 红 | 「判据分不开」 |
+
+### MM.5 逐提交可二分（主仓 **detached checkout** · 不用 junction · 断言导入来自仓内）
+
+| 提交 | `pytest -q` | 工作树 | 导入来源 |
+|---|---|---|---|
+| `8bb5f2b`（基线 · 第五十二轮审计报告） | **622 passed / 2 skipped** | 干净 | 仓内 `services/pipeline/src/pipeline/__init__.py` ✅ |
+| `43d242a`（AY1 ~ AY6） | **628 passed / 2 skipped** | 干净 | 同上 ✅ |
+| `bac43de`（规格先行） | **628 passed / 2 skipped** | 干净 | 同上 ✅ |
+| `ba25526`（门禁 ⑫ 层 1） | **628 passed / 2 skipped** | 干净 | 同上 ✅ |
+| `bf8cc13`（门禁 ⑫ 层 2） | **628 passed / 3 skipped** | 干净 | 同上 ✅ |
+
+### MM.6 契约零变化（证据）
+
+- **受保护路径 diff 空**：`schema/` · `packages/material/**` · `packages/material/fixtures/**` ·
+  `services/pipeline/src/pipeline/generated/` · `uv.lock` —— `git diff 8bb5f2b..HEAD -- <路径>` **逐个为空**；
+- `schema_version` **仍为 1**；
+- `AGENTS.md` 的 **R1 ~ R21 决策表 0 命中**（本棒**未改** `AGENTS.md` —— 契约零变化 → §11 第 2 步**不触发**）；
+- **未新增依赖**（`package.json` / `pyproject.toml` / `uv.lock` 未改）。
+
+### MM.7 未做与未验证（如实登记）
+
+- **⑥-c 俯视队形图的镜像叠加对齐未做** —— **依赖 `drawFormation`（T25 尚未实现）→ 依赖未就位**；
+- **层 2 未真跑过** —— 本仓**无真实源视频、无 MediaPipe 权重** → **真实素材的手性仍未验证**；
+- **真实 K-pop 素材未跑**；
+- **point part 候选未做** · **歌曲段落候选未做**（**缺数据源**：动作能量 / 幅度曲线在管线里**尚无产出**）·
+  **8 拍边界与能量突变对齐未做**（同上）；
+- **只 commit、未 push**（推送与发布由项目作者做 —— `AGENTS.md` §7.2「发布前必须人工确认」）。
