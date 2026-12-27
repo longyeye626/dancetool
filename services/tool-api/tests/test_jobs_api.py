@@ -720,6 +720,12 @@ def test_a_job_held_by_one_worker_can_never_be_held_by_another(
     → B 那次「只提供 `progress`」的回写**当场被拒**（**409** 语义的 `JobConflictError`）
     → 比「status 倒退」**更早**一步就把这条作业挡住。
     → 本用例因此断言「**写被拒**」+「**没被领第二次**」+「**status 没倒退**」。
+    ⚠️ **它守哪一条 / 不守哪一条**（审计 **BG6** 的留痕要求 · 2026-12-28）：
+    · **它守**：「已被领用的作业上，不带凭据的写**当场被拒**」
+      （审计 **BF1**）+「同一条作业**没被领第二次**」；
+    · **它不守**：「**读-改-写**不会互相覆盖」→ 那是**同文件**里
+      `test_a_concurrent_read_modify_write_never_overwrites_the_other_writer`
+      的职责（审计 **BG6** · **独立守门** · 只跑那一条也能拦住该回归）。
     """
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
@@ -763,6 +769,116 @@ def test_a_job_held_by_one_worker_can_never_be_held_by_another(
     assert final["status"] == "running", "status 从 running 倒退到了 queued（审计 BC1）"
     assert float(final["progress"]) == 0.0, "无凭据的写者改动了别人的进度（审计 BF1）"
     assert again is None, "同一条作业又被领了一次（两个 worker 同时持有它）"
+
+
+def test_a_concurrent_read_modify_write_never_overwrites_the_other_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**并发的读-改-写不许互相覆盖**（审计 **BG6** · P3 · **独立守门**）。
+
+    ⚠️ **为什么要有这条**（审计 **BG6** 的落点）：上一轮那条并发用例
+    （`test_a_job_held_by_one_worker_can_never_be_held_by_another`）**被改写过**
+    → 它的中间断言从「写被接受」改成「写被拒」→ 它**不再守「读-改-写」这个回归**
+    （那个职责被**悄悄挪走**了 · 用例名却没变）→ 所以这里**恢复一条独立守门**：
+    **只跑这一条**时也能拦住该回归。
+
+    ⚠️ **它守哪一条**：**并发下两个写者不会互相覆盖**（一个写者**只写它明确提供的列**）
+    + **同一条作业不会被两个 worker 同时持有**。
+    ⚠️ **它不守哪一条**：「已被领用的作业上不带凭据的写被拒」→ 那是 `test_job_lease.py`
+    里那几条的职责（审计 **BF1**）；本条**不依赖**它们 → **独立**。
+
+    ⚠️ **反例 ①**：把 `update_job` 改回「读-改-写」的整体覆盖（未提供的列写回**陈旧读值**）
+    → 写者 B 把陈旧的 `status='queued'` 写回 → 另一个写者的推进成果被**覆盖**
+    → 本用例**红**。
+    ⚠️ **反例 ②**：把 WHERE 里的 `lease_epoch = ?` 条件去掉 → 本用例**红**（第二段）。
+    ⚠️ **反例 ③**：把「已被领用了吗」的判定挪回**函数现读值**（窄窗 CAS）→ 本用例**红**（第二段）。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    _seed_job(db_path)
+
+    # ── 第一段：两个写者并发推进**同一条**作业 ──────────────────────────────
+    reader = _PausedReader(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def writer() -> None:
+        connection = db.connect(db_path)
+        try:
+            outcome["job"] = update_job(connection, "job_race", progress=0.5, now=NOW)
+        except Exception as exc:  # 记下来给断言看
+            outcome["error"] = exc
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=writer)
+    reader.pause(thread)
+    thread.start()
+    reader.wait_until_read()
+
+    # 另一个写者：它**明确提供**了 status / progress / error 三列 → 推进这条作业
+    with db.session(db_path) as conn:
+        update_job(
+            conn,
+            "job_race",
+            status="running",
+            expected_status="queued",
+            progress=0.4,
+            error="boom",
+            now=NOW,
+        )
+
+    reader.release()
+    thread.join(timeout=30)
+    assert not thread.is_alive(), "写者线程没结束"
+    assert "error" not in outcome, (
+        f"这一段作业**从未被领用** → 并发写者不该被拒：{outcome.get('error')}"
+    )
+
+    with db.session(db_path) as conn:
+        final = repository.get_job(conn, "job_race")
+        again = claim_next_job(conn, queue="inference", now=NOW)
+    assert final is not None
+    assert final["status"] == "running", (
+        "并发写者把另一个写者的 status 覆盖回旧值了（读-改-写回归 · 审计 BG6）"
+    )
+    assert final["error"] == "boom", "并发写者把另一个写者的 error 擦掉了（审计 BG6）"
+    assert float(final["progress"]) == 0.5, "并发写者自己写的 progress 应当写进去（审计 BG6）"
+    assert again is None, "同一条作业又被领了一次（两个 worker 同时持有它 · 审计 BG6）"
+
+    # ── 第二段：窄窗 —— 「已被领用了吗」必须由**写的那一刻**判 ────────────────
+    _seed_job(db_path, job_id="job_narrow")
+    with db.session(db_path) as conn:
+        stale_snapshot = repository.get_job(conn, "job_narrow")
+    assert stale_snapshot is not None
+    assert int(stale_snapshot["lease_epoch"]) == 0
+
+    # 中途被另一个 worker 领取（世代 +1）
+    with db.session(db_path) as conn:
+        assert claim_next_job(conn, queue="inference", now=NOW) is not None
+
+    # 让回写的**第一次读**拿到那份陈旧快照（复现窄窗）
+    real_get_job = repository.get_job
+    calls = {"count": 0}
+
+    def stale_read(conn: object, job_id: str) -> dict[str, object] | None:
+        calls["count"] += 1
+        row = real_get_job(conn, job_id)  # type: ignore[arg-type]
+        if calls["count"] == 1:
+            return dict(stale_snapshot)  # type: ignore[arg-type]
+        return row  # type: ignore[return-value]
+
+    monkeypatch.setattr(repository, "get_job", stale_read)
+
+    # 拿着陈旧前提的回写 → **必须被拒**（判定发生在写的那一刻）
+    with db.session(db_path) as conn, pytest.raises(repository.JobConflictError):
+        update_job(conn, "job_narrow", progress=0.7, now="2026-12-27T13:30:00+00:00")
+
+    with db.session(db_path) as conn:
+        narrow_after = repository.get_job(conn, "job_narrow")
+    assert narrow_after is not None
+    assert int(narrow_after["lease_epoch"]) == 1
+    assert float(narrow_after["progress"]) == 0.0, "窄窗里的陈旧回写被接受了（审计 BG6 / BF2）"
+    assert narrow_after["status"] == "running", "窄窗里的陈旧回写被接受了（审计 BG6 / BF2）"
 
 
 def test_a_restart_in_the_same_second_does_not_collide(
