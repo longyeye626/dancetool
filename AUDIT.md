@@ -15871,3 +15871,349 @@ AUDIT-BD1 probes: 31 checks, 0 failed
 
 ---
 
+## §0.76：**第五十八轮审计**（BE1 ~ BE3 + T20 批次 · 2026-12-28）
+
+> **被审对象** = `e111330`（BE1 ~ BE3）· `96d3657`（worker 骨架）· `ea16945`（实测批次）·
+> `052ef50`（BE2 的 CAS 修正）· `6fb813b`（登记）· **基线** = `a078257`（第五十七轮报告）。
+> **轮次**：第五十八轮 · **编号段**：`BF`（全仓扫描 `\bBF\d*\b` **命中 0 处** → 未占用）。
+> **被审分支**：`feat/t16-formation` @ `6fb813b`。
+
+### §0.76.1 结论表（**一句话**）
+
+| 结论 | **❌ 不通过**（**有条件放行 T21 · 但先整改 BF1 ~ BF5 五条 P2**） |
+|---|---|
+| **为什么** | BE1 / BE2 / BE3 **三条判据本身已真闭环**（审计方**自造探针**逐条实测通过）· **T20 主体**也真闭环（断点续跑 / 崩溃恢复 / 失败处理 / `job_logs` / 落盘红线**全部自造复现**）· **但**审计方自造变异**挖出 5 条 P2**：**BF1**（凭据校验有绕过面 · P2）· **BF2**（窄窗 CAS 复发于「是否已被领用」的前提判定 · P2）· **BF3**（`tool-worker` 未声明 `tool-api` 依赖 → **干净环境直接 ImportError** · P2）· **BF4**（终态出边的守门断言**只覆盖 `failed`** · `done`/`canceled` 可被悄悄放开 · P2）· **BF5**（导出轨「明确失败」**无守门断言** · P2） |
+| **下一棒能不能开工** | **T21 可以开工**（它不碰 `update_job` 的凭据面 · 不碰 worker 的依赖声明）· **但 BF1 ~ BF5 必须在 T21 收尾前清完** · 见文末「最小动作清单」 |
+| **实施方的自报** | pytest **759 passed / 5 skipped** ✅ **逐字属实** · ruff **78 files / All checks passed** ✅ · 门禁 **20 通过 / 2 跳过 / 0 失败** ✅ · 自建变异 **14 条全红** ✅（审计方复跑 **同口径**）· **但**「真 ffmpeg 产物链 **19 passed**」的**口径标注不精确**（**BF6 · P3**） |
+
+### §0.76.2 本轮**逐条实测**（**不采信实施方自检** · 探针清单见「附录 VV」）
+
+| 判据 | 审计方**自造探针**实测 | 结论 |
+|---|---|---|
+| **BE1**（API 层真并发冲突 → 409） | 真 HTTP：先推 `running` → 再拿**陈旧** `expected_status='queued'` 回写 `running`（**迁移合法** → 穿状态机 → 落 CAS）→ **409** · detail 点名「并发冲突」· 库不被覆盖；**删掉 `JobConflictError`→409 映射**（独立子进程 + `raise_server_exceptions=False`）→ 真 HTTP **从 409 退化成 500** ✅ 守门在拦 | ✅ **真闭环** |
+| **BE2**（租约世代挡陈旧持有者） | 领取(epoch=1) → **恢复**(+1=2) → **重新领取**(+1=3) → 陈旧持有者回写 `status` → **被拒**（`JobConflictError`）· 库 `status`/`stage`/`progress` **一个字节没动** · 陈旧持有者**推进 stage** → 被拒 · **缺凭据** → 被拒 · **带错凭据** → 被拒 · 当前持有者回写 → 成功 · **世代比较确由 WHERE 在写的那一刻判**（把 `lease_epoch = ?` 从 WHERE 挪走 → 对应反例**变红** ✅） | ✅ **核心闭环** · **但前提判定有窄窗 → BF2** |
+| **BE3**（重试显式入口） | `failed` → retry → **200** · `status='queued'` · `error` **清空** · **世代递增**；**非失败态** retry → **422 拒**；**终态出边为空**（`done`/`failed`/`canceled` 三条实测）· **陈旧 `expected_status`** → **409 拒** | ✅ **真闭环** · **但守门只覆盖 `failed` → BF4** |
+| **T20 · 两个 `--queue` 入口** | `python -m tool_worker --queue inference` → **rc=0** · 打印「队列 = inference」· `--queue export` → **rc=0** · **缺 `--queue` → rc=2**（argparse 拒）· **非法 `--queue` → rc=2** | ✅ |
+| **T20 · 阶段调度** | 推理轨 **4 格** `imported→decoded→beats_done→pose_done→candidates_done` · 导出轨 **1 格** `reviewed→exported` · 起始 stage **≠** 跳级（`create_job(stage=)` 只影响起点 · 查表下标正确） | ✅ |
+| **T20 · 断点续跑**（**自造**） | 处理器在 `pose` 格抛 **`KeyboardInterrupt`**（**逃出 `except Exception`**）→ 作业停在 **`running`/`beats_done`** → **重启 worker** → **只跑剩余两格**（`pose`+`candidates`，**不重跑 `ingest`/`beats`**）→ **`done`** · stage=`candidates_done` · **产物齐全**（4 个产物文件）· 恢复留痕进 `job_logs` | ✅ **真闭环**（**不只跑仓内断言**） |
+| **T20 · 崩溃恢复** | `recover_stale_jobs` 是**唯一** `running→queued` 入口 · 恢复时**世代 +1**（1→2）· **保留 stage**（续跑语义）· 恢复后旧持有者的回写**被拒** | ✅ |
+| **T20 · 失败处理** | 阶段抛错 → `status='failed'` + `error='MyErr: boom'`（**不吞异常** · outcome 带原因）· `error` **可显式清空**（`error=None`）· **未提供** `error` → **不改** · `job_logs` 有 **error 行** | ✅ |
+| **T20 · `job_logs`** | 表**已建**（`db.py`）· 领取 / 阶段开始 / 阶段完成 / 失败 / 恢复 **五类留痕实测在库** | ✅ |
+| **T20 · 落盘与红线**（**真 ffmpeg**） | 自造带节拍样本（`ffmpeg` + click 轨）→ 真 `ingest`+`beats` → 产物落 `jobs/<job_id>/`（`proxy.mp4`/`ingest.json`/`audio.wav`/`beats.json`）· **原片用完即删**（作业目录**无源片** · 用户原始文件**仍在** · 删除留痕 `delete_original` **先写意图再删**）· **凭证落 `materials/<id>/license/`** · `jobs/` 里**无任何 license 文件** | ✅ |
+| **T20 · 导出轨未实现** | export 轨作业撞上 → **`status='failed'`**（**不谎报完成**）· error 点名「尚未实现 · 属 T27」· `job_logs` 有 **error 行** | ✅ 行为对 · **但无守门断言 → BF5** |
+| **T20 · 真进程并发**（**自建**） | **两个真 `tool-worker` 进程**（同一库 · 同队列）→ **只被领取一次**（`lease_epoch=1`）· **只有一条「领到了作业」日志** · 两进程 **rc=0** | ✅（实施方登记「进程级并发未用真 worker 验证」→ **本轮已由审计方补上**） |
+| **依赖缺口** | `tool-worker/pyproject.toml` 的 dependencies = **`['pipeline']`**（**无 `tool-api`**）· 而 `runner.py` **直接** `from tool_api import db, repository` → **隔离 `tool_api` 后 import 即 `ModuleNotFoundError`** | ❌ **BF3 · P2** |
+| **契约零变化** | 受保护路径 diff **空** · `schema_version` 仍 **1** · `AGENTS.md` **未动** · `uv.lock` **未动** · **零新增依赖** | ✅ |
+| **门禁四道** | pytest **759 passed / 5 skipped**（**5 条 skip 均打印原因**）· ruff **78 files already formatted** / **All checks passed!** · 门禁 **20 通过 / 2 跳过 / 0 失败**（跳过项均印原因）· 可选集成（`DANCETOOL_RUN_FFMPEG_TESTS=1`）**全量 762 passed / 2 skipped** | ✅（**口径标注问题 → BF6**） |
+| **逐提交可二分** | `a078257` 725/3 · `e111330` 742/3 · `96d3657` 749/3 · `ea16945` 759/5 · `052ef50` 759/5 · `6fb813b` 759/5 —— **逐个全绿** · **导入来源断言**（`tool_api`/`pipeline`/`tool_worker` **均来自仓内 `services/*/src`**）· 结束时**已还原**到 `feat/t16-formation` @ `6fb813b` | ✅ |
+| **AUDIT.md 追加性质** | `git diff a078257 6fb813b -- AUDIT.md` → **删除行数 = 0**（**纯追加**）· 第五十 ~ 五十七轮原文**逐字节未改** | ✅ |
+| **§5.4 改动自洽** | 只动**工具内部库**（`jobs.lease_epoch` 列 + 新增 `job_logs` 表 + 租约世代口径）· **未碰素材包契约**（`schema/` 未动）· 与 §5.4 其它表**自洽**（`job_files` 仍标「未建表 · T20-B1」）· 与 `AGENTS.md` §5/§6 **不冲突**（工具内部库 ≠ 素材包 · 不进 CDN） | ✅ |
+
+
+### §0.76.3 **发现清单**（**BF** 段 · 全仓未占用）
+
+#### **BF1 · P2** —— **租约凭据只守 `status`/`stage`** → `progress`/`error` **裸奔**（陈旧持有者可改写）
+
+- **触发条件**：作业**已被领用**（`lease_epoch > 0`）→ 任何调用方（**含陈旧持有者**）调
+  `update_job(progress=...)` 或 `update_job(error=...)` **且不带** `expected_lease_epoch`。
+- **观察到的影响**：**`progress` 被改成 0.99 / `error` 被改成「被别人改写」** → **库被覆盖**。
+  `error` 尤其危险：它是**失败原因**（BA5 的「失败原因永远擦不掉」口径）→ **一个陈旧持有者能把
+  当前持有者刚写下的失败原因**擦掉或改写** → **界面显示与事实不符**（**不报错**）。
+- **证据**：
+  - 审计方探针 **`workspace/audit_be/p17_summary.py`**（对照 2 / 对照 3：**PASS** = 绕过成立）：
+    `对照2 已领用作业只写 progress（不带凭据）**被接受**（绕过面）` ·
+    `对照3 已领用作业只写 error（不带凭据）**被接受**（绕过面）`。
+  - **API 层同样可达**（探针 **`p15_final.py`**）：`P15.1 只传 progress（不带凭据）-> 200` ·
+    `P15.2 只传 error（不带凭据）-> 200`。
+  - **守门缺口（变异）**：**BF-M26**（把 `progress` 也纳入凭据要求）→ **存活**（仓内无断言守这条）；
+    **BF-M25**（把 `stage` 从凭据要求里去掉）→ **存活**（仓内无断言守「stage 写也要凭据」）。
+- **落点**：`services/tool-api/src/tool_api/repository.py` 的 `update_job` —— **凭据要求的作用域**
+  从「只对 `status`/`stage`」扩到「**任何写 `jobs` 行的路径**」（或：把 `progress`/`error` 的写
+  **也放进 WHERE 的 `lease_epoch = ?` 条件**）· 配套在 `services/tool-api/tests/test_job_lease.py`
+  补**三条**断言（陈旧持有者写 `progress` / 写 `error` / 写 `stage` **都**被拒）。
+- **判据来源**：本轮判据「**陈旧持有者不得改动该作业**」（任务书 A.3）与「**缺凭据 → 409**」（A.6）
+  —— 现实现只兑现了「写 `status`/`stage` 时缺凭据 → 409」，**其余列不兑现**。
+
+#### **BF2 · P2** —— **「是否已被领用」的前提判定用函数现读值** → **窄窗 CAS 复发**（BE2 的同款病灶换了个位置）
+
+- **触发条件**：`update_job` 开头那次 `get_job` 读到 `lease_epoch = 0`（**还没被领用**）→ 在
+  「**读**」与「**写**」之间，**别的 worker 领取了它**（`lease_epoch` 变 1）→ 本次回写的
+  `current_epoch > 0` 判据**仍按旧读值走** → **缺凭据当场拒**那条**不触发** → 且 WHERE 里
+  **没有** `lease_epoch = ?` → **回写被接受**。
+- **观察到的影响**：**已被别人持有的作业，其 `stage`/`progress` 被这次陈旧回写推进**
+  （实测：`stage='decoded'`、`progress=0.25` 写进了 `lease_epoch=1` 的作业上）→ **两个持有者同时
+  能推进同一条作业**（BE2 的**标题后果**仍可达）→ **不报错**。
+- **证据**：审计方探针 **`workspace/audit_be/p16_narrow.py`**（把 `get_job` 的第一次调用**返回陈旧行**
+  以复现窄窗）→ `窄窗 stage 写 -> **被接受**` · `库现状: {'status': 'running', 'stage': 'decoded',
+  'progress': 0.25, 'lease_epoch': 1}`。
+- **为什么这是 BE2 的同款病灶**：实施方在 `052ef50` 把「**世代比较**」从现读值挪进 WHERE（**这一步是对的**
+  —— 审计方变异 **BF-M17** 确认那条反例**红**）· 但「**这条作业已被领用了吗**」这个**前提判定**
+  **仍留在现读值上** → **窄窗只是被挪了位置，没有消失**（BD1 揭过的那个坑）。
+- **落点**：`services/tool-api/src/tool_api/repository.py` 的 `update_job` —— **前提判定也要交给写的那一刻**：
+  判据从「函数现读值 `current["lease_epoch"] > 0`」改成「**WHERE 里带 `lease_epoch` 条件**
+  （或 `lease_epoch IS NULL` / `= 0` 的显式分支）」→ 并在 `tests/test_job_lease.py` 补一条
+  **窄窗反例**（陈旧读值 + 中途被领取 → 回写必须被拒）。
+
+#### **BF3 · P2** —— **`tool-worker` 未声明 `tool-api` 依赖** → **干净环境直接 `ImportError`**（worker 跑不起来）
+
+- **触发条件**：只按 `services/tool-worker/pyproject.toml` 的声明安装（**只装 `pipeline`**）→ 运行
+  `python -m tool_worker` → `tool_worker/runner.py` 的 `from tool_api import db, repository` →
+  **`ModuleNotFoundError: No module named 'tool_api'`**。
+- **观察到的影响**：**worker 在「按声明装出来的干净环境」里根本起不来**（不是「风格问题」· 是**运行期崩**）
+  → 工具端**只有 API 进程能用** → 「两个独立进程」这条红线**在该环境下不可达**。
+- **证据**：审计方探针 **`workspace/audit_be/p5_isolate.py`**（剔掉 editable finder + `tool-api` 的
+  `sys.path` 条目 → 精确复现「只装 tool-worker」）→ `P5.2 隔离后 import tool_worker.runner 抛
+  ImportError`（traceback 指向 `runner.py` 第 30 行 `from tool_api import db, repository`）·
+  `P5.3 CLI 入口同样受影响`（`tool_worker/__init__.py` → `runner.py`）。
+- **实施方的登记**：**如实登记了「`tool-worker` 的 `pyproject.toml` 没有加 `tool-api` 依赖」**，
+  但**理由写的是「加了会改 `uv.lock` → 与『契约零变化』冲突」** → **审计方判定这条理由不成立**
+  （见下）。
+- **落点**：**由实施方裁决**（审计方给判据，不给唯一解）：
+  - **判据 1**：`uv.lock` **不是**「素材包契约」——「契约零变化」保护的是 **`schema/` +
+    `packages/material/**` + `AGENTS.md` + 生成物**（实施方自己在计划里也这么写）；
+    `uv.lock` 的**新增一条 workspace 内部成员依赖** ≠ **改素材包格式** → **不冲突**。
+  - **判据 2**：**`tool-worker` 的运行期依赖必须能独立满足**（否则「按声明装」就崩）→
+    **要么** 在 `services/tool-worker/pyproject.toml` 加 `tool-api`（workspace source）· **要么**
+    把 worker 用到的那几个仓储函数**下沉到 `pipeline`**（但那会让 `pipeline` 长出工具端专属的库表语义
+    → **更差**，不推荐）。
+  - **判据 3**：若选「加依赖」→ `uv.lock` 会多一行 → **同时**在「契约零变化」的清单里**写清
+    「`uv.lock` 的哪一类变更算不算破坏」**（口径写死）→ 否则**下一棒每次装依赖都会重撞这个矛盾**。
+- **期限**：**T21 收尾前**（不阻断 T21 开工）。
+
+#### **BF4 · P2** —— **终态出边的守门断言只覆盖 `failed`** → `done`/`canceled` 可被悄悄放开
+
+- **触发条件**：给 `JOB_STATUS_TRANSITIONS["done"]` 加一条出边（如 `("queued",)`）→
+  **仓内全部测试仍全绿**（**121 passed / 2 skipped**）→ 终态作业可被**普通回写**拖回队列。
+- **观察到的影响**：`done`/`canceled` 的**终态不可覆盖**这条红线**只在 `failed` 上有牙** →
+  **已完成的作业可被改回 `queued`** → **被重新领取**（审计方已用直接 SQL 演示过这条路径）
+  → **终态不再终态**，且**不报错**。
+- **证据**：审计方自建变异 **BF-M18**（`"done": ()` → `"done": ("queued",)`）→ **存活**；
+  **BF-M28**（`"canceled": ()` → `"canceled": ("queued",)`）→ **存活**。
+  守门断言本体在 `services/tool-api/tests/test_job_lease.py:334`
+  （`test_the_terminal_states_still_have_no_outgoing_edges`）—— **它的反例只举 `failed`**。
+- **落点**：`services/tool-api/tests/test_job_lease.py` —— 该断言改成
+  **对 `done`/`failed`/`canceled` 三个终态逐个跑一遍**（或参数化）→ 三条变异**全部转红**。
+
+#### **BF5 · P2** —— **导出轨「撞上必须明确失败并留痕」没有守门断言** → **谎报完成无拦**
+
+- **触发条件**：把 `handle_export` 的 `raise StageNotImplementedError(...)` 换成
+  「写个空产物就返回」（**假装做完**）→ **仓内全部测试仍全绿**（**17 passed / 2 skipped**）。
+- **观察到的影响**：导出轨作业被标成 **`status='done'` + `stage='exported'`** → **界面显示「导出完成」**
+  而**其实什么都没导出** → **谎报完成**（**不报错**）—— 这正是本项目最贵的那类洞。
+- **证据**：审计方自建变异 **BF-M12** 与 **BF-M20**（同一处 · 两种写法）→ **均存活**；
+  仓内 `services/tool-worker/tests` **没有**任何断言检查「export 轨撞上未实现 → `failed` + 留痕」
+  （现有的是「**阶段不属于本轨** → 明确失败」那条，**用的是记录型假处理器** → **碰不到真处理器**）。
+- **落点**：`services/tool-worker/tests/test_worker_stages.py`（或 `test_worker_run.py`）——
+  加一条**用真处理器**（`build_default_handlers()`）跑一条 export 轨作业的用例 →
+  断言 `status == 'failed'` · `error` 含「尚未实现」· `job_logs` 有 **error 行**。
+
+#### **BF6 · P3** —— 实施方登记的「真 ffmpeg 产物链 **19 passed**」**口径标注不精确**
+
+- **触发条件**：读 `AUDIT.md` 附录 UU.3 的那张表 → 「**真 ffmpeg 产物链**（`DANCETOOL_RUN_FFMPEG_TESTS=1`)
+  → **19 passed**」。
+- **观察到的影响**：**19 实为 `pytest services/tool-worker` 的全量条数**（审计方实测：
+  `19 passed`），**不是**「真 ffmpeg 产物链」的条数 —— 后者实测是 **4 条**
+  （`test_ingest_ffmpeg_integration.py` 1 条 + `test_worker_products.py` 里 3 条中的 2 条）·
+  开 env 后**全量**是 **762 passed / 2 skipped**（**762 − 759 = 3** 条被放行）。
+  → **登记表的数字与它标注的口径对不上** → 下一棒拿它当基线会**比错**。
+- **证据**：审计方实测四条口径 —— `-k "ffmpeg"` → **9 passed** · `services/tool-worker` → **19 passed**
+  · 开 env 全量 → **762 passed / 2 skipped** · `test_worker_products.py` + `test_ingest_ffmpeg_integration.py`
+  → **4 passed**。
+- **落点**：`AUDIT.md` 附录 UU.3 的那一行 · `后台工具实施计划.md` 的 T20 记录段 · **改成写清口径**
+  （「开 env 后**全量** 762 passed / 2 skipped」或「真 ffmpeg 相关 **4** 条」）→ **不要写死数字本身**
+  （AGENTS.md 红线：不写死会漂移的计数）。
+
+
+### §0.76.4 **实施方如实登记的边界** · 逐条核实（**审计方**实测，不是采信）
+
+| 实施方的登记 | 审计方核实 | 结论 |
+|---|---|---|
+| 导出轨**处理器**未实现（属 T27） | 真处理器撞上 → `failed` + 「尚未实现 · 属 T27」+ `job_logs` error 行 | ✅ 属实 · **但无守门断言（BF5）** |
+| 导出轨作业**创建入口**未落地（属 T21） | `app.py` 里**没有**任何 export 路由（grep 无命中）· `create_job(stage='reviewed')` 只在**仓储层**可达 | ✅ 属实 |
+| **进程级并发未用真 worker 验证** | **审计方本轮补上**：两个真 `tool-worker` 进程同库同队列 → **只领取一次**（`lease_epoch=1`）· 只一条「领到了作业」日志 · 两进程 rc=0 | ✅ **属实** · **本轮已补验** |
+| 姿态 / 候选两格**未用真实素材**（无权重） | 本机**确无** MediaPipe 权重（缓存里无 `.task`）· 姿态阶段**明确失败**并留痕（不静默跳过） | ✅ 属实 · 门禁 ⑫ 层 2 与 ⑥-c **仍未验证**（登记属实） |
+| `job_files` 仍未建表（T20-B1） | `db.py` 只建五张表 · `test_schema_contract.py` **断言它确实还没建**（`PENDING_TABLES`） | ✅ 属实（且**有守门**） |
+| `tool-worker` 未声明 `tool-api` 依赖 | **属实** · 但**后果比登记的更重** → 干净环境 **ImportError**（BF3 · **P2**） | ⚠️ **升级为 P2** |
+| 未 push | 本轮结束时 `origin/main` 仍为 `6fb813b` · **审计方不 push** | ✅ |
+| 契约零变化 | 受保护路径 diff **空** · `schema_version=1` · `AGENTS.md` 未动 · 零新增依赖 | ✅ |
+| 自建变异 **14 条 → 14 红 / 0 存活** | 审计方**同口径**复跑该 14 条（**含实施方自己修掉的那两条 BE-M2/BE-M3**）→ **全部转红**（**窄窗那条确实有反例在守**） | ✅ **属实** |
+
+### §0.76.5 **落点表**（每条问题 → 改哪个文件 / 哪一节 / 为什么）
+
+| 编号 | 级别 | 落点（文件 · 位置） | 为什么这么改 |
+|---|---|---|---|
+| **BF1** | **P2** | `services/tool-api/src/tool_api/repository.py` · `update_job` 的**凭据作用域** + `services/tool-api/tests/test_job_lease.py`（**补 3 条断言**） | 「陈旧持有者不得改动该作业」是 BE2 的**目标**；现实现只兑现了一半（`status`/`stage`）→ **把凭据要求扩到所有写 `jobs` 行的路径**（含 `progress`/`error`），并**把三条断言钉上**（否则下一个窄窗又回来） |
+| **BF2** | **P2** | `services/tool-api/src/tool_api/repository.py` · `update_job` 的**前提判定**（把「已被领用吗」从现读值挪到**写的那一刻**）+ `tests/test_job_lease.py`（**补 1 条窄窗反例**） | BE2 自己订的口径是「**比较基准 = 调用方读到的旧值**，不许用函数现读值兜底」；**前提判定**是同一条原则的另一半 —— 现在**只兑现了一半** |
+| **BF3** | **P2** | `services/tool-worker/pyproject.toml`（`dependencies` 加 `tool-api`）+ `uv.lock`（随之更新）+ **计划里「契约零变化」的口径写清 `uv.lock` 属于哪一类** | 运行期依赖必须**能独立满足**；`uv.lock` **不是**素材包契约 → 加一条 workspace 内部成员依赖**不破坏**「契约零变化」→ 但**口径要写死**，否则下一棒再撞 |
+| **BF4** | **P2** | `services/tool-api/tests/test_job_lease.py:334`（终态出边断言**覆盖三个终态**） | 「终态一旦写入就不许被覆盖」是红线 · 现在**只在 `failed` 上有牙** → 参数化到 `done`/`failed`/`canceled` |
+| **BF5** | **P2** | `services/tool-worker/tests/test_worker_stages.py`（**用真处理器**跑 export 轨 → 断言 `failed` + 留痕） | 「不许谎报完成」是 T20 本棒**自己写下的口径** → **必须有一条反例在守**（现在的假处理器用例**碰不到**它） |
+| **BF6** | **P3** | `AUDIT.md` 附录 UU.3 · `后台工具实施计划.md` 的 T20 记录段 | 登记表的**数字与口径对不上** → 下一棒会**比错基线** |
+
+### §0.76.6 **给实施方的最小动作清单**
+
+| 编号 | 级别 | 动作 | 落点 | 期限 |
+|---|---|---|---|---|
+| **BF1** | **P2** | 把**租约凭据**的要求扩到**所有写 `jobs` 行的路径**（`progress`/`error` 也要凭据）· 并补 3 条断言（陈旧持有者写 `progress` / 写 `error` / 写 `stage` **都**被拒） | `repository.py` · `test_job_lease.py` | **T21 收尾前** |
+| **BF2** | **P2** | 「**这条作业已被领用了吗**」的前提判定**交给写的那一刻**（不再用函数现读值）· 补 1 条**窄窗反例** | `repository.py` · `test_job_lease.py` | **T21 收尾前** |
+| **BF3** | **P2** | `tool-worker` **声明 `tool-api` 依赖**（或把所需仓储下沉）· 并把「`uv.lock` 属于哪一类变更」**口径写死**进计划 | `services/tool-worker/pyproject.toml` · `uv.lock` · 计划 | **T21 收尾前** |
+| **BF4** | **P2** | 终态出边断言**参数化覆盖** `done`/`failed`/`canceled` 三者 | `test_job_lease.py` | **T21 收尾前** |
+| **BF5** | **P2** | 补一条**用真处理器**的 export 轨用例（撞上未实现 → `failed` + error + `job_logs` 留痕） | `test_worker_stages.py` | **T21 收尾前** |
+| **BF6** | **P3** | 把「真 ffmpeg 产物链」的**计数口径写清**（别让读者拿 `19` 当那条链的条数） | `AUDIT.md` 附录 UU.3 · 计划 | T21 收尾前 |
+
+### §0.76.7 **给下一棒的判断**
+
+- **T21（素材库视图 / 导入弹窗 / 编辑台）** · **可以开工** —— 它**不碰** `update_job` 的凭据面
+  （BF1 / BF2）· **不碰** worker 的依赖声明（BF3）· **不碰** 终态状态机（BF4）· **不碰** 导出轨
+  处理器（BF5）。**但** BF1 ~ BF5 **必须在 T21 收尾前清完**（它们全在 **`services/tool-api` 与
+  `services/tool-worker`** 里 · 与 T21 的落点**不重叠** → 可并行）。
+- **不许**因为「T21 要赶进度」而把 BF1 ~ BF5 顺延到 T22 —— 这 5 条里有 **3 条是「照着实现就会出错、
+  且不报错」**的洞（陈旧持有者能改别人的作业 / 谎报导出完成 / 终态可被拖回队列）。
+
+
+### §0.76.8 **审计方的**变异矩阵（**自造** · 备份式还原 + sha256 校验 + 清 `__pycache__`）
+
+口径：**默认门禁**（`pytest -q` 子集 · **不设任何 env 跳过**）· 每个变异：**字节级备份** →
+**锚点恰好命中 1 次**（否则该条作废并重做）→ **写入 → 跑相关测试 → 还原 → sha256 校验**
+（**不用 `git checkout -- .`**）→ **清 `__pycache__`**。
+
+| 编号 | 变异 | 结果 | 变红断言数 |
+|---|---|---|---|
+| **BF-M1** | 删掉 `JobConflictError` → **409** | 🔴 **红** | 3 |
+| **BF-M2** | 去掉回写 WHERE 里的 `lease_epoch = ?` | 🔴 **红** | 4 |
+| **BF-M3** | 「缺租约凭据当场拒」改成 `ValueError`（语义混） | 🔴 **红** | 2 |
+| **BF-M4** | 领取**不**递增世代 | 🔴 **红** | 7 |
+| **BF-M5** | 崩溃恢复**不**递增世代 | 🔴 **红** | 1 |
+| **BF-M6** | 给 `failed` 加一条出边 `("queued",)` | 🔴 **红** | 1 |
+| **BF-M7** | worker 阶段回写**不带**租约凭据 | 🔴 **红** | 7 |
+| **BF-M8** | worker 续跑时**从头再跑一遍** | 🔴 **红** | 1 |
+| **BF-M9** | worker **吞掉**阶段异常 | 🔴 **红** | 1 |
+| **BF-M10** | worker **不写** `job_logs` | 🔴 **红** | 3 errors |
+| **BF-M11** | worker 启动时**不做**崩溃恢复 | 🔴 **红** | 1 |
+| **BF-M13** | `requeue_job` 的起点校验去掉 | 🔴 **红** | 1 |
+| **BF-M14** | `requeue_job` 的 WHERE 去掉 `AND status = ?` | 🔴 **红** | 4 |
+| **BF-M16** | 「缺凭据当场拒」**放行** | 🔴 **红** | 1 |
+| **BF-M17** | **世代比较从 WHERE 挪回函数现读值**（窄窗 CAS 复发） | 🔴 **红** | 4 |
+| **BF-M19** | 重试**不清空** `error` | 🔴 **红** | 2 |
+| **BF-M22** | 领取时**不看队列** | 🔴 **红** | 29 |
+| **BF-M23** | 阶段**跳级**被允许 | 🔴 **红** | 1 |
+| **BF-M24** | 续跑时 `index` 恒为 0（从头跑） | 🔴 **红** | 2 |
+| **BF-M18** | 给 `done` 加出边 `("queued",)` | ⚠️ **存活** | —— → **BF4** |
+| **BF-M20** | 导出轨 handler **静默成功**（谎报完成） | ⚠️ **存活** | —— → **BF5** |
+| **BF-M25** | 凭据要求**只覆盖 `status`**（去掉 `stage`） | ⚠️ **存活** | —— → **BF1** |
+| **BF-M26** | 凭据要求**加上 `progress`** | ⚠️ **存活** | —— → **BF1** |
+| **BF-M28** | 给 `canceled` 加出边 `("queued",)` | ⚠️ **存活** | —— → **BF4** |
+
+- **合计**：**25 条有效 → 21 红 / 4 存活**（4 条存活**逐条复现**并**自建了缺失的反例** → BF1 / BF4 / BF5）。
+- ⚠️ **实施方自己修掉的那两条**（BE-M2 / BE-M3 · 「窄窗 CAS」→「交给 WHERE」）——
+  审计方**独立复验**：**BF-M17**（把世代比较从 WHERE 挪回现读值）→ **红（4 条）** ·
+  **BF-M2**（去掉 WHERE 的 `lease_epoch = ?`）→ **红（4 条）** → **这两条现在确实有反例在守** ✅。
+- ⚠️ **存活 = 「没人证明在拦」**（与 J5 / M7 同族）：**不是**「测试被删」· 是**测试从来没被要求存在**
+  → BF1 / BF4 / BF5 三条**守门洞**已各自登记。
+
+
+## 附录 VV：**第五十八轮 · 审计方实测台账**（BE1 ~ BE3 + T20 批次 · 2026-12-28）
+
+> **口径**：**不采信实施方自检** —— 实施方报告的一切（759 passed / 5 skipped / 20 步门禁 /
+> 14 条变异全红 / 「断点续跑 / 崩溃恢复 / BE2 真闭环」……）**都由审计方自己重跑 / 自己造探针复现**。
+> **探针目录**：`workspace/audit_be/`（**gitignore** · 审计结束前清理）· **不复用**实施方的
+> `services/tool-worker/tests/*` `services/tool-api/tests/*` 助手 · **不采信** `workspace/` 里任何脚本。
+
+### VV.1 探针清单（**自建** · 全部在本轮新写）
+
+| 探针 | 覆盖的判据 | 结果 |
+|---|---|---|
+| `p1_be2.py` | BE2 核心路径（领取 → 恢复 → 重领 → 陈旧回写 / 推进 stage / 缺凭据 / 错凭据 / 当前持有者） | **10 / 10 全过** |
+| `p3b_worker.py` | T20（失败处理 / 分轨隔离 / 导出轨明确失败 / 断点续跑）—— **每场景独立库**（避免 FIFO 串扰） | **17 / 17 全过** |
+| `p4_cli.py` | 两个 `--queue` 入口（**真进程** · `subprocess`）· `--queue` 必填 · 非法 queue 被拒 | **8 / 9**（1 条被后续 `p5` 取代） |
+| `p5_isolate.py` | **依赖缺口的真实隔离复现**（剔 editable finder + `tool-api` 的 `sys.path` 条目） | **3 / 3** → **BF3** |
+| `p6_api.py` | API 层（**真 HTTP** · TestClient）：409 语义 / 两条映射 / 租约凭据 / BE3 重试 | **17 / 17 全过** |
+| `p12_real.py` + `p12b_real.py` | **真 ffmpeg** 产物链（原片用完即删 / 处置留痕 / 凭证不进 `jobs/`）+ **两个真进程并发** | **8/8**（`p12b` 1 条为我方处理器配置所致） |
+| `p13c_http.py` | **BE1 的 409→500 退化**（**独立子进程** + `raise_server_exceptions=False`） | **成立** |
+| `p14_bisect.py` | **逐提交可二分**（主仓 detached checkout + **导入来源断言** + 结束时还原） | **6 个提交逐个全绿** |
+| `p15_final.py` | 绕过面的 **API 层可达性** + `canceled` 终态出边变异 | → **BF1** |
+| `p16_narrow.py` | **窄窗 CAS**（把 `get_job` 的首读返回陈旧行 → 复现「读与写之间被领取」） | → **BF2** |
+| `p17_summary.py` | 绕过面**对照实验**（已领用作业：`stage` 写被拒 vs `progress`/`error` 写**被接受**） | → **BF1** |
+| `p7_mutate.py` · `p9_mutate2.py` · `p11_mutate3.py` | 审计方**自造变异矩阵**（**25 条有效 → 21 红 / 4 存活**） | → **BF1 / BF4 / BF5** |
+
+### VV.2 门禁四道（**审计方亲自跑** · 非采信历史数字）
+
+| 门禁 | 审计方实测 | 与实施方自报 |
+|---|---|---|
+| `pytest -q` | **759 passed / 5 skipped**（**5 条 skip 均打印原因**：`DANCETOOL_RUN_FFMPEG_TESTS=1` ×3 · `DANCETOOL_RUN_MEDIAPIPE_TESTS=1` · `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1`） | ✅ **逐字一致** |
+| `ruff format --check services scripts` | **78 files already formatted** | ✅ 一致 |
+| `ruff check services scripts` | **All checks passed!** | ✅ 一致 |
+| `node scripts/check.mjs` | **20 通过 / 2 跳过 / 0 失败**（跳过项均印原因：产品端 `web/` 未实现 · `CDN_BASE_URL` 未配置） | ✅ 一致 |
+| 可选集成（`DANCETOOL_RUN_FFMPEG_TESTS=1`）**全量** | **762 passed / 2 skipped** | ⚠️ 实施方记的「**19 passed**」**是 `pytest services/tool-worker` 的全量条数** → **口径标注不精确（BF6）** |
+
+### VV.3 逐提交可二分（**主仓 detached checkout** · 断言导入的是**仓内源码**）
+
+| 提交 | pytest | 导入来源 |
+|---|---|---|
+| `a078257`（基线 · 第五十七轮报告） | **725 passed / 3 skipped** | `tool_api`/`pipeline`/`tool_worker` **均来自 `services/*/src`** |
+| `e111330`（BE1 ~ BE3） | **742 passed / 3 skipped** | 同上 |
+| `96d3657`（worker 骨架） | **749 passed / 3 skipped** | 同上 |
+| `ea16945`（实测批次） | **759 passed / 5 skipped** | 同上 |
+| `052ef50`（BE2 的 CAS 修正） | **759 passed / 5 skipped** | 同上 |
+| `6fb813b`（登记） | **759 passed / 5 skipped** | 同上 |
+
+> **结束时已还原**到 `feat/t16-formation` @ `6fb813b`（**实测** `git rev-parse HEAD` 与
+> `git status --short --untracked-files=all` 均为预期）。
+
+### VV.4 契约零变化（**受保护路径 diff = 空**）
+
+```
+git diff --name-status a078257 HEAD -- schema packages/material/src packages/material/fixtures \
+  services/pipeline/src/pipeline/generated uv.lock AGENTS.md pnpm-lock.yaml
+→ （空）
+```
+· `schema_version` 仍 **1** · `AGENTS.md` **一行未动** · `uv.lock` **未动**（**零新增依赖**）·
+`packages/material/src/**` 与 **fixtures 二进制** 未动。
+
+### VV.5 `实施方案.md` §5.4 的改动 · 逐行核（**只应是工具内部库**）
+
+| 改动 | 审计方判定 |
+|---|---|
+| `jobs` 表加一列 `lease_epoch` | ✅ **工具内部库**（不在素材包里 · `schema/` 未动） |
+| 新增 `job_logs` 表 | ✅ 工具内部库 · 与 §5.4 其它表**自洽**（`job_files` 仍标「未建表 · T20-B1」）· **不进包、不进 CDN** → 与 `AGENTS.md` §5/§6 **不冲突** |
+| 「起始 stage ≠ 跳级」的口径 | ✅ 澄清性 · 与 §5.4 的 stage 机**自洽** |
+| 「租约世代」的口径段 | ✅ 与 `repository.py` 的实现**逐条对得上**（领取 +1 / 恢复 +1 / 回写必须带凭据 / 世代比较交给 WHERE） |
+| **素材包契约**（`schema/` · `packages/material/**`） | ✅ **零变化** |
+
+### VV.6 本轮**未验证项**（**如实登记** · 不装作审过）
+
+- **门禁 ⑫ 层 2（镜像守门 · 真实素材层）** 与 **⑥-c** → **仍未验证**（本机**无 MediaPipe 权重**·
+  **无真实源视频**）—— **实施方登记属实**；
+- **姿态 / 候选两格未用真实素材跑过** → 实施方登记属实 · 本机权重确实缺失；
+- **T21 ~ T28 一条未开工**（素材库视图 / 导入弹窗 / 编辑台 / 时间轴 / `@material/tool` / 俯视队形图 /
+  候选抽屉 / 导出 / 发布）→ **与审计方结论无关**（不属本棒范围）；
+- **导出轨的渲染 / ffmpeg 合成 / 队形图 / 封面** → **未实现**（属 T27）· 本轮只验了「撞上 → 明确失败
+  + 留痕」（**行为对** · **守门缺** → BF5）；
+- **作业级的 `stage_rotation`** → 无落库位置（它在 `materials` 表上 · 登记入口属 T21）→ 本棒用 **0**；
+- **审计方未做**：**两个真 worker 进程同时回写同一条作业**的**竞态窗口**（本轮只验了「同一作业只被领取一次」
+  与「进程内窄窗」）→ 并发窗口的**真进程**复现属**未验证项**（不影响 BF1 ~ BF5 的成立）。
+
+
+### VV.7 **结论**
+
+- **BE1**（API 层真并发冲突 → 409，两条映射各守一条）→ ✅ **真闭环**（审计方**真 HTTP** 实测 ·
+  删映射 → **409 退化成 500** → 那条断言**确实变红**）;
+- **BE2**（租约世代挡陈旧持有者）→ ✅ **核心闭环** · ⚠️ **BF1**（凭据作用域有绕过面）+ **BF2**（前提判定窄窗）;
+- **BE3**（重试显式入口 · 终态出边为空）→ ✅ **真闭环** · ⚠️ **BF4**（守门只覆盖 `failed`）;
+- **T20 主体**（两个入口 / 阶段调度 / 断点续跑 / 崩溃恢复 / 失败处理 / `job_logs` / 落盘红线 /
+  导出轨明确失败）→ ✅ **真闭环**（**全部由审计方自造探针复现**）· ⚠️ **BF5**（守门缺）;
+- **契约零变化** → ✅ · **门禁四道** → ✅ 与自报**逐字一致**（一处口径标注不精确 → BF6）·
+  **逐提交可二分** → ✅ 逐个全绿 + 导入来源在仓内。
+
+### VV.8 **明确指令**
+
+> ## ❌ **不通过** —— **BE1 ~ BE3 + T20 批次**（`e111330` · `96d3657` · `ea16945` · `052ef50` · `6fb813b`）
+>
+> **但不是「推倒重来」**：**BE1 / BE2 / BE3 三条判据本身已真闭环** · **T20 主体已真闭环** ·
+> **契约零变化守住** · **门禁与自报逐字一致** · **逐提交可二分全绿**。
+>
+> **待整改**：**BF1 ~ BF5 五条 P2** + **BF6 一条 P3**（见 §0.76.6 的最小动作清单）——
+> 其中 **BF1 / BF2 / BF4 / BF5 是「照着实现就会出错、且不报错」**的洞，
+> **BF3** 是「干净环境直接 `ImportError`」。
+>
+> **下一棒**：**T21 可以开工**（落点与 BF1 ~ BF5 **不重叠**）· **但 BF1 ~ BF5 必须在 T21 收尾前清完**。
+
