@@ -14819,3 +14819,426 @@ BA9 可空性 · materials 的 7 列：计划=可空 / 代码=NOT NULL
 > 📌 **同步状态**：本棒提交**尚未推送**（`origin/main` 仍停在 `943b834` = 第五十五轮审计报告那笔）
 > → **推送与发布由项目作者做**（`AGENTS.md` §7.2）→ **文档里一律用 `git log origin/main` 作指针，不写死**。
 > 📌 **门禁实测 / 契约零变化 / 逐提交可二分**见 `后台工具实施计划.md` 的「✅ BC1 ~ BC9 整改批次实施记录」（**实施方亲自跑**，非采信历史数字）。
+# DanceTool 审计报告（第五十六轮 · 2026-12-28 · **BD1 ~ BD4** · 「BC1 ~ BC9 整改批」的实施审计）
+
+> 📌 **被审对象**：**BC1 ~ BC9 整改批**（4 个提交：`d7cbfd7`（BC1）· `a79303a`（BC2 ~ BC6）· `1ef6ad3`（BC7 ~ BC9）· `4de3033`（登记）），**基线 = `943b834`**（第五十五轮审计报告）。
+> HEAD = `4de3033` · 分支 `feat/t16-formation` · **审计方不 push / 不回滚远端**（`origin/main` 仍 = `943b834`）。
+> 审计方**不采信**实施方的任何自检数字 —— 门禁、pytest、契约零变化、逐提交二分、**变异矩阵**、**判据本身**全部**自己重跑 / 自己造**。
+> 探针全在 `workspace/audit_bc/`（已 gitignore，交付前清理）；**不复用**实施方的 `services/tool-api/tests/*` 助手，也**不复用** `workspace/` 里实施方的任何脚本（`workspace/mut_bc*.py` / `workspace/probe_ptr2.py` 等）。
+> **本轮只写本文件**（`AUDIT.md`）+ **计划头部指针一句**；**未改**任何实现代码 / 规格正文 / 计划正文**其余部分** / README / AGENTS.md / schema / packages / fixtures / scripts。
+> **编号段**：**`BD`** —— 全仓扫描 `\bBD\d*\b` 命中 **2 处**，**逐处核对后确认都不是问题编号**：
+> ① `AUDIT.md:12749`（U+FFFD 的十六进制写法 `EF BF BD` 里的 `BD` —— **正是第五十五轮排除 `BD` 的原因**）；② `AUDIT.md:14431`（第五十五轮自己写的「`BD` 亦排除」注记）→ **无任何 `BD1` ~ `BDn` 存在** → 「未撞号」成立 ✅ → 本轮沿用 `BD`（并在此登记该扫描事实，避免下一轮再被同一处误命中绊住）。
+> 新章节编号：**`§0.74`**（全仓 **0 命中** ✅）/ **`§7AQ`**（**0 命中** ✅）/ **附录 `RR`**（**0 命中** ✅）；实施方已用的 **`§7AP` / 附录 `QQ.4`** 不冲突。
+
+## 0.74.1 一句话结论 + **施工指令**
+
+**❌ 不通过 —— T20 不得开工。**
+
+**BC1 ~ BC9 九条：八条真闭环 + BC1「主机制」真闭环，但 BC1 的「比较并交换」只兑现了一半** ——
+
+- ✅ **BC1 的主机制（「只写调用方明确提供的列」）= 真闭环**（审计方**自造**探针逐列核实 + 抓 SQL 看真实 SET 子句 + API 层三态各测一遍 + 两条变异红）；**实施方不需要重做这一半**；
+- ❌ **但 `status` 的「比较并交换」是「函数内窄窗 CAS」** —— 它的 WHERE 旧值取自**函数自己那一刻的读**，而**不是调用方读到的那个旧值** → 对「**调用方跨调用间隙持有的陈旧 `status`**」**零防护** →
+  - 探针实测：**陈旧 `status` 回写被接受** → `status` 从 `running` **倒退**到 `queued` → **`claim_next_job` 又把同一条作业交给第二个 worker** → **两个 worker 同时持有同一条作业**（= BC1 的原始后果，**仍可达**）；
+  - 探针实测：并发的**取消**（`canceled`）被 worker 的回写**静默覆盖**成 `done`（= 计划 §6.2「取消：写 `status='canceled'`」被破）；
+  - 变异 **BD-M08b**（把 CAS 的旧值改成「UPDATE 前重读」→ 守卫变恒真）→ 🔴 **红**，且红的**正是**实施方自己新写的 `test_a_stale_status_write_back_is_refused` → **那条守门断言是「构造出来让守卫触发」的恒真式自检**：它只覆盖「函数自己读到陈旧值」那一瞬；**真实的那一格无任何断言**。
+
+**另开 3 条 P3**（**BD2 ~ BD4**），**没有 P0 / P1**。
+
+**这一批大体做对了**（逐条实测，不是读文档）：
+
+- **BC2**（版本类型进 `REVIEW_FIELDS` · 六项逐项仓储层必填）· **BC3**（两条受控列补 CHECK）· **BC4**（守卫加「可空性 + 取值域」两维）· **BC5**（**只去掉事务 → 5 条红** —— 第五十五轮实测的「存活」**已真闭环**，台账的过度声称**订正属实**）· **BC6**（措辞 + `ORDER BY …, id` 残留清零）· **BC7**（README 指针与被审对象同轮）· **BC8**（同步状态改成指针式）· **BC9**（台账口径写清 + **审计方 §7AN 的状态列一字未改**）—— **八条按其各自的判据逐条实测通过**；
+- 门禁（**20 通过 / 2 跳过 / 0 失败**）· pytest（**711 passed / 3 skipped**）· ruff（**67 files / All checks passed!**）· 逐提交二分（**699 / 703 / 711 / 711 / 711**）—— **审计方自己重跑，逐字一致**；
+- 契约零变化 —— 受保护面 diff **空**；`schema_version` 仍 **1**；`AGENTS.md` **零行 diff**；**零新增依赖**；
+- **`AUDIT.md` 历史** —— 与基线**逐行**比对只有 **4 个差异块**（**2 处 replace + 2 处 insert**）：第五十 ~ 五十四轮（除实施方自建的 §7AM / 附录 PP.1）**逐行未变（差异 0 处）**、第五十五轮正文**逐行未变**、**§7AN 逐行未变**、**附录 QQ 逐行未变**；U+FFFD 仍 **2 枚**；行尾全 CRLF ✅；
+- 审计方**自建**变异矩阵 **18 条有效 → 15 红 / 3 存活**（**不复用**实施方的脚本）；3 条存活**全部是真洞**（BD3 ×2 + BD4 ×1），审计方**逐条自建了缺失的反例**。
+
+**为什么还剩一条 P2**（一句话）：**「只写显式提供的列」解决了「不该写的列被写了」，但「该被拒的陈旧写回」只在一瞬被拒** —— 而「读到旧值的写者不许把别人的推进成果写回旧值」这条判据（第五十五轮 BC1 的原文判据）**要求的是后者**。这两件事**不是同一件事**，前者做对了，后者没做。
+
+## 0.74.2 门禁 —— 审计方**自己重跑**（与实施方自报**逐字比对**）
+
+| 命令 | 审计方实测输出 | 与自报 |
+|---|---|---|
+| `uv run pytest -q -rs` | **711 passed, 3 skipped**（21.81 s） | ✅ **逐字一致** |
+| `uv run pytest -q -rs` 的 skip 栏 | **3 条 skip 均打印原因**：① ffmpeg 集成（`DANCETOOL_RUN_FFMPEG_TESTS=1`）② **真实素材镜像守门**（`DANCETOOL_RUN_MIRROR_GUARD_TESTS=1` —— 需要**真实源视频** + **MediaPipe 权重**；本仓两者皆无）③ MediaPipe 集成（`DANCETOOL_RUN_MEDIAPIPE_TESTS=1`） | ✅ |
+| `node scripts/check.mjs` | **=== 汇总：20 通过 / 2 跳过 / 0 失败 ===**（exit 0） | ✅ **逐字一致** |
+| `uv run ruff format --check services scripts` | **67 files already formatted** | ✅ **逐字一致** |
+| `uv run ruff check services scripts` | **All checks passed!** | ✅ **逐字一致** |
+
+> ⚠️ **warnings 数不写死**（审计方实测 8 ~ 17 条随 `__pycache__` / 运行范围浮动 → 不作为判据）。
+
+**门禁假绿检查（审计方自跑）**：
+
+| 检查项 | 审计方实测 | 判定 |
+|---|---|---|
+| `--passWithNoTests` 残留 | `package.json` / `tool-web/package.json` / `packages/material/package.json` / `scripts/check.mjs` **全部 0 命中**（全仓命中只出现在历史文档的整改记录里） | ✅ 无残留 |
+| 跳过项是否印原因 | 门禁 2 条跳过**都印了原因**（② 跨宿主 parity = 产品端 `web/package.json` 不存在；③ 线上渲染器校验 = 产品端未实现 + `CDN_BASE_URL` 未配置）；pytest 3 条 skip **也都印了原因** | ✅ 不是静默跳过 |
+| 登记表 vs 实际步数 | 门禁清单完整性自检（**实读**计划 §12.1）= **16 道**（常开 14 / 条件启用 2 / 待落地 0） | ✅ 既有步骤未被静默跳过 / 删除 |
+| 门禁 ⑫ 层 2 | **未验证**（真实素材未跑 → 层 2 不可用） | ✅ 实施方已如实登记 |
+
+## 0.74.3 BC1 ~ BC9 九条逐条实测（**审计方自造反例**，不复用实施方的用例）
+
+| 编号 | 判据 | 审计方**自造**的探针 / 变异 | 实测 | 判定 |
+|---|---|---|---|---|
+| **BC1** | ① `update_job` **只写「显式提供」的列**；② 对**会被并发改动的状态列**（至少 `stage` 与 `status`）用**比较并交换** | **①（逐列 + 抓 SQL）**：只提供 `progress` → `status` / `stage` / `error` **逐列**保持不变；抓 `sqlite3` trace callback 拿到真实语句 = `UPDATE jobs SET progress = 0.9, updated_at = '…' WHERE id = 'J1'` → **列级**、**无整体覆盖**；六种参数组合的 SET 子句逐条列出（只有显式提供的列进 SQL）；**API 层**三态各测一遍（省略 → 保持 / 显式 `null` → 清空 / `error` 省略 → 保持）；**②（确定性交错）**：两个写者都在「读到旧值」之后、「发 UPDATE」之前卡住（trace callback 事件栅栏）→ **恰好一个成功、另一个 `JobConflictError`**；**②′（跨调用间隙）**：B 持有**跨间隙**的陈旧 `status` → 回写**被接受** → `status` 倒退 → **`claim_next_job` 又领到同一条** | ① ✅ 全符合；② ✅ 窄窗内符合；②′ ❌ **破** | 🚧 **有条件通过** → **残留 BD1（P2）** |
+| **BC2** | `AGENTS.md` §5 规则 4 的**六项**逐项仓储层必填；「版本类型」空串登记 → 必须被拒 | 审计方**自建**六项探针（逐项「空串 → 必须 `ReviewFieldMissingError`」+ 顺带核「库里 0 行」）：来源 URL ✅ · 获取日期 ✅ · 授权凭证位置 ✅ · 审核人 ✅ · 审核日期 ✅ · **版本类型 ✅**；**附加项** `license="unknown"` → 被拒 ✅；变异 **BD-M10**（`REVIEW_FIELDS` 去掉 `version_type`）→ 🔴 红（2 条）；**BD-M11**（`review_values` 的 `version_type` 改硬编码）→ 🔴 红（1 条） | 全部符合 ✅ | ✅ **闭环**（但见 **BD2** · 计划层未同步） |
+| **BC3** | `jobs.source_kind` / `materials.stage_rotation` 直插非法值 → 必须被拒 | 审计方**自写 8 条直插反例**（列名 / 非法值 / SQL 全与仓内用例独立）：`jobs.source_kind='telegram'` ✅ · `materials.stage_rotation=±999.0` ✅（两条）· **外加**原有 6 列（`queue` / `status` / `stage` / `progress` / `materials.status`）**仍全被拒** ✅ → **8/8**；变异 **BD-M12** / **BD-M13** → 🔴 红 | 8/8 ✅ | ✅ **闭环** |
+| **BC4** | 计划 §6.1 的必填列**不许**写成可空；守卫要比**列名 + 可空性 + 取值域**（三项都要） | 审计方**自写解析**（不读仓内守卫）：从 §6.1 的 SQL 块解析出**四张表**的**列名 + NOT NULL + 注释里的枚举取值域** → 与 `PRAGMA table_info` 的 `notnull`、与 `sqlite_master` 的 `IN (...)` CHECK **双向**比对 → **可空性 0 分歧** ✅ · **枚举取值域 0 分歧** ✅（含 `jobs.source_kind` 的 `url \| local` 双向）；变异 **BD-M14**（把 `materials.source_captured_at` 改回可空）→ 🔴 红；**BD-M15**（去掉 `jobs.source_kind` 的取值域注释）→ 🔴 红 | 全部符合 ✅ | ✅ **闭环** |
+| **BC5** | **只去掉事务**（保留其余逻辑）→ 必须变红（上轮实测「存活」）；台账里 BA1 那行的订正**属实** | 审计方**自造**变异 **BD-M16**：`takedown_materials` **只**去掉 `BEGIN IMMEDIATE`（保留「先查后改」+ 保留逐条 `rowcount` 检查）→ **5 条红**（`test_the_batch_takedown_is_atomic` + `test_the_batch_takedown_runs_inside_one_transaction` + 另 3 条）✅ → **第五十五轮的「存活」确已变成「红」**；**BD-M17**（只去掉 `ROLLBACK` / `COMMIT`）→ 2 条红 ✅；**BD-M18**（去掉逐条 `rowcount` 检查）→ 1 条红 ✅；**台账订正核验**：`git diff` 里 `AUDIT.md` 只有 **2 处 replace**，都在**实施方自己写的两行**（§7AM 的 BA1 行 + 附录 PP.1 的 BA1 行）；**审计方在 PP.1 里写的那两行**（「请实施方在本附录里逐条填…」/「纪律：…备份式还原 + sha256 校验…」）**原样保留** ✅ | 全部符合 ✅ | ✅ **闭环**（**台账订正属实**） |
+| **BC6** | 过强措辞与 `ORDER BY …, id` 残留**已清** | 审计方**自跑**全文扫描：`services/tool-api/src/tool_api/*.py` + 计划 + README + 实施方案 → 「必须…BEGIN IMMEDIATE / BEGIN IMMEDIATE…必须」的**现行措辞** = **0 处**（命中的 3 处全是**历史整改记录里的引述**）；`db.py` 的 `connect` docstring 已改成「本实现**照用** `BEGIN IMMEDIATE` 作**额外的加锁保险** —— 原子性的关键是那一条 `UPDATE … RETURNING`」✅；计划 §6.2 的领取语句 = `ORDER BY created_at, rowid` ✅ 且带「⚠ **本节记录的是 T19 当时**的实现 —— 次序与加锁口径已由 **BA 批**改」✅；`ORDER BY …, id` 的残留只剩 `materials` / `requests` 的**列表查询**（与领取次序**无关**）与 BA8 台账里对该变异的**引述** | 全部符合 ✅ | ✅ **闭环** |
+| **BC7** | README 指针与**被审对象同轮**；README 其它指针**也都同轮** | 审计方**自写**探针：① README「最新」指针 = **第五十五轮**（= 本轮开轮时的最新轮次）✅；② 指针里的被审对象 = **「BA1 ~ BA9 整改批」** + 编号段 **BC1 ~ BC9**（与 `AUDIT.md` 第五十五轮的真实被审对象**逐字一致**）✅；③ README 里出现的 **34 个** `§x.y` / `§7XX` / `附录 XX` 引用 → **全部**在 `AUDIT.md` 里存在（**0 缺失**）✅ | 全部符合 ✅ | ✅ **闭环** |
+| **BC8** | 计划里**再无**写死的「只 commit、未 push」措辞（自己搜全仓）；改成指针式 | 审计方**自跑**全仓扫描（计划 / README / 实施方案 / AUDIT.md）：「只 commit」/「未 push」/「尚未 push」/「没 push」→ **计划 0 命中** ✅、**README 0 命中** ✅、实施方案 0 命中 ✅；**AUDIT.md 里的命中全部是审计方自己的历史审计原文**（第 10 ~ 54 轮的「只 commit、未 push」记录 —— 那些是**历史记录，必须逐字保留**，不是本轮的残留）→ 计划里原来的 **14 处**已全部改成「**同步状态以 `git log origin/main` 为准**」的**指针式** ✅ | 全部符合 ✅ | ✅ **闭环** |
+| **BC9** | 实施方台账页脚写清「状态列 = 开轮快照」；**审计方 §7AN 的状态列未被改** | ① `git diff` 里 **§7AN 一行都不出现** ✅；② 审计方**自写**切段比对：§7AN 的 **9 行** BC 记录的「状态」列**仍全部**写着「⬜ **待实施方清**」✅（= 开轮快照，未被改写）；③ 审计方在 附录 PP.1 写的那两行**原样保留** ✅；④ §7AP 的页脚 + README 状态段 + 计划头部**都**写明「台账的「状态」列 = 开轮时的快照」✅ | 全部符合 ✅ | ✅ **闭环** |
+
+### 0.74.3.1 BC1 的**逐项拆解**（主机制 ✅ vs 比较并交换 ❌）
+
+| BC1 的判据 | 实施方做了什么 | 审计方实测 | 判定 |
+|---|---|---|---|
+| **① 只写「显式提供」的列** | `update_job` 改成**动态 SET 子句**（未提供的列**根本不进 SQL**） | 探针逐列核 + 抓 SQL：只提供 `progress` → 真实语句 = `UPDATE jobs SET progress = 0.9, updated_at = '…' WHERE id = 'J1'`；`status` / `stage` / `error` **逐列**不变；**API 层**三态各测一遍全对；变异 **BD-M02**（`status` 未提供也写回旧值）→ 🔴 红、**BD-M04**（`error` 同款）→ 🔴 红 | ✅ **真闭环** |
+| **② `status` 的比较并交换** | `WHERE … AND status = <旧值>` + 查 `rowcount` → 0 行抛 `JobConflictError` → API **409** | **窄窗内有牙**：确定性交错 → 恰好一个成功、另一个被拒（`JobConflictError`）；变异 **BD-M01**（去掉 CAS）→ 🔴 红 | ✅（窄窗） |
+| **②′ 「读到旧值的写者不许把别人的推进成果写回旧值」（第五十五轮 BC1 的**原文判据**）** | ——（实现里**没有**这一格） | 探针 **D3**：B 持有**跨调用间隙**的陈旧 `status` → 回写**被接受** → `status` 从 `running` **倒退**到 `queued`；探针 **P2**：随后 `claim_next_job` **又把同一条作业交给第二个 worker**（= **两个 worker 同时持有**）；探针 **R2**：并发的**取消**被 worker 的回写**静默覆盖**成 `done`；**对照组 D4**：`stage` 的同款场景**被拒**（`assert_stage_transition` 的**语义守卫**）→ 说明 `status` 缺的是**语义层**约束，不只是并发窗口 | ❌ **破 → BD1（P2）** |
+| **③ 实施方自己那条守门断言的射程** | `test_a_stale_status_write_back_is_refused`（用 `_PausedReader` 把**函数内部那次读**卡住 → 制造「内部读是陈旧的」） | 变异 **BD-M08b**（把 CAS 的旧值改成「UPDATE 前重读」→ 守卫变**恒真**）→ 🔴 **红**，红的**正是**这条断言 → 它守的是「**CAS 的旧值恰好是那次陈旧读**」这个**机制**，不是「**陈旧回写被拒**」这个**结果**；「调用方持有陈旧值」那一格**没有任何断言** | ❌ **守门留洞** → BD1 的证据 |
+## 0.74.4 审计方**自建**变异矩阵（**18 条有效** → **15 红 / 3 存活**）
+
+**纪律**：备份原始字节 → 写入变异（**字节级**：`decode/encode utf-8` 保留原行尾 —— 仓内 `.py` 是 LF、`.md` 是 CRLF）→ 跑 `pytest services/tool-api/tests -q` → **备份式还原**（**不用** `git checkout -- .`）→ **sha256 三重校验**（备份 == 变异前 == 还原后）。
+**锚点唯一性**：每条变异自带「锚点必须**恰好命中 1 次**」的断言 → 命中 0 次或 2 次即**报错、跳过并如实登记**（第一批有 3 条命中异常 → **当场修正锚点重跑**，见下）。
+**还原完整性**：**全部条目还原后 sha256 与变异前逐字节相同** ✅ → 工作树全程未被污染（跑完后 `git status --short --untracked-files=all` 为空）。
+
+| 变异 | 期望 | 实测 | 含义 |
+|---|---|---|---|
+| **BD-M01** BC1 去掉 `status` 的比较并交换（WHERE 少一个条件） | 🔴 红 | 🔴 **红**（1 failed） | ✅ `status` 的 CAS 在窄窗内有牙 |
+| **BD-M02** BC1 `status` 未提供时也把陈旧旧值写回 | 🔴 红 | 🔴 **红**（2 failed） | ✅ 「只写提供的列」有牙 |
+| **BD-M03** ★ BC1 `progress` 未提供时也把陈旧旧值写回 | 🔴 红 | 🟢 **存活**（73 passed） | ❌ **BD3**：`progress` 这一列**无断言在守** |
+| **BD-M04** BC1 `error` 未提供时也把陈旧旧值写回 | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+| **BD-M05** BC1 `error` 显式 `None` 不再清空（退回「不改」） | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+| **BD-M06** ★ BC1 `updated_at` 不再写 | 🔴 红 | 🟢 **存活**（73 passed） | ❌ **BD3**：`updated_at` **无断言在守**（→ 计划 §6.2 的**崩溃恢复**判据「`updated_at` 超过 5 分钟」失准） |
+| **BD-M07** BC1 去掉 `stage` 的比较并交换（对照组） | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+| **BD-M08b** ★★ BC1 把 CAS 的旧值改成「UPDATE 前重读」（守卫变**恒真**） | 🔴 红 | 🔴 **红**（2 failed，**含 `test_a_stale_status_write_back_is_refused`**） | ❌ **BD1 的核心证据**：实施方那条断言是「**构造出来让守卫触发**」的恒真式自检 —— 它守**机制**，不守**结果** |
+| **BD-M09** ★ BC1 API 层不再把 `JobConflictError` 映射成 409 | 🔴 红 | 🟢 **存活**（73 passed） | ❌ **BD4**：409 映射**无断言在守**（→ 并发冲突会变成 **500**） |
+| **BD-M10** BC2 `REVIEW_FIELDS` 去掉 `version_type` | 🔴 红 | 🔴 **红**（2 failed） | ✅ |
+| **BD-M11** BC2 `review_values` 的 `version_type` 改硬编码（空串不再被拒） | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+| **BD-M12** BC3 去掉 `jobs.source_kind` 的 CHECK | 🔴 红 | 🔴 **红**（2 failed） | ✅ |
+| **BD-M13** BC3 去掉 `materials.stage_rotation` 的 CHECK | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+| **BD-M14** BC4 计划 §6.1 把 `materials.source_captured_at` 改成可空 | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+| **BD-M15** BC4 计划 §6.1 去掉 `jobs.source_kind` 的取值域注释 | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+| **BD-M16** ★★ BC5 **只去掉批量下架的事务**（保留先查后改 + 行数检查） | 🔴 红 | 🔴 **红**（**5 failed**） | ✅ **BC5 已真闭环**（第五十五轮实测的「存活」**确已变成「红」**）→ **台账的订正属实** |
+| **BD-M17** BC5 去掉批量下架的 `ROLLBACK` / `COMMIT` | 🔴 红 | 🔴 **红**（2 failed） | ✅ |
+| **BD-M18** BC5 去掉批量下架逐条的 `rowcount` 检查 | 🔴 红 | 🔴 **红**（1 failed） | ✅ |
+
+> ⚠️ **第一批的 3 条锚点异常（如实登记）**：BD-M15（计划的行尾是 **CRLF**，我最初按 LF 写锚点 → **命中 0 次**）、BD-M16 / BD-M17（`BEGIN IMMEDIATE` / `ROLLBACK` 这两段在 `claim_next_job` 里**也出现** → **命中 2 次**）→ **当场修正锚点**（补足上下文 / 去掉换行）后**重跑**，结果已并入上表（BD-M15 🔴 / BD-M16 🔴 / BD-M17 🔴）。**锚点异常不计入有效条数**。
+> ⚠️ **BD-M19**（= BD-M03 的复核）→ 🟢 **存活**（与 BD-M03 一致）。
+> ⚠️ **3 条存活全部是真洞**（BD3 ×2 + BD4 ×1），审计方**逐条自建了缺失的反例**（见 §0.74.5 的证据栏）—— **不是**「双层防御拆一层」那种解释成立的情况。
+
+## 0.74.5 发现清单（编号段 `BD`）
+
+### **BD1 · P2 · `update_job` 的 `status`「比较并交换」是「函数内窄窗 CAS」→ 对「调用方跨调用间隙持有的陈旧 `status`」零防护 → BC1 的原始后果（同一作业被两个 worker 持有）仍可达；并发的「取消」被静默覆盖**
+
+- **触发条件**：
+  ① **调用方持有跨调用间隙的陈旧 `status`** —— 典型是 worker / 前端在**一次读**之后隔了一段真实时间才回写（例如 worker 领到作业后跑完一段推理，回写时仍按它最初读到的 `status` 决定写什么）；或计划 §6.2 的**崩溃恢复**把 `running` 重置为 `queued` 之后，另一个写者按旧值回写；
+  ② **并发的取消**（计划 §6.2「取消：写 `status='canceled'`」）与 worker 的**终态回写**（`status='done'`）撞在一起。
+- **观察 / 推断的影响**：
+  - ① `status` 从 `running` **倒退**到 `queued` → `claim_next_job` 的 WHERE 是 `status='queued'` → **同一条作业又被交给第二个 worker** → **两个 worker 同时处理同一条作业**（产物互相覆盖 / 阶段错乱 / 同一 `jobs/<job_id>` 目录被两个进程写）；**不报错**（HTTP **200**）；
+  - ② 并发的**取消**被静默覆盖成 `done` → 工具前端显示「已完成」，而用户点的是「取消」；**不报错**；
+  - ③ 崩溃恢复与 worker 的终态回写相撞 → **一条已经完成的作业被重置回 `queued`** → **被重复处理**。
+- **证据**（**审计方自建探针**，全部可复现）：
+  - 探针 `workspace/audit_bc/probe_bc1.py`（**P1 / P2**）与 `probe_bc1b.py`（**D3 / R2 / D4**）——
+    - **D3**：连接 B 先读到 `status='queued'` → 连接 A 把它改成 `running` → B 用**陈旧值**回写 → **被接受** → 最终 `status='queued'`（**倒退**）；探针输出：`✗ P1 stale status write-back rejected: B=succeeded; final status='queued'`；
+    - **P2**：A 用 `claim_next_job` 领走作业（`queued`→`running`）→ B 用陈旧 `status` 回写 → **`claim_next_job` 第二次仍领到了同一条 `W1`**（探针输出：`✗ P2 same job not handed to a second worker: second claim returned={'id': 'W1', ... 'status': 'running' ...}`）→ **两个 worker 同时持有**；
+    - **R2**：A 写 `status='canceled'` → B 用陈旧值写 `status='done'` → **成功** → 最终 `status='done'`（**取消被覆盖**）；
+    - **D4（对照组）**：`stage` 的**同款**场景**被拒**（`StageTransitionError: stage 不许回退`）→ **`stage` 有语义守卫（`assert_stage_transition`），`status` 没有** → 缺口在**语义层**，不在「有没有 CAS」；
+    - **D1（窄窗对照）**：两个写者**真正重叠**时 → 恰好一个成功、另一个 `JobConflictError` → **CAS 确实有牙，但只在那一瞬**；
+  - 变异 **BD-M08b**（把 CAS 的旧值改成「UPDATE 前重读」→ 守卫变恒真）→ 🔴 **红**，红的**正是**实施方自己新写的 `test_a_stale_status_write_back_is_refused` → **那条断言是「构造出来让守卫触发」的恒真式自检**：它守的是「**CAS 的旧值恰好是那次陈旧读**」这个**机制**，不是「**陈旧回写被拒**」这个**结果** → 「调用方持有陈旧值」那一格**没有任何断言**；
+  - **落点**：`services/tool-api/src/tool_api/repository.py`（`update_job` 的 `status` 分支：`where_params.append(current["status"])` —— 旧值取自**函数自己那一刻的读**）；`stages.py`（**有** `assert_stage_transition`，`status` **没有**对应物）。
+- **判据**：
+  - 第五十五轮 **BC1** 的**原文判据**：「本轮 BA4 的口径『**读到旧值的写者不许把别人的推进成果写回旧值**』」；BC1 的标题后果：「并发下 `status` 可从 `running` **倒退**到 `queued` → **同一条作业可被两个 worker 重复领取**」；
+  - `后台工具实施计划.md` §6.2：「**两个 worker 不会领到同一条**」；「**取消**：写 `status='canceled'`，worker 在 stage 边界检查并退出」；「**崩溃恢复**：进程启动时把 `status='running'` 且 `updated_at` 超过 5 分钟的 job **重置为 `queued`**」；
+  - `repository.update_job` 自己的 docstring：「**不许静默覆盖**、**不许把别人的推进成果写回旧值**」—— 实测**这句承诺没有兑现**（自陈与实现不符 = 留痕失真）。
+- **⚠️ 整改时不要走错方向**（审计方的提醒，避免把好代码改坏）：**「`status` 一律不许倒退」是错的守卫** —— 计划 §6.2 的**崩溃恢复**合法地做 `running → queued`。可选的正确方向（**由实施方裁决，审计方不指定**）：
+  - **真 CAS**：让 `update_job` 接受**调用方读到的期望旧值**（如 `expected_status=`），WHERE 用**调用方的旧值**而不是函数自己的读 → 「跨间隙的陈旧写回」当场被拒；或
+  - **语义守卫 + 显式化**：给 `status` 补一个像 `assert_stage_transition` 那样的**状态机**（`queued → running → done/failed/canceled`；`running → queued` **只允许**走一个**显式的崩溃恢复入口**）→ 跨间隙的陈旧写回与被覆盖的取消**都**被拒；或
+  - 两者兼有（**推荐**：真 CAS 守住「谁在什么时候看到的什么」，状态机守住「哪些迁移合法」）。
+- **整改落点**：`services/tool-api/src/tool_api/repository.py`（`update_job` 的 `status` 分支 + `_raise_write_conflict`）· `services/tool-api/src/tool_api/stages.py`（若走状态机路线）· `services/tool-api/src/tool_api/app.py`（若新增入口）· `services/tool-api/tests/test_jobs_api.py`（**补两条结果级反例**：① 调用方持有跨间隙的陈旧 `status` 回写 → **必须被拒**；② 并发的**取消**不许被 worker 的回写覆盖）；`后台工具实施计划.md` §6.2（把「两个 worker 不会领到同一条」「取消」的**守门口径**写死到「**靠哪一层**」）。
+
+### **BD2 · P3 · 计划里**三处**「审核字段必填」清单互不相同，且**没有一处**列「版本类型」→ BC2 的代码整改**没有同步到计划层****
+
+- **触发条件**：照计划里**任何一处**「审核字段必填」清单去实现登记层（或去写文档 / 评审）。
+- **观察 / 推断的影响**：
+  - 照 **2620 行**（T19 实施记录）那份实现 → **缺「获取日期」`source_captured_at`** → **BA2 的病灶原地复活**（登记成功 → 权属链缺一项）；
+  - 照 **4204 行**（§6.1 正文）那份 → **缺「版本类型」`version_type`** → 与仓储层**不一致**（代码更严 → 不产生错数据，但**两层各说各话**：读者以为版本类型不是登记必填）；
+  - 三份清单 + 仓储层 + 红线 = **五处**、**四种**口径 → 「几层各说各话、都不报错」的老病灶。
+- **证据**（审计方**自写**扫描与比对）：
+
+  | 位置 | 列出的字段 | 与红线六项的差 |
+  |---|---|---|
+  | `AGENTS.md` §5 规则 4（**红线**） | 来源 URL / 获取日期 / 授权凭证位置 / 审核人 / 审核日期 / **版本类型**（**六项**） | —— 基准 |
+  | `后台工具实施计划.md:2620`（**T19 实施记录**） | `source_url` / `license` / `license_evidence` / `reviewer` / `reviewed_at`（**五项**） | ❌ **缺 `source_captured_at`** · ❌ 缺 `version_type` · 多出 `license` |
+  | `后台工具实施计划.md:2717`（BA2 整改记录） | `source_url` / `license` / `license_evidence` / **`source_captured_at`** / `reviewer` / `reviewed_at`（**六项**） | ❌ 缺 `version_type` · 多出 `license` |
+  | `后台工具实施计划.md:4204`（**§6.1 正文**） | 同上（**六项**） | ❌ 缺 `version_type` · 多出 `license` |
+  | `repository.REVIEW_FIELDS`（**仓储层**） | 六项 + `license`（**七项**） | ✅ **合规**（`license` 是**额外**的一项，单独拒 `unknown`） |
+- **判据**：`AGENTS.md` **§11 规则 5**（引用红线 / 数据契约的**其他文档**要**同一次变更**中同步）；`AGENTS.md` §5 规则 4 的**六项**；第五十五轮 **BC2** 的落点。
+- **整改落点**：`后台工具实施计划.md` 的 **2620 / 2717 / 4204** 三处「审核字段必填」清单 → 统一成「**红线六项 + `license`（额外项，单独拒未知）**」；**三处都要改**（历史实施记录里的那处可以加一句「⚠ 本节记录的是 T19 当时的口径，现行口径见 §6.1」—— 与 BC6 处理 T19 记录里的次序口径**同款**）；并补一条**守卫**（读 `AGENTS.md` §5 规则 4 的六项 → 与 `REVIEW_FIELDS` 与计划的三处清单**逐项比对**）→ 免得下一轮再漂。
+
+### **BD3 · P3 · 「只写调用方明确提供的列」这条判据**只有三列有断言**（`status` / `error` / `stage`）→ `progress` 与 `updated_at` **无任何断言在守**（变异存活）**
+
+- **触发条件**：以后有人改 `update_job` 的动态 SET 子句时，顺手把 `progress` / `updated_at` 也塞回「读出来再写回去」。
+- **观察 / 推断的影响**：
+  - `progress` 倒退（第五十五轮探针 C3 的现象：0.8 → 0.0）→ 工具前端的进度条**倒退**；
+  - `updated_at` 不再更新 → 计划 §6.2 的**崩溃恢复**判据（「`status='running'` 且 `updated_at` 超过 5 分钟」）**失准** → **全部在跑的作业**都会被误判为僵死 → **批量重置**。
+  - ⚠️ **实现本身当前是对的**（探针实测：只提供 `progress` 时 `progress` 被写、其余列不动；`updated_at` **总是**写）→ 这是**守门留洞**，不是现行缺陷；但「登记了 ≠ 会被验」—— **没有任何断言在守这两列**。
+- **证据**：变异 **BD-M03 / BD-M19**（`progress` 未提供时写回陈旧旧值）→ 🟢 **存活**（**73 passed**）；变异 **BD-M06**（`updated_at` 不再写）→ 🟢 **存活**（**73 passed**）。
+  审计方**自建**的缺失反例（可作为整改时的断言模板）：**只提供 `progress`** → 断言 `status` / `stage` / `error` **逐列**不变 **且** 抓到的 UPDATE 语句里 **`progress` 只在显式提供时出现**、`updated_at` **每次都出现**。
+- **判据**：第五十五轮 **BC1** 的落点「**只写调用方明确提供的列**」（**逐列**成立才算闭环）；第五十五轮 **BC5** 的原话「**登记了 ≠ 会被验**」。
+- **整改落点**：`services/tool-api/tests/test_jobs_api.py`（把 `test_the_update_writes_only_the_columns_that_were_provided` 的断言从「`status` / `error` / `stage` 不在 SQL 里」扩到「**`progress` 也不在**（在另一个参数组合里）」+ 补一条「`updated_at` **总是**在 SQL 里」的断言）。
+
+### **BD4 · P3 · `JobConflictError` → **409** 的 API 映射**无断言在守**（变异存活）**
+
+- **触发条件**：把 `app.py` 里那一段 `if isinstance(exc, repository.JobConflictError):` 删掉 / 改错（重构时最容易顺手删掉的一小段）。
+- **观察 / 推断的影响**：并发冲突从 **409** 变成 **500** → 工具前端**无法区分**「这条作业被别人改过了，请刷新」与「服务端炸了」→ 用户看到一句无意义的「服务器错误」。**不报错**（错的是**语义**，不是状态码本身）。
+- **证据**：变异 **BD-M09**（`if isinstance(exc, repository.JobConflictError):` → `... and False:`）→ 🟢 **存活**（**73 passed**）→ **无任何断言在守**；对照：**BA3** 的同类映射（`sqlite3.IntegrityError` → 409）**有**断言（`test_a_duplicate_key_is_reported_as_a_conflict`）→ 两条**同类**映射**待遇不同**。
+- **判据**：`app.py` 里那段代码自己的注释：「⚠️ **并发冲突也要有语义**（审计 **BC1** · P2）：『拿旧 status 回写』被拒 → **409**（**不是** 500 · **不是**静默覆盖）」；第五十五轮 **BA3** 的口径「同类冲突要有语义 → **409**，**不是** 500」。
+- **整改落点**：`services/tool-api/tests/test_jobs_api.py`（补一条 **API 层**反例：制造一次并发冲突 → 断言 **HTTP 409**（不是 500））。
+
+## 0.74.6 判据核对表（含「实施方登记是否属实」）
+
+| # | 判据 | 审计方实测 | 判定 |
+|---|---|---|---|
+| A1 | **BC1**（上一轮的唯一阻断项）逐条闭环 | 主机制（只写显式提供的列）**真闭环**；「比较并交换」只在窄窗内成立 → **跨间隙的陈旧写回仍被接受** → **两个 worker 仍可能持有同一条作业** | 🚧 **有条件通过** → ❌ **BD1（P2）** |
+| A2 | **BC1 = T20 开工前置**（上一轮的裁决） | 「两个 worker 不会领到同一条」「取消：写 `status='canceled'`」这两条**计划 §6.2 的承诺**在实现里**仍可被破**（探针实测） | ❌ **开工前置未满足** |
+| A3 | **BC2 ~ BC9** 八条闭环 | **八条逐条实测通过**（BC2 六项 / BC3 8 条直插 / BC4 三维守卫 / BC5 只去事务 → **5 条红** / BC6 措辞与残留 / BC7 指针同轮 / BC8 指针式 / BC9 状态列未改） | ✅ **八条闭环** |
+| A4 | 契约零变化（`schema_version` 仍 1） | 受保护面 diff **空**；`schema/material.schema.json` 的 `schema_version` = **`"const": 1`** ✅ | ✅ |
+| A5 | 红线未动（R1 ~ R21 + §4） | `AGENTS.md` diff **空**（整份**一行未动**） | ✅ |
+| A6 | 零新增依赖 / R1 · R2 无冲突 | `uv.lock` / `pyproject.toml` / `package.json` / `pnpm-lock.yaml` diff **空** | ✅ |
+| A7 | 门禁 20 通过 / 2 跳过 / 0 失败；跳过印原因；无 `--passWithNoTests` | 审计方**自己跑**，**逐字一致**；2 条门禁跳过 + 3 条 pytest 跳过**都印了原因**；`--passWithNoTests` 在任何 `package.json` / `check.mjs` 里 **0 命中** | ✅ |
+| A8 | pytest 711 passed / 3 skipped | 审计方**自己跑**，**逐字一致**（warnings 数不写死） | ✅ |
+| A9 | ruff 67 files / All checks passed | 审计方**自己跑**，**逐字一致** | ✅ |
+| A10 | 逐提交可二分 | 审计方**主仓 detached checkout** 重跑：**699 / 703 / 711 / 711 / 711**（各 3 skipped）、树**全干净**、导入**都落在仓内**（`D:\dancetool\services\tool-api\src\tool_api\` + `services\pipeline\src\pipeline\`） | ✅ **逐字一致** |
+| A11 | 实施方自报「9 条变异 → 9 红 / 0 存活」 | 审计方**不复用其脚本**，自建 **18 条有效 → 15 红 / 3 存活**；**3 条存活对应 3 条新的 P3**（BD3 ×2 + BD4）；**BD6 / BC7 ~ BC9 属文档 / 指针层 → 不可变异**（实施方如实登记「不冒充有牙」 ✅） | ⚠️ 数字不可比（口径不同）· **存活是真洞** |
+| A12 | 实施方登记「T20 ~ T25 一条未开工」 | 计划附录 B：**T20 / T20-B1 / T21 ~ T25 全为 `[ ]`**（未开工）；**T18-B3 亦未完成** ✅ | ✅ **属实** |
+| A13 | 登记「并发只到**连接级探针**（**进程级并发未验证**）」 | 属实（本仓无 worker 进程；T20 才开始）；**审计方本轮也只做到连接级**，但**把连接级做到了确定性交错 + 跨间隙两格** → 抓出 **BD1** | ✅ **属实**（范围诚实） |
+| A14 | 登记「未起 uvicorn」 | 属实（审计方**也没有**起过） | ✅ **属实** |
+| A15 | 登记「真实素材未跑 → 门禁 ⑫ 层 2 未验证」 | 属实（**层 2 的 skip 原因已打印**：需要真实源视频 + MediaPipe 权重） | ✅ **属实** |
+| A16 | 登记「⑥-c 未做（依赖 `drawFormation` · T25 未实现）」 | 属实（`drawFormation` 全仓 **0 命中**） | ✅ **属实** |
+| A17 | 登记「`job_logs` / `job_files` 未建表」 | 属实 → 已登记为**未完成**的 **T20-B1**（前向指针守卫实测在守） | ✅ **属实** |
+| A18 | 登记「审计方的复审尚未进行」 | 属实（本轮就是复审） | ✅ **属实** |
+| A19 | 登记「只 commit、未 push」 | **属实**：审计方实测 `git log origin/main -1` = **`943b834`**（= 第五十五轮审计报告那笔）→ 本批 4 个提交**确实未推送** ✅（**与第五十五轮的 BC8 不同**：那次是**已 push 却写着「未 push」**；这次是**真未 push 且已改成指针式**） | ✅ **属实**（且 BC8 已修好） |
+| A20 | **BC5 的台账订正**属实（只改实施方自己写的两行） | `git diff` 里 `AUDIT.md` 只有 **2 处 replace**（§7AM 的 BA1 行 + 附录 PP.1 的 BA1 行）+ **2 处 insert**（§7AP / 附录 QQ.4）；**审计方在 PP.1 里写的那两行原样保留** ✅；**第五十五轮正文 / §7AN / 附录 QQ 逐行未变** ✅ | ✅ **属实** |
+| A21 | **BC9**「审计方 §7AN 的状态列未被改」 | `git diff` 里 §7AN **一行都不出现**；§7AN 的 **9 行**状态列**仍全是**「⬜ 待实施方清」 | ✅ **属实** |
+| A22 | 计划头部 / 附录 B 的「**BC1 已清** → 实施方侧的开工前置**已满足**」 | **与实测不符**（BD1）→ **过度声称** → 记入 **BD1** 的整改项（连带订正措辞） | ⚠️ **过度声称** |
+
+## 0.74.7 本轮**未验证项**（如实登记，不装作审过）
+
+| 项 | 为什么没验 | 影响 |
+|---|---|---|
+| **两个 worker 进程真并发** | T20 才开始做；本仓无 worker | **BD1** 是**连接级**实测（探针用事件栅栏做**确定性**交错 + 跨间隙两格）；**进程级**未验 |
+| **服务真起（uvicorn）** | 审计方**没有**起过 uvicorn；R16 要求只监听回环，起服务会占端口 | `run()` 的**真实绑定**未验（源码级守卫在守） |
+| **真实素材（门禁 ⑫ 层 2）** | 本仓无真实源视频、无 MediaPipe 权重 | **数据侧手性至今无人守**（实施方已如实登记 ✅） |
+| **`job_logs` / `job_files`** | 本棒未建（登记为 T20-B1） | 前向指针已修好 ✅ |
+| **媒体 / 图像类** | 与本棒无关 | —— |
+| **`update_job` 的调用方全集** | 本仓**没有**别的调用方（`tool-web` 全仓 **0 命中** `/api/jobs`）→ 本轮**只能**在**仓储层 / API 层**造探针；**worker 的真实写法要到 T20 才知道** | BD1 的**触发概率**无法评估（但**后果**与触发概率无关） |
+
+## 0.74.8 给实施方的**最小动作清单**
+
+| 优先级 | 编号 | 级别 | 做什么 | 落在哪 | 限期 |
+|---|---|---|---|---|---|
+| **开工前置** | **BD1** | **P2** | 让「**陈旧 `status` 回写**」在**跨调用间隙**这一格也被拒 —— 走**真 CAS**（`update_job` 接受**调用方读到的期望旧值**，WHERE 用**调用方的旧值**）**或**给 `status` 补**语义守卫**（把「崩溃恢复的 `running → queued`」显式化成**独立入口**；**不要**用「status 一律不许倒退」的粗守卫）；补**两条结果级反例**（① 跨间隙的陈旧 `status` 回写 → 必须被拒；② 并发的**取消**不许被 worker 的回写覆盖） | `services/tool-api/src/tool_api/repository.py`（`update_job` 的 `status` 分支 + `_raise_write_conflict`）·（若走状态机路线）`stages.py` · `services/tool-api/tests/test_jobs_api.py` · `后台工具实施计划.md` §6.2（写死「靠哪一层」） | **T20 开工前** |
+| **开工前置** | **BD1 · 附带** | P3 | **订正**计划里「**BC1 已清** → 实施方侧的开工前置**已满足**」的**过度声称**（计划头部 + 附录 B 的 T20 条目）—— 第五十五轮 **BC5** 的台账订正是**范例**：过度声称要**当场改** | `后台工具实施计划.md`（头部 + 附录 B T20 条目） | **T20 开工前** |
+| **P3** | **BD2** | P3 | 计划里**三处**「审核字段必填」清单（**2620 / 2717 / 4204**）统一成「**红线六项 + `license`（额外项）**」；补一条**守卫**（读 `AGENTS.md` §5 规则 4 的六项 → 与 `REVIEW_FIELDS` 与三处清单**逐项比对**） | `后台工具实施计划.md`（2620 / 2717 / 4204）· `services/tool-api/tests/test_plan_contract.py` | T20 批内 |
+| **P3** | **BD3** | P3 | 把「只写显式提供的列」的断言**扩到 `progress`** + 补一条「**`updated_at` 每次都写**」的断言（审计方的缺失反例模板见 §0.74.5） | `services/tool-api/tests/test_jobs_api.py` | T20 批内 |
+| **P3** | **BD4** | P3 | 补一条 **API 层**反例：并发冲突 → **HTTP 409**（不是 500） | `services/tool-api/tests/test_jobs_api.py` | T20 批内 |
+| **记录** | —— | —— | 实施方的执行记录填进 `AUDIT.md`（**第五十六轮留给实施方的空位** = 本轮报告末尾的「附录 RR.6」）；**不许**改审计方写的任何一行 | `AUDIT.md` 附录 RR.6 | 下一轮前 |
+
+> ⚠️ **不需要重做的部分**（避免返工）：**BC1 的主机制**（「只写调用方明确提供的列」）**真闭环**（审计方实测）—— **不要**把它推倒重来；**BC2 ~ BC9 八条**全部真闭环 —— **不要**再动。
+
+## 0.74.9 落点表（本轮发现的落点汇总）
+
+| 编号 | 分级 | 落点（文件 · 节 / 行） | 判据来源 |
+|---|---|---|---|
+| **BD1** | **P2** | `services/tool-api/src/tool_api/repository.py`（`update_job` 的 `status` 分支：`where_params.append(current["status"])` · `_raise_write_conflict`）· `services/tool-api/src/tool_api/stages.py`（`status` **无**对应于 `assert_stage_transition` 的语义守卫）· `services/tool-api/tests/test_jobs_api.py` · `后台工具实施计划.md` §6.2（「两个 worker 不会领到同一条」/「取消」/「崩溃恢复」） | 第五十五轮 BC1 的**原文判据** · 计划 §6.2 的三条承诺 |
+| **BD2** | P3 | `后台工具实施计划.md:2620` · `:2717` · `:4204`（三处「审核字段必填」清单）· `services/tool-api/tests/test_plan_contract.py`（新增守卫） | `AGENTS.md` §5 规则 4 的六项 · §11 规则 5 |
+| **BD3** | P3 | `services/tool-api/tests/test_jobs_api.py`（`test_the_update_writes_only_the_columns_that_were_provided` 的断言维度） | 第五十五轮 BC1 的落点 · 「登记了 ≠ 会被验」 |
+| **BD4** | P3 | `services/tool-api/src/tool_api/app.py`（`_http_error` 的 `JobConflictError` → 409 映射）· `services/tool-api/tests/test_jobs_api.py` | `app.py` 的自陈 · BA3 的同类口径 |
+
+## 7AQ 本轮**未清项台账**（第五十六轮 · 编号段 `BD` · 2026-12-28）
+
+> 📌 **本节由审计方创建**（第五十六轮）。**第五十五轮的审计方台账**在 **§7AN**（本节**不覆盖**它 —— 审计方的原文**一字未改**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「**审计方判了什么**」；**实施方的闭环动作**另记（第五十五轮的先例：实施方写 §7AP / 附录 QQ.4）。
+
+| 编号 | 级别 | 判据 | 审计方实测 | 状态 |
+|---|---|---|---|---|
+| **BC1** | **P2** | `update_job` 只写显式提供的列 + `status` / `stage` 走比较并交换 | 主机制 ✅ **真闭环**；「比较并交换」**只在窄窗内**成立 → **跨间隙的陈旧写回仍被接受** → **两个 worker 仍可能持有同一条作业** + **取消被静默覆盖** | 🚧 **有条件通过**（残留 **BD1**） |
+| **BC2** | P3 | 版本类型进仓储层必填（六项逐项） | ✅ **真闭环**（六项逐项实测 + 2 条变异红）；⚠️ **计划层三处清单未同步** → **BD2** | ✅ **已清**（附带 **BD2**） |
+| **BC3** | P3 | 两条受控列补 CHECK | ✅ **真闭环**（8/8 直插被拒 + 2 条变异红） | ✅ **已清** |
+| **BC4** | P3 | 守卫加「可空性 + 取值域」两维 | ✅ **真闭环**（审计方自写解析双向比对 0 分歧 + 2 条变异红） | ✅ **已清** |
+| **BC5** | P3 | 事务层有人守 + 台账订正 | ✅ **真闭环**（**只去掉事务 → 5 条红** = 上一轮的「存活」已变「红」）+ **台账订正属实** | ✅ **已清** |
+| **BC6** | P3 | 过强措辞 + `ORDER BY …, id` 残留清零 | ✅ **真闭环**（全文扫描 0 处现行残留） | ✅ **已清** |
+| **BC7** | P3 | README 指针与被审对象同轮 | ✅ **真闭环**（「最新」= 第五十五轮 + 被审对象逐字一致 + 34 个 §-引用全部存在） | ✅ **已清** |
+| **BC8** | P3 | 同步状态改成指针式 | ✅ **真闭环**（计划 / README 里「只 commit、未 push」**0 命中**） | ✅ **已清** |
+| **BC9** | P3 | 台账口径写清 + §7AN 状态列未被改 | ✅ **真闭环**（§7AN **一行未改** + 9 行状态列仍是开轮快照 + 页脚已写明） | ✅ **已清** |
+| **BD1** | **P2** | `status` 的比较并交换要挡住**跨调用间隙**的陈旧写回 | ❌ **破**（D3 / P2 / R2 探针 + 变异 BD-M08b） | ⬜ **待实施方清** |
+| **BD2** | P3 | 计划三处「审核字段必填」清单与红线六项一致 | ❌ **破**（2620 缺 `source_captured_at`；2717 / 4204 缺 `version_type`） | ⬜ **待实施方清** |
+| **BD3** | P3 | 「只写显式提供的列」**逐列**有断言 | ❌ **破**（`progress` / `updated_at` 两条变异存活） | ⬜ **待实施方清** |
+| **BD4** | P3 | `JobConflictError` → **409** 有断言 | ❌ **破**（变异存活） | ⬜ **待实施方清** |
+
+> 📌 **页脚 · 复述上一轮（第五十五轮）的闭环结论**（审计 **BC9** 的落点：**审计方**在**新一轮台账的页脚**复述上一轮的闭环结论）：
+> **第五十五轮的 BC1 ~ BC9 九条已由实施方于 2026-12-28 落地**；其中 **BC2 ~ BC9 八条经本轮审计方独立实测**（逐条自造反例 + 18 条自建变异）**判定为真闭环** ✅；**BC1 的主机制（「只写调用方明确提供的列」）亦判定为真闭环** ✅ —— **但 BC1 的「比较并交换」只兑现了一半**（**跨调用间隙的陈旧 `status` 回写仍被接受**）→ **残留 BD1（P2）**，**T20 不得开工**。
+> ⚠️ **§7AN 的「状态」列仍写着「⬜ 待实施方清」** —— 那是**审计方自己**的台账，**本节不覆盖它**（历轮先例：§7AL / §7AJ / §7AN 同）。**闭环结论看本节 + 审计方正文（§0.74）+ 实施方自己的闭环台账**。
+
+## 附录 RR：**第五十六轮 · 审计方实测台账**（BC1 ~ BC9 整改批 · 2026-12-28）
+
+### RR.1 审计方**自建**的工具与纪律
+
+| 项 | 审计方实测 |
+|---|---|
+| 探针目录 | `workspace/audit_bc/`（已 gitignore；**交付前清理**）—— **不复用**实施方的 `services/tool-api/tests/*` 助手，也**不复用** `workspace/mut_bc*.py` / `workspace/probe_ptr2.py` 等任何脚本 |
+| 探针清单 | `probe_bc1.py`（BC1 主机制 + 并发两格 + 逐列）· `probe_bc1b.py`（确定性交错 + API 层可达性）· `probe_bc23.py`（BC1 残留 + BC2 六项 + BC3 直插）· `probe_hist.py` / `probe_hist2.py`（`AUDIT.md` 历史切段 + README 指针 + 计划 §6.1 三维度）· `mut_matrix.py` / `mut_matrix2.py`（18 条自建变异） |
+| 变异纪律 | 备份原始字节 → **字节级**写入（`decode/encode utf-8` → **保留原行尾**：仓内 `.py` = LF、`.md` = CRLF）→ 跑 pytest → **备份式还原**（**不用** `git checkout -- .`）→ **sha256 三重校验**（备份 == 变异前 == 还原后）→ **全部条目还原校验通过** ✅ |
+| 锚点纪律 | 每条变异自带「锚点**恰好命中 1 次**」的断言 → 命中 0 次 / 2 次即**报错、跳过并如实登记**（第一批 3 条命中异常 → **当场修正锚点重跑**，不计入有效条数） |
+| 缓存纪律 | `PYTHONDONTWRITEBYTECODE=1` + 依赖 **mtime 失效**（**不执行任何删除命令** —— 本机安全策略禁止永久删除） |
+| 逐提交二分 | **主仓 detached checkout**（**不用 junction** 补 `node_modules`）→ 跑 `pytest -q` → **断言导入来自仓内** → 回到 `feat/t16-formation`（跑完后树**全干净**、HEAD = `4de3033`） |
+| 只读边界 | **未改** `services/**` · `packages/**` · `tool-web/**` · `scripts/**` · `schema/**` · `fixtures/**` · 规格正文 · `AGENTS.md` · `README.md` · 计划正文（**除头部指针一句**）；**只写** `AUDIT.md` + 探针 |
+
+### RR.2 本轮**逐条实测**的数值（审计方自己跑）
+
+| 项 | 审计方实测 |
+|---|---|
+| `uv run pytest -q -rs` | **711 passed, 3 skipped**（21.81 s）· 3 条 skip **均打印原因** |
+| `node scripts/check.mjs` | **20 通过 / 2 跳过 / 0 失败**（exit 0）· 2 条跳过**均印原因** |
+| `uv run ruff format --check services scripts` | **67 files already formatted** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| 逐提交二分 | `943b834` → **699** · `d7cbfd7` → **703** · `a79303a` → **711** · `1ef6ad3` → **711** · `4de3033` → **711**（各 **3 skipped**）· 树**全干净** · 导入全落 `D:\dancetool\services\…` |
+| 审计方自建变异 | **18 条有效 → 15 红 / 3 存活**（另 3 条锚点异常 → 已修正重跑） |
+| 受保护面 diff | `schema` · `packages/material/src` · `packages/material/fixtures` · `services/pipeline/src/pipeline/generated` · `uv.lock` · `AGENTS.md` · `pnpm-lock.yaml` → **空** |
+| `schema_version` | **`"const": 1`** ✅ |
+| `AUDIT.md` 与基线的差异块 | **4 块**（`replace` ×2 + `insert` ×2）· 第五十 ~ 五十四轮（除实施方自建的两节）**逐行未变** · 第五十五轮正文**逐行未变** · §7AN**逐行未变** · 附录 QQ**逐行未变** · U+FFFD **2 枚** · 行尾全 CRLF |
+| 计划附录 B 任务状态 | **T20 / T20-B1 / T21 ~ T25 全为 `[ ]`**（未开工）· T18-B3 未完成 |
+| `git log origin/main -1` | **`943b834`**（= 第五十五轮审计报告那笔）→ 本批 4 个提交**未推送** ✅ |
+
+### RR.3 探针的**关键输出**（可复现）
+
+**BC1 主机制（✅ 真闭环）**：
+
+```
+✓ P3 only-progress -> status unchanged: status='running'
+✓ P3 only-progress -> stage unchanged: stage='decoded'
+✓ P3 only-progress -> error unchanged: error='boom'
+✓ P4 column-level SET (no status/stage/error):
+      SQL="UPDATE jobs SET progress = 0.9, updated_at = '2026-01-01T01:00:00Z' WHERE id = 'J1'"
+-- P5 SET clauses per argument combo --
+    stage=decoded              -> SET … SET stage = 'decoded', updated_at = '…' WHERE id = 'J' AND stage = 'imported'
+    status=running             -> SET … SET status = 'running', updated_at = '…' WHERE id = 'J' AND status = 'queued'
+    progress=0.5               -> SET … SET progress = 0.5, updated_at = '…' WHERE id = 'J'
+    error='x'                  -> SET … SET error = 'x', updated_at = '…' WHERE id = 'J'
+    error=None(explicit clear) -> SET … SET error = NULL, updated_at = '…' WHERE id = 'J'
+    none given                 -> SET … SET updated_at = '…' WHERE id = 'J'
+```
+
+**BC1 的残留（❌ BD1）**：
+
+```
+✗ D3 调用方持有陈旧 status -> 显式回写被拒: B=成功; status='queued'
+✗ P2 stale status write-back rejected (status must not fall back to queued): B=成功; status='queued'
+✗ P2 same job not handed to a second worker: second claim returned={'id': 'W1', … 'status': 'running', …}
+✗ R2 并发的取消不许被 worker 的回写覆盖: worker=成功; status='done'
+✓ D1 真并发（确定性交错）-> 恰好一个成功、另一个被拒:
+      err={'a': "JobConflictError: 并发冲突：作业 D1 的 status 已被别的写者改动…"}
+✓ D4 对照组：调用方持有陈旧 stage -> 回写被拒:
+      B=被拒(StageTransitionError: stage 不许回退：'decoded' → 'imported'…); stage='decoded'
+```
+
+**BD1 的守门留洞（变异 BD-M08b）**：
+
+```
+BD-M08b | BC1 把 CAS 的旧值改成「UPDATE 前重读」（守卫变恒真）
+      -> RED | 2 failed, 71 passed
+      FAILED …::test_two_concurrent_stage_writers_leave_exactly_one_winner
+      FAILED …::test_a_stale_status_write_back_is_refused
+```
+
+**BC2（✅）**：
+
+```
+✓ BC2 来源 URL 空串 -> 被拒: 被拒: 审核字段缺失：source_url（AGENTS.md §5 规则 4 → 拒绝登记）
+✓ BC2 获取日期 空串 -> 被拒: 被拒: 审核字段缺失：source_captured_at（…）
+✓ BC2 授权凭证位置 空串 -> 被拒: 被拒: 审核字段缺失：license_evidence（…）
+✓ BC2 审核人 空串 -> 被拒: 被拒: 审核字段缺失：reviewer（…）
+✓ BC2 审核日期 空串 -> 被拒: 被拒: 审核字段缺失：reviewed_at（…）
+✓ BC2 版本类型 空串 -> 被拒: 被拒: 审核字段缺失：version_type（…）
+✓ BC2 附加项 license=unknown -> 被拒
+```
+
+**BC3（✅ 8/8）**：
+
+```
+✓ BC3 jobs.source_kind 直插 -> 被拒
+✓ BC3 materials.stage_rotation(高) 直插 -> 被拒
+✓ BC3 materials.stage_rotation(负) 直插 -> 被拒
+✓ BC3 jobs.queue / jobs.status / jobs.stage / jobs.progress / materials.status 直插 -> 被拒
+```
+
+**BC4（✅ 审计方自写解析）**：
+
+```
+✓ C1 计划 §6.1 ↔ 代码 可空性逐列一致（四张表）
+✓ C2 计划 §6.1 ↔ 代码 枚举取值域双向一致
+```
+
+**BD2（❌ 计划三处清单）**：
+
+```
+✗ D1 计划 §6.1 的「审核字段必填」清单 = AGENTS.md §5 规则 4 的六项:
+      计划列了 ['license','license_evidence','reviewed_at','reviewer','source_url','source_captured_at']
+      缺 ['version_type']；多出 ['license']
+   （审计方另行扫到 计划:2620 的 T19 实施记录那份 = 5 项，**缺 source_captured_at**）
+✓ D2 仓储层 REVIEW_FIELDS ⊇ 红线六项:
+      REVIEW_FIELDS=['license','license_evidence','reviewed_at','reviewer','source_captured_at','source_url','version_type']
+```
+
+**历史 / 指针（✅）**：
+
+```
+✓ H4 第五十 ~ 五十四轮（除实施方自建的 §7AM / 附录 PP.1）逐行未变: 差异 0 处
+✓ H5 第五十五轮正文（§0.73.1 ~ §0.73.10）逐行未变
+✓ H10 审计方在附录 PP.1 写的那两行原样保留: 缺失=[]
+✓ H11 §7AN 的 BC 行「状态」列仍是开轮快照（⬜ 待实施方清）: 9 行；全部含「待实施方清」=True
+✓ H8 U+FFFD 仍为基线那 2 枚: base=2 cur=2
+✓ H9 当前文件行尾全 CRLF: CRLF=14821 LF=14821
+✓ B1 README 引用的章节在 AUDIT.md 里都存在: 检查 34 个引用；缺失=[]
+✓ B2 README「最新」指针 = 第五十五轮
+✓ B3 README 指针的被审对象 = 第五十五轮的真实被审对象
+```
+
+### RR.4 变异矩阵全表（**18 条有效 · 15 红 / 3 存活**）
+
+见 §0.74.4 的表（逐条含：期望 / 实测 / 失败用例名 / sha256 三重校验结果）。
+**3 条存活** = **BD-M03**（`progress` 未提供也写回旧值）· **BD-M06**（`updated_at` 不再写）· **BD-M09**（409 映射失效）→ 分别对应 **BD3 ×2** 与 **BD4**。
+
+### RR.5 `AUDIT.md` 历史原文的**字节级**核对
+
+- 与基线 `943b834` 的文件做**行级 difflib**（归一化 CRLF/LF）→ **4 个差异块**：`replace` ×2（§7AM 的 BA1 行 / 附录 PP.1 的 BA1 行 —— **两处都在实施方自己写的节里**）+ `insert` ×2（§7AP / 附录 QQ.4 —— **实施方自建的新节**）；
+- 第五十 ~ 五十四轮（除实施方自建的 §7AM / 附录 PP.1）**逐行未变（差异 0 处）**；第五十五轮正文（§0.73.1 ~ §0.73.10）**逐行未变**；**§7AN 逐行未变**；**附录 QQ 逐行未变**；
+- 审计方在附录 PP.1 写的那两行（「请实施方在本附录里逐条填…」/「纪律：…备份式还原 + sha256 校验…」）**原样保留** ✅；
+- **U+FFFD 仍为基线那 2 枚**（未增未减）✅；当前文件**行尾全 CRLF** ✅。
+
+### RR.6 实施方执行记录（第五十六轮 · **BD1 ~ BD4** · **待实施方填写**）
+
+> 📌 **本附录由实施方填写**（第五十六轮的整改批次）。**审计方**的第五十六轮台账与实测台账在 **§7AQ** / **附录 RR.1 ~ RR.5**（**原文一字未改**）。
+> **纪律**（沿用附录 PP.1 / QQ.4 的）：**不许**用「已加断言」代替「**加了断言 + 给了反例 + 反例确实变红**」；
+> **不许**把「还原」写成「`git checkout -- .`」→ **备份式还原 + sha256 校验**（审计 **AY6** 已定稿）。
+
+| 编号 | 落点（文件 · 行） | 断言 / 反例名 | 反例是否真的变红 | 实测输出 | 状态 |
+|---|---|---|---|---|---|
+| **BD1** | | | | | ⬜ |
+| **BD2** | | | | | ⬜ |
+| **BD3** | | | | | ⬜ |
+| **BD4** | | | | | ⬜ |
+
+---
+
+## 本报告结尾 · 施工指令（第五十六轮）
+
+**❌ 不通过 —— T20 不得开工。**
+
+- **BC1 ~ BC9** 九条：**八条真闭环 + BC1 的主机制真闭环**（实施方**不需要**重做）；
+- **但残留 1 条 P2**（**BD1**：`status` 的「比较并交换」只挡住**函数内那一瞬** → **跨调用间隙的陈旧 `status` 回写仍被接受** → **同一作业仍可被两个 worker 持有** + **并发的取消被静默覆盖**）→ **T20 的开工前置未满足**；
+- 另开 **3 条 P3**（**BD2** 计划三处「审核字段必填」清单漂移 · **BD3** `progress` / `updated_at` 无断言在守 · **BD4** 409 映射无断言在守）；
+- **动作清单**：见 §0.74.8（**BD1 + 其附带措辞订正 = T20 开工前**；BD2 ~ BD4 = T20 批内）；
+- 整改后请把执行记录填进 **附录 RR.6**，并**只 commit、未 push**（推送与发布由项目作者做 —— `AGENTS.md` §7.2）→ **审计方下一轮复审**。
