@@ -49,6 +49,7 @@ from pipeline.store import SourceLeakError, Workspace
 from source_guards import (
     ROTATION_PATTERN,
     assert_no_identifier_matching,
+    assert_no_imported_module,
     assert_no_rotation_entry,
     module_identifiers,
     module_string_constants_normalized,
@@ -377,17 +378,35 @@ def test_write_pose_job_writes_a_job_side_record(tmp_path: Path) -> None:
 def test_pose_does_not_read_the_beat_products() -> None:
     """**T13 不读 `beats.py` 的任何产物**（审计 §7V.2 第 10 / 11 条）。
 
-    判据只看**导入语句**（散文里出现「节拍」是合法的）→ `from pipeline import beats`
-    与 `from pipeline.beats import ...` 都会被抓出来。
+    ⚠️ **AST 级**（第四十八轮 **AU3**）：原先的判据是**行前缀匹配**
+    （「取以 import / from 开头的行 → 看里面有没有 'beats'」）→ **多行**写法
+    `from pipeline import (\n    beats,\n)` **整条绕过** → 守卫失明
+    （审计实测：`pose.py` 改多行导入 → **全套用例全绿**）。
+    → 现在按**导入的语法节点**（`ast.Import` / `ast.ImportFrom`）判定。
+
+    **若把这条退回「逐行前缀匹配」**，下面那条反例立刻变红。
     """
     for name in ("pose.py", "joints.py"):
+        assert_no_imported_module(SRC_DIR / name, "beats", f"{name} 不该依赖 beats 产物")
         text = (SRC_DIR / name).read_text(encoding="utf-8")
-        imports = [
-            line for line in text.splitlines() if line.strip().startswith(("import ", "from "))
-        ]
-        assert not any("beats" in line for line in imports), f"{name} 不该依赖 beats 产物"
         assert "downbeats" not in text, f"{name} 不该读 downbeats 检测值"
         assert "drift_markers" not in text, f"{name} 不该读 drift_markers"
+
+
+def test_the_beat_import_guard_catches_the_multi_line_form_in_pose(tmp_path: Path) -> None:
+    """**AU3 反例**：`pose.py` 改成**多行**导入节拍产物 → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **AU-M32**）：多行 `from pipeline import (beats,)` → **全套用例全绿**
+    （变异存活）。
+
+    **若把守卫退回「逐行前缀匹配」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "pose.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "pose_mutated.py"
+    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_imported_module(mutated, "beats", "pose.py 不该依赖 beats 产物")
 
 
 def test_pose_does_not_implement_stage_rotation() -> None:

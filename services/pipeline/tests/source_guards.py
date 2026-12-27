@@ -32,6 +32,10 @@
   （第四十六轮 **AS9** 的加固）—— 精确匹配对**大小写敏感** →
   `RunningMode['Image']` 这类**大小写变体**能绕过；归一之后仍**不误报**
   docstring 里的「IMAGE 模式」。
+* `module_definitions` / `assert_only_expected_definitions` 是**全量白名单**
+  （第四十八轮 **AU4 / AU5** 的整改）—— 词表类守卫是**封闭枚举** →
+  **词表外**的改名（`orient_root` / `mark_bad`）**整条绕过**；
+  白名单与「叫什么」**无关** → 多一个模块层定义就红。
 """
 
 from __future__ import annotations
@@ -48,6 +52,8 @@ __all__ = [
     "assert_no_identifier_matching",
     "assert_no_imported_module",
     "assert_no_rotation_entry",
+    "assert_only_expected_definitions",
+    "module_definitions",
     "module_identifiers",
     "module_imported_names",
     "module_string_constants",
@@ -269,3 +275,44 @@ def assert_no_rotation_entry(module: ModuleType, reason: str) -> None:
         if re.search(ROTATION_PATTERN, name, re.IGNORECASE)
     )
     assert hits == [], f"{reason}：{module.__name__} 的公开 API 里出现了 {hits}"
+
+
+def module_definitions(path: Path) -> set[str]:
+    """模块里**定义**的函数 / 类名（**AST 级** · **模块层**）。
+
+    ⚠️ **为什么要它**（第四十八轮 **AU4 / AU5**）：词表类守卫（「名字里含 `rotat`」
+    「名字里含 `reprocess`」）**是封闭枚举** → **词表外**的改名（`orient_root` /
+    `mark_bad`）**整条绕过** → 「不许旋」「不许越界」这两条边界**只挡公开面**。
+    → 本函数给出**与叫什么无关**的判据：**模块层**多出一个函数 / 类 → 就红。
+
+    ⚠️ **只看模块层**（`tree.body` 的直接子节点）→ 类里的方法**不算**「模块的定义」
+    （方法名不是模块的对外入口）。
+
+    :param path: 源码文件路径
+    :returns: 模块层定义的名字集合（函数名 + 类名，**含私有**）
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+    return names
+
+
+def assert_only_expected_definitions(path: Path, allowed: frozenset[str], reason: str) -> None:
+    """断言模块里定义的函数 / 类名**恰好**是允许名单里的那些（**多一个就红**）。
+
+    ⚠️ **这是「全量白名单」**（第四十八轮 **AU5** 给的两条路里更贴的那条）：
+    与「叫什么名字」**无关** → 词表外的改名（`mark_bad` / `orient_root`）**也躲不掉**。
+    ⚠️ **两个方向都查**：多出来的（越界入口）→ 红；少掉的（名单过期）→ 也红
+    （防止有人把守卫改成「只查子集」而无人察觉）。
+
+    :param path: 源码文件路径
+    :param allowed: 允许出现的定义名集合（**恰好**，不多不少）
+    :param reason: 断言失败时的说明
+    """
+    found = module_definitions(path)
+    extra = sorted(found - set(allowed))
+    missing = sorted(set(allowed) - found)
+    assert extra == [], f"{reason}：{path.name} 里出现了不在允许名单里的定义 {extra}"
+    assert missing == [], f"{reason}：{path.name} 里允许名单里的定义不见了 {missing}"

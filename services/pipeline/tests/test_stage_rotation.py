@@ -16,10 +16,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
+import sys
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from pipeline.facing import facing_to_points
@@ -74,6 +77,34 @@ def _world_frame(
             point = positions["r_shoulder" if name == "l_shoulder" else "l_shoulder"]
         frame.append((point[0] + root[0], point[1] + HIP_HEIGHT_M, point[2] + root[2]))
     return tuple(frame)
+
+
+def _load_mutated_stage_rotation(tmp_path: Path, *, name: str, old: str, new: str) -> ModuleType:
+    """把 `stage_rotation.py` 的源码改一处后**当作独立模块**加载（= **坏版本**）。
+
+    ⚠️ **为什么要真加载**：断言写在**坏版本**上才算「真能触发它的反例」——
+    只在测试里手算一个「坏结果」是**自证**（用的是同一份期望值）。
+
+    :param tmp_path: 临时目录（写变异副本）
+    :param name: 变异模块的模块名（**必须唯一** → 不能与真模块同名）
+    :param old: 待替换的源码片段（**必须存在**）
+    :param new: 替换成的源码片段
+    :returns: 变异后的模块对象
+    """
+    source = (SRC_DIR / "stage_rotation.py").read_text(encoding="utf-8")
+    assert old in source, f"待变异的源码片段不存在：{old!r}"
+    mutated_path = tmp_path / f"{name}.py"
+    mutated_path.write_text(source.replace(old, new), encoding="utf-8")
+
+    spec = importlib.util.spec_from_file_location(name, mutated_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        del sys.modules[name]
+    return module
 
 
 def _forward(world_frame: tuple[WorldJoint, ...]) -> Vec3:
@@ -198,6 +229,55 @@ def test_every_joint_is_rotated_not_only_the_root() -> None:
         assert rotated[index][2] == pytest.approx(-point[2], abs=1e-12), name
 
 
+def test_the_root_of_the_aligned_segment_is_rotated_as_well() -> None:
+    """**「施加对象 = 整帧」的 root 那一半**：root **必须**跟着旋（**手算**期望）。
+
+    ⚠️ **第四十八轮 AU1**：原先这条约束**没有任何反例在守** —— 不变式 ⑧ 只看肩 + facing，
+    **根本不看 root** → 把 `apply_stage_rotation` 的 roots 改成「不旋」**全套用例照样全绿**
+    → 走位（root）与身体（关节）**不同向** → 俯视队形图里「人」与「箭头」打架，**不报错**。
+
+    **若把 `apply_stage_rotation` 的 roots 换成「不旋」的版本**，这条立刻变红。
+    """
+    material = _world_frame()
+    root = (1.0, 0.0, -2.0)
+
+    aligned = apply_stage_rotation(
+        world_frames=[material], roots=[root], facings=[0.0], radians=math.pi / 2
+    )
+
+    # 手算（θ = π/2 → cosθ = 0、sinθ = 1）：
+    #   x' = x·cosθ + z·sinθ = 1.0 × 0 + (−2.0) × 1 = −2.0
+    #   z' = z·cosθ − x·sinθ = (−2.0) × 0 − 1.0 × 1 = −1.0
+    assert aligned.roots[0] == pytest.approx((-2.0, 0.0, -1.0), abs=1e-12)
+    # 负控制：「不旋」的坏结果必须与期望**不同**（否则这条断言没有牙）
+    assert root != pytest.approx((-2.0, 0.0, -1.0), abs=1e-12)
+
+
+def test_the_root_guard_catches_a_version_that_does_not_rotate_the_root(tmp_path: Path) -> None:
+    """**AU1 反例（真加载坏版本）**：roots **不旋** → 上面那条断言**必须红**。
+
+    ⚠️ **不是自证**：这里加载的是**真的被改坏的模块**（`rotated_roots = tuple(roots)`）
+    → 它的 roots 与手算期望**不等** → 断言**有牙**。
+
+    **若把 `apply_stage_rotation` 的 roots 换成「不旋」的版本**，这条立刻变红。
+    """
+    mutated = _load_mutated_stage_rotation(
+        tmp_path,
+        name="pipeline_stage_rotation_without_root_rotation",
+        old="    rotated_roots = tuple(rotate_root_point(root, angle) for root in roots)",
+        new="    rotated_roots = tuple(roots)",
+    )
+
+    aligned = mutated.apply_stage_rotation(
+        world_frames=[_world_frame()],
+        roots=[(1.0, 0.0, -2.0)],
+        facings=[0.0],
+        radians=math.pi / 2,
+    )
+
+    assert aligned.roots[0] != pytest.approx((-2.0, 0.0, -1.0), abs=1e-12)
+
+
 def test_the_body_and_the_facing_stay_consistent_after_the_alignment() -> None:
     """**背面机位**（方案 §5.5.1 单测 ④）：**身体方向**与 `facing` **同向**。
 
@@ -297,10 +377,15 @@ def test_the_root_track_is_rotated_as_well() -> None:
         roots=[(1.0, 0.0), (0.0, 2.0)],
         facings=[0.0, math.pi / 2],
         source=MANUAL_SOURCE,
+        # ⚠️ **非零**（第四十八轮 **AU2**）：原先用默认的 `start_index = 0` →
+        # 断言退化成 `0 == 0` → **恒真断言**（断言在，但不咬）。
+        start_index=30,
     )
     rotated = rotate_root_track(track, math.pi / 2)
 
     assert rotated.member_id == track.member_id
+    # ⚠️ **全局帧基准**（`AGENTS.md` §3.3）：旋转**不改变**帧号 → 必须是 **30**（不是 0）
+    assert rotated.start_index == 30
     assert rotated.start_index == track.start_index
     assert rotated.source == track.source
     assert len(rotated.samples) == len(track.samples)
@@ -313,6 +398,80 @@ def test_the_root_track_is_rotated_as_well() -> None:
     assert rotated.samples[1].x == pytest.approx(2.0, abs=1e-12)
     assert rotated.samples[1].z == pytest.approx(0.0, abs=1e-12)
     assert rotated.samples[1].facing == pytest.approx(math.pi, abs=1e-12)
+
+
+def test_the_root_track_keeps_its_warnings_after_the_rotation() -> None:
+    """**降级告警原样保留**：旋转**不许**把 `warnings` 静默丢掉（**不许**静默通过）。
+
+    ⚠️ **第四十八轮 AU2**：`rotate_root_track` 的 `warnings` **零断言** →
+    把它改成 `warnings=()` **全套用例照样全绿** → 旋转后的走位轨**可以静默丢掉降级告警**
+    → 「朝向无法解算」这件事**消失得无声无息**。
+
+    **若把 `rotate_root_track` 的 `warnings` 改成 `()`**，这条立刻变红。
+    """
+    track = build_root_track(
+        member_id="center",
+        roots=[(1.0, 0.0), (0.0, 2.0)],
+        facings=[0.0, None],  # 第二帧的朝向**无法解算** → 必然产生一条告警
+        source=MANUAL_SOURCE,
+        start_index=30,
+    )
+    assert track.warnings, "样本必须真的带一条告警（否则下面的断言是恒真的）"
+    assert track.warnings[0].code == "facing_unavailable"
+
+    rotated = rotate_root_track(track, math.pi / 2)
+
+    assert rotated.warnings == track.warnings
+    assert rotated.warnings[0].code == "facing_unavailable"
+    assert rotated.warnings[0].frame_indices == track.warnings[0].frame_indices
+
+
+def test_the_root_track_guards_catch_a_version_that_drops_the_start_index(tmp_path: Path) -> None:
+    """**AU2 反例（真加载坏版本）**：丢掉 `start_index` → 断言**必须红**。
+
+    **若把 `rotate_root_track` 的 `start_index` 改成 `0`**，这条立刻变红。
+    """
+    mutated = _load_mutated_stage_rotation(
+        tmp_path,
+        name="pipeline_stage_rotation_without_start_index",
+        old="        start_index=track.start_index,",
+        new="        start_index=0,",
+    )
+    track = build_root_track(
+        member_id="center",
+        roots=[(1.0, 0.0), (0.0, 2.0)],
+        facings=[0.0, math.pi / 2],
+        source=MANUAL_SOURCE,
+        start_index=30,
+    )
+
+    rotated = mutated.rotate_root_track(track, math.pi / 2)
+
+    assert rotated.start_index != 30
+
+
+def test_the_root_track_guards_catch_a_version_that_drops_the_warnings(tmp_path: Path) -> None:
+    """**AU2 反例（真加载坏版本）**：丢掉 `warnings` → 断言**必须红**。
+
+    **若把 `rotate_root_track` 的 `warnings` 改成 `()`**，这条立刻变红。
+    """
+    mutated = _load_mutated_stage_rotation(
+        tmp_path,
+        name="pipeline_stage_rotation_without_warnings",
+        old="        warnings=track.warnings,",
+        new="        warnings=(),",
+    )
+    track = build_root_track(
+        member_id="center",
+        roots=[(1.0, 0.0), (0.0, 2.0)],
+        facings=[0.0, None],
+        source=MANUAL_SOURCE,
+        start_index=30,
+    )
+
+    rotated = mutated.rotate_root_track(track, math.pi / 2)
+
+    assert rotated.warnings != track.warnings
 
 
 def test_the_root_track_and_the_full_track_agree_on_the_facing() -> None:

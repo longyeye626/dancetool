@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 from pipeline.confidence import (
@@ -26,7 +27,15 @@ from pipeline.confidence import (
     run_self_consistency_checks,
 )
 from pipeline.joints import JointFrame, map_frame
-from source_guards import SRC_DIR, module_identifiers
+from source_guards import (
+    ROTATION_PATTERN,
+    SRC_DIR,
+    assert_no_identifier_matching,
+    assert_no_imported_module,
+    assert_no_rotation_entry,
+    assert_only_expected_definitions,
+    module_identifiers,
+)
 from synthetic_pose import PROJECT_FIGURE, mp_landmarks_from_project
 
 #: 本模块**允许导出**的公开 API（**白名单**）—— 第四十七轮 **AT4**。
@@ -256,6 +265,120 @@ def test_the_confidence_module_has_no_out_of_scope_entry() -> None:
         if re.search(OUT_OF_SCOPE_PATTERN, name, re.IGNORECASE)
     )
     assert hits == [], f"自洽性检查模块不许越界成质量判定 / 重跑决策：{hits}"
+
+
+#: 本模块**允许定义**的函数 / 类名（**全量白名单** · 第四十八轮 **AU5**）。
+#:
+#: ⚠️ **为什么不用词表**：「越界」语义是**封闭枚举** → 词表**外**的改名
+#: （`mark_bad` / `pass_gate` / `is_rejectable` …）**整条绕过** →
+#: 「不许越界成质量判定 / 自动重跑决策」这条边界**只挡公开面**。
+#: → 改成**全量白名单**：**多一个模块层定义就红** → 与「叫什么名字」**无关**。
+ALLOWED_DEFINITIONS: frozenset[str] = frozenset(
+    {
+        "ConfidenceError",
+        "ConfidenceIssue",
+        "ConfidenceReport",
+        "check_hip_height_stability",
+        "check_leg_extension",
+        "run_self_consistency_checks",
+        "_distance",
+    }
+)
+
+
+def test_the_confidence_module_defines_nothing_beyond_the_allowed_names() -> None:
+    """**全量白名单**（第四十八轮 **AU5**）：模块层**多一个**函数 / 类 → **必须**红。
+
+    ⚠️ **词表外也躲不掉**：原先的两层守卫（导出白名单 + 标识符词表）**都挡不住**
+    **私有**的 `mark_bad` → 「只做自洽性检查」这条边界**只挡公开面**。
+    → 现在「**定义**了什么」就是判据 → 改名**无关**。
+
+    **若给本模块加一个私有的 `mark_bad`（哪怕不进 `__all__`）**，这条立刻变红。
+    """
+    assert_only_expected_definitions(
+        SRC_DIR / "confidence.py", ALLOWED_DEFINITIONS, "自洽性检查模块只许有这些定义"
+    )
+
+
+def test_the_definition_whitelist_catches_a_private_renamed_entry(tmp_path: Path) -> None:
+    """**AU5 反例**：私藏一个**词表外**的 `mark_bad` → 白名单守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **AU-M34**）：`confidence.py` 加**私有**的 `mark_bad`
+    → **全套用例全绿**（变异存活）→ 「只做自洽性检查」这条边界**只挡公开面**。
+
+    **若把守卫退回「词表匹配」**，这条立刻变红（`mark_bad` 不在词表里）。
+    """
+    source = (SRC_DIR / "confidence.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "confidence_mutated.py"
+    mutated.write_text(
+        source + "\n\ndef mark_bad(*args, **kwargs) -> None:\n    return None\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(
+            mutated, ALLOWED_DEFINITIONS, "自洽性检查模块只许有这些定义"
+        )
+
+
+def test_the_confidence_module_does_not_rotate_the_stage() -> None:
+    """**`stage_rotation` 属 T17** —— 本模块**不旋**（第四十八轮 **AU4**）。
+
+    ⚠️ 审计实测：`joints.py` / `confidence.py` 原先**零**旋转守卫 →
+    私藏一个改名入口（`orient_root`）**全套用例全绿** → 关节坐标**被旋两次**
+    （一次在 joints、一次在 T17）→ **走位与身体不同向**，**不报错**。
+
+    **若给本模块加一个旋转入口（哪怕名字不在词表里）**，下面两条守卫**必须**红。
+    """
+    from pipeline import confidence
+
+    assert_no_identifier_matching(
+        SRC_DIR / "confidence.py", ROTATION_PATTERN, "stage_rotation 属 T17"
+    )
+    assert_no_rotation_entry(confidence, "stage_rotation 属 T17")
+
+
+def test_the_rotation_guard_catches_a_renamed_entry_outside_the_word_list(tmp_path: Path) -> None:
+    """**AU4 反例**：私藏一个**词表外**的 `orient_root` → 守卫**必须**红。
+
+    ⚠️ `orient_root` **不在** `ROTATION_PATTERN` 的词表里（`rotat` / `rot_` / `angle` …）
+    → **词表类守卫抓不住它** → 真正抓住它的是**全量白名单**（与名字无关）。
+
+    **若把白名单守卫去掉**，这条立刻变红。
+    """
+    source = (SRC_DIR / "confidence.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "confidence_mutated.py"
+    snippet = "\n\ndef orient_root(x: float, z: float) -> tuple[float, float]:\n    return (x, z)\n"
+    mutated.write_text(source + snippet, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(
+            mutated, ALLOWED_DEFINITIONS, "自洽性检查模块只许有这些定义"
+        )
+
+
+def test_the_confidence_module_does_not_read_the_beat_products() -> None:
+    """**不读 `beats.py` 的任何产物**（节拍只用于候选标注的时间点）。
+
+    ⚠️ **第四十八轮 AU3**：本模块原先**连老的行前缀守卫都没有**
+    （docstring 声明「不读 `beats.py` 的任何产物」，守卫却**缺席**）
+    → 单行 `from pipeline import beats` **全套用例全绿**（变异 **AU-M33** 存活）。
+    → 现在按**导入的语法节点**判定 → **多行**写法**也抓得住**。
+    """
+    assert_no_imported_module(SRC_DIR / "confidence.py", "beats", "自洽性检查不读节拍产物")
+
+
+def test_the_beat_import_guard_catches_the_multi_line_form_in_confidence(tmp_path: Path) -> None:
+    """**AU3 反例**：`confidence.py` 改成**多行**导入节拍产物 → 守卫**必须**红。
+
+    **若把守卫退回「逐行前缀匹配」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "confidence.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "confidence_mutated.py"
+    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_imported_module(mutated, "beats", "自洽性检查不读节拍产物")
 
 
 def test_the_report_summarises_the_findings() -> None:

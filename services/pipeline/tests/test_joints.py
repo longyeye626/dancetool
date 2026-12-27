@@ -34,6 +34,12 @@ from pipeline.joints import (
     facing_from_shoulders,
     map_frame,
 )
+from source_guards import (
+    ROTATION_PATTERN,
+    assert_no_identifier_matching,
+    assert_no_rotation_entry,
+    assert_only_expected_definitions,
+)
 from synthetic_pose import (
     EXPECTED_PROJECT_POSITIONS,
     MP_INDEX_BY_JOINT,
@@ -297,6 +303,75 @@ def test_facing_rejects_a_degenerate_shoulder_vector() -> None:
     """左右肩重合 → **明确报错**（不返回 NaN）。"""
     with pytest.raises(ValueError):
         facing_from_shoulders((0.0, 1.0, 0.0), (0.0, 1.0, 0.0))
+
+
+# ------------------------------------------------- ⑧ `stage_rotation` 属 T17（第四十八轮 AU4）
+
+#: 本模块**允许定义**的函数 / 类名（**全量白名单**）。
+#:
+#: ⚠️ **为什么不用词表**：`ROTATION_PATTERN` 是**封闭枚举** → 词表**外**的改名
+#: （`orient_root`）**整条绕过** → 「不许旋」这条边界**只挡公开面**。
+#: → 改成**全量白名单**：**多一个模块层定义就红** → 与「叫什么名字」**无关**。
+ALLOWED_DEFINITIONS: frozenset[str] = frozenset(
+    {
+        "JointFrame",
+        "JointReading",
+        "MpLandmark",
+        "_confidence",
+        "_cross",
+        "_derive",
+        "_is_missing",
+        "_joint_index",
+        "_map_axis",
+        "_map_point",
+        "_midpoint",
+        "_mix",
+        "_read_direct",
+        "facing_from_shoulders",
+        "map_frame",
+    }
+)
+
+
+def test_joints_does_not_rotate_the_stage() -> None:
+    """**`stage_rotation` 属 T17** —— `joints.py` **不旋**（第四十八轮 **AU4**）。
+
+    ⚠️ 审计实测（变异 **AU-M36**）：`joints.py` 私藏一个 `orient_root` → **全套用例全绿**
+    → `joints.py` 正是「把 MediaPipe 的轴映射成本项目坐标系」的模块 →
+    私藏一个旋转入口 → **关节坐标被旋了两次**（一次在 joints、一次在 T17）
+    → **走位与身体不同向**，**不报错**。
+
+    **若给本模块加一个旋转入口（哪怕名字不在词表里）**，下面两条守卫**必须**红。
+    """
+    assert_no_identifier_matching(SRC_DIR / "joints.py", ROTATION_PATTERN, "stage_rotation 属 T17")
+    assert_no_rotation_entry(joints, "stage_rotation 属 T17")
+
+
+def test_the_joints_module_defines_nothing_beyond_the_allowed_names() -> None:
+    """**全量白名单**：模块层**多一个**函数 / 类 → **必须**红（与名字无关）。
+
+    **若给本模块加一个 `orient_root`（或任何别的新入口）**，这条立刻变红。
+    """
+    assert_only_expected_definitions(
+        SRC_DIR / "joints.py", ALLOWED_DEFINITIONS, "关节映射模块只许有这些定义"
+    )
+
+
+def test_the_rotation_guard_catches_a_renamed_entry_outside_the_word_list(tmp_path: Path) -> None:
+    """**AU4 反例**：私藏一个**词表外**的 `orient_root` → 守卫**必须**红。
+
+    ⚠️ `orient_root` **不在** `ROTATION_PATTERN` 的词表里 → **词表类守卫抓不住它**
+    → 真正抓住它的是**全量白名单**（与名字无关）。
+
+    **若把白名单守卫去掉**，这条立刻变红。
+    """
+    source = (SRC_DIR / "joints.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "joints_mutated.py"
+    snippet = "\n\ndef orient_root(x: float, z: float) -> tuple[float, float]:\n    return (x, z)\n"
+    mutated.write_text(source + snippet, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_only_expected_definitions(mutated, ALLOWED_DEFINITIONS, "关节映射模块只许有这些定义")
 
 
 # ------------------------------------------------- 置信度 / 可见性

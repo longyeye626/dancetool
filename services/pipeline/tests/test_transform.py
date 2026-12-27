@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from pipeline.joints import JOINT_NAMES, JointFrame, MpLandmark, map_frame
@@ -45,6 +46,7 @@ from source_guards import (
     ROTATION_PATTERN,
     SRC_DIR,
     assert_no_identifier_matching,
+    assert_no_imported_module,
     assert_no_rotation_entry,
 )
 from synthetic_pose import MP_INDEX_BY_JOINT, PROJECT_FIGURE, mp_landmarks_from_project
@@ -550,11 +552,34 @@ def test_transform_frames_rejects_a_mismatched_root_count() -> None:
 
 
 def test_transform_does_not_read_the_beat_products() -> None:
-    """**T14 不读 `beats.py` 的任何产物**（审计 §7W.2 第 12 条）。"""
-    text = (SRC_DIR / "transform.py").read_text(encoding="utf-8")
-    imports = [line for line in text.splitlines() if line.strip().startswith(("import ", "from "))]
-    assert not any("beats" in line for line in imports)
-    assert "downbeats" not in text
+    """**T14 不读 `beats.py` 的任何产物**（审计 §7W.2 第 12 条）。
+
+    ⚠️ **AST 级**（第四十八轮 **AU3**）：原先的判据是**行前缀匹配**
+    （「取以 import / from 开头的行 → 看里面有没有 'beats'」）→ **多行**写法
+    `from pipeline import (\n    beats,\n)` **整条绕过** → 守卫失明
+    （审计实测：单行写法抓得住、多行写法存活）。
+    → 现在按**导入的语法节点**（`ast.Import` / `ast.ImportFrom`）判定。
+
+    **若把这条退回「逐行前缀匹配」**，下面那条反例立刻变红。
+    """
+    assert_no_imported_module(SRC_DIR / "transform.py", "beats", "T14 不读节拍产物")
+    assert "downbeats" not in (SRC_DIR / "transform.py").read_text(encoding="utf-8")
+
+
+def test_the_beat_import_guard_catches_the_multi_line_form_in_transform(tmp_path: Path) -> None:
+    """**AU3 反例**：`transform.py` 改成**多行**导入节拍产物 → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **AU-M31**）：多行 `from pipeline import (beats,)` → **全套用例全绿**
+    （变异存活）→ 证明「单行抓得住、多行抓不住」正是盲区。
+
+    **若把守卫退回「逐行前缀匹配」**，这条立刻变红。
+    """
+    source = (SRC_DIR / "transform.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "transform_mutated.py"
+    mutated.write_text("from pipeline import (\n    beats,\n)\n" + source, encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        assert_no_imported_module(mutated, "beats", "T14 不读节拍产物")
 
 
 def test_transform_does_not_implement_stage_rotation() -> None:

@@ -304,6 +304,125 @@ def test_the_root_does_not_multiply_the_scale_again() -> None:
 # ------------------------------------------------- ⑦ start_index 的全局帧基准
 
 
+def _assert_no_scale_identifier(path: Path) -> None:
+    """断言模块里**没有**名为 `scale` 的形参 / 局部变量 / 关键字实参。
+
+    :param path: 源码文件路径
+    :raises AssertionError: 命中时
+    """
+    hits = _scale_identifiers(path)
+    assert not hits, f"走位模块里不许出现 `scale`（root 的 x / z 已经是世界坐标）：{hits}"
+
+
+def _assert_root_from_hips_has_no_multiplication(path: Path) -> None:
+    """断言 `root_from_hips` 的返回路径**没有**任何乘法。
+
+    :param path: 源码文件路径
+    :raises AssertionError: 命中时
+    """
+    hits = _root_from_hips_multiplications(path)
+    assert not hits, f"root_from_hips 不许对 hips 的水平分量做乘法：{hits}"
+
+
+def _scale_identifiers(path: Path) -> set[str]:
+    """模块里名为 `scale` 的标识符（**形参** / **局部变量** / **关键字实参**）。
+
+    :param path: 源码文件路径
+    :returns: 命中集合（形如 `arg:scale` / `name:scale` / `keyword:scale`）
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    hits: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and node.arg == "scale":
+            hits.add(f"arg:{node.arg}")
+        elif isinstance(node, ast.Name) and node.id == "scale":
+            hits.add(f"name:{node.id}")
+        elif isinstance(node, ast.keyword) and node.arg == "scale":
+            hits.add(f"keyword:{node.arg}")
+    return hits
+
+
+def _root_from_hips_multiplications(path: Path) -> list[str]:
+    """`root_from_hips` 函数体里的**乘法**（**AST 级** · 逐条源码）。
+
+    :param path: 源码文件路径
+    :returns: 乘法表达式的源码列表（**空列表** = 没有乘法）
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "root_from_hips":
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.BinOp) and isinstance(inner.op, ast.Mult):
+                    hits.append(ast.unparse(inner))
+    return hits
+
+
+def test_the_formation_module_has_no_scale_identifier() -> None:
+    """**AT5**：`formation.py` 里**不得**出现名为 `scale` 的形参 / 局部变量。
+
+    ⚠️ **为什么这条要单独立**（第四十七轮 **AT5** · 第四十八轮复核「仍成立」）：
+    「root 不许再乘一次 `scale`」原先**只在默认路径上有反例** → 给 `root_from_hips`
+    加一个 `scale` 形参（调用方一传就中）→ **全套用例照样全绿**（变异退出码 0）。
+
+    **若给 `formation.py` 引入任何 `scale` 形参 / 局部变量**，这条立刻变红。
+    """
+    _assert_no_scale_identifier(SRC_DIR / "formation.py")
+
+
+def test_root_from_hips_does_not_multiply_the_hips_components() -> None:
+    """**AT5**：`root_from_hips` 的返回路径**不许**对 hips 的水平分量做**任何乘法**。
+
+    ⚠️ 漏乘 / 多乘 → 走位与骨架**不同尺度** → 队形图里高矮不一 → **不报错**。
+
+    **若在 `root_from_hips` 里写下任何乘法**，这条立刻变红。
+    """
+    _assert_root_from_hips_has_no_multiplication(SRC_DIR / "formation.py")
+
+
+def test_the_scale_guard_catches_a_version_with_a_scale_parameter(tmp_path: Path) -> None:
+    """**AT5 反例**：给 `root_from_hips` 加一个 `scale` 形参 → 守卫**必须**红。
+
+    ⚠️ 审计实测（变异 **AT5**）：加 `scale` 形参 → pytest **退出码 0（存活）**
+    → 「root 不许再乘一次 `scale`」这条约束**可被整条绕过**。
+
+    **若把 AST 级守卫去掉**，这条立刻变红。
+    """
+    source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "formation_mutated.py"
+    mutated.write_text(
+        source.replace(
+            "def root_from_hips(world_frame: Sequence[WorldJoint]) -> tuple[float, float, float]:",
+            "def root_from_hips(\n"
+            "    world_frame: Sequence[WorldJoint], scale: float = 1.0\n"
+            ") -> tuple[float, float, float]:",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_no_scale_identifier(mutated)
+
+
+def test_the_multiplication_guard_catches_a_version_that_scales_the_root(tmp_path: Path) -> None:
+    """**AT5 反例**：`root_from_hips` 里对 hips 的水平分量再乘一次 → 守卫**必须**红。
+
+    **若把 AST 级守卫去掉**，这条立刻变红。
+    """
+    source = (SRC_DIR / "formation.py").read_text(encoding="utf-8")
+    mutated = tmp_path / "formation_mutated.py"
+    mutated.write_text(
+        source.replace(
+            "    return (hips[0], 0.0, hips[2])",
+            "    return (hips[0] * 2.0, 0.0, hips[2] * 2.0)",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_root_from_hips_has_no_multiplication(mutated)
+
+
 def test_the_root_track_uses_the_global_frame_basis() -> None:
     """**root 轨的 `start_index`** 与朝向登记**同一套基准**（全局帧号）。
 
