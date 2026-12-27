@@ -49,6 +49,8 @@ __all__ = [
     "DERIVED_ORDER",
     "DIRECT_MP_INDICES",
     "JOINT_NAMES",
+    "JOINT_PARENTS",
+    "JOINT_ROLES",
     "MP_LANDMARK_COUNT",
     "MP_TO_PROJECT_AXIS",
     "NECK_RATIO",
@@ -173,6 +175,65 @@ DERIVED_ORDER: Final[tuple[str, ...]] = ("hips", "chest", "spine", "neck")
 
 #: `neck` 沿「`chest` → `head`」的插值比例（方案 §5.5.1 的映射表）。
 NECK_RATIO: Final[float] = 0.35
+
+#: **每个关节的角色**（进包时写进 `skeleton.joint_roles`）。
+#:
+#: ⚠️ **19 个关节必须全部给出**（schema 的 `joint_roles.required` 列了全部 19 个）→
+#: 少一个就是**非法包**。
+#: ⚠️ **单一真相源**（R5 · 审计 AE5）：关节的**顺序**由 `JOINT_NAMES` 定，
+#: **角色 / 父子关系**由本表定 → **不许**在别处再抄一份。
+JOINT_ROLES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "hips": "torso",
+        "spine": "torso",
+        "chest": "torso",
+        "neck": "torso",
+        "head": "head",
+        "l_shoulder": "arm",
+        "l_elbow": "arm",
+        "l_wrist": "hand",
+        "r_shoulder": "arm",
+        "r_elbow": "arm",
+        "r_wrist": "hand",
+        "l_hip": "leg",
+        "l_knee": "leg",
+        "l_ankle": "leg",
+        "l_toe": "foot",
+        "r_hip": "leg",
+        "r_knee": "leg",
+        "r_ankle": "leg",
+        "r_toe": "foot",
+    }
+)
+
+#: **每个关节的父关节**（进包时写进 `skeleton.joint_parents`；`hips` 的父是 `None`）。
+#:
+#: ⚠️ **父关节的下标必须小于自身**（`实施方案.md` §3.2 的硬校验 ① —— 杜绝成环）→
+#: 本表的每一项都满足它（单测逐条核对）。
+#: ⚠️ **单一真相源**（R5 · 审计 AE5）：**不许**在别处再抄一份。
+JOINT_PARENTS: Final[Mapping[str, str | None]] = MappingProxyType(
+    {
+        "hips": None,
+        "spine": "hips",
+        "chest": "spine",
+        "neck": "chest",
+        "head": "neck",
+        "l_shoulder": "chest",
+        "l_elbow": "l_shoulder",
+        "l_wrist": "l_elbow",
+        "r_shoulder": "chest",
+        "r_elbow": "r_shoulder",
+        "r_wrist": "r_elbow",
+        "l_hip": "hips",
+        "l_knee": "l_hip",
+        "l_ankle": "l_knee",
+        "l_toe": "l_ankle",
+        "r_hip": "hips",
+        "r_knee": "r_hip",
+        "r_ankle": "r_knee",
+        "r_toe": "r_ankle",
+    }
+)
 
 #: 上方向（`+Y`）—— 朝向公式里的 `up`。
 _UP: Final[Vec3] = (0.0, 1.0, 0.0)

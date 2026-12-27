@@ -21,10 +21,12 @@ import ast
 import json
 import math
 import re
+import struct
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
+from pipeline.assemble import FULL_STRIDE, FullFrame, pack_full_track, pack_root_track
 from pipeline.facing import resolve_facing
 from pipeline.formation import (
     MANUAL_SOURCE,
@@ -35,6 +37,7 @@ from pipeline.formation import (
     STAGE_X_RANGE_M,
     STAGE_Z_RANGE_M,
     FormationError,
+    RootSample,
     build_root_track,
     pixel_proxy_root,
     root_from_hips,
@@ -251,26 +254,32 @@ def test_the_root_track_spec_has_no_skeleton_and_validates() -> None:
 # ------------------------------------------------- ⑤ root 轨的 facing ≠ full 轨的偏移量
 
 
-def test_the_root_track_facing_is_not_the_full_track_offset() -> None:
-    """**root 轨的 facing 是 stride 3 的第 3 个**（**不是** full 轨 stride 77 的第 77 个）。
+def test_the_root_track_facing_sits_at_the_third_float_of_its_own_stride() -> None:
+    """**对着字节布局的断言**（第四十九轮 · 附录 B 的 T18 条目点名的那条守卫）。
 
-    ⚠️ 两者**单位相同**（弧度）、**来源相同**（T15 的消歧结果），但**落位完全不同**
-    → 把 full 轨的偏移量用到 root 轨上 → 读侧**多读/少读一个 float** → 朝向**整段错位**
-    → **不报错**。
+    ⚠️ 原守卫只禁「`formation.py` 里不许出现**字面量 77**」→ 写成 `19*3+19+1`
+    就**绕过** → 现在改成**对着字节布局**断言：
+    root 轨的 facing 在 **stride 3 的第 3 个 float**，
+    full 轨的 facing 在 **stride 77 的第 77 个 float** → 两者**不许**混用。
 
-    **若在 formation.py 里写下数字 77**（full 轨的 stride），这条立刻变红。
+    **若把 root 轨的 facing 写到别的落位**（或把 full 轨的偏移量用到 root 轨上），
+    这条立刻变红。
     """
-    track = build_root_track(member_id="a", roots=[(1.0, 2.0)], facings=[0.5], source=MANUAL_SOURCE)
-    sample = track.samples[0]
-    assert (sample.x, sample.z, sample.facing) == (1.0, 2.0, 0.5)
+    root_bytes = pack_root_track([RootSample(x=1.0, z=2.0, facing=0.5)])
+    assert len(root_bytes) == ROOT_TRACK_STRIDE * 4
+    assert struct.unpack("<3f", root_bytes) == pytest.approx((1.0, 2.0, 0.5))
 
-    tree = ast.parse((SRC_DIR / "formation.py").read_text(encoding="utf-8"))
-    numbers = {
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, int)
-    }
-    assert 77 not in numbers, "full 轨的 stride（77）不许出现在 root 轨的模块里"
+    frame = FullFrame(
+        joints=tuple((0.0, 0.0, 0.0) for _ in range(19)),
+        confidences=tuple(0.9 for _ in range(19)),
+        facing=0.25,
+    )
+    full_bytes = pack_full_track([frame])
+    assert len(full_bytes) == FULL_STRIDE * 4
+    values = struct.unpack("<77f", full_bytes)
+    assert values[76] == pytest.approx(0.25)
+    assert values[2] == pytest.approx(0.0)
+    assert ROOT_TRACK_STRIDE != FULL_STRIDE
 
 
 def test_the_root_does_not_multiply_the_scale_again() -> None:

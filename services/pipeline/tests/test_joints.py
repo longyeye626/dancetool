@@ -320,6 +320,8 @@ ALLOWED_DEFINITIONS: frozenset[str] = frozenset(
         "DIRECT_MP_INDICES",
         "Final",
         "JOINT_NAMES",
+        "JOINT_PARENTS",
+        "JOINT_ROLES",
         "JointFrame",
         "JointFrame.confidence_of",
         "JointFrame.position_of",

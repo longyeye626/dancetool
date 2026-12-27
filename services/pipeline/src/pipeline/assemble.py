@@ -1,0 +1,616 @@
+"""组包（阶段 ② · T18-A · `pipeline/assemble.py`）。
+
+把 T13 ~ T17 的管线产物**组装成一个合法的素材包**（`package.json` + 每条轨一个 `.bin`），
+产物落在 `workspace/materials/<material_id>/`（**不进版本库**）。
+
+对应方案 §3.2（素材包格式）、§3.3（帧布局 / 轨长）、§5.5（管线十步）与 `AGENTS.md` §3.1 ~ §3.5。
+
+**职责边界（不与 T13 ~ T17 / T18-B 重叠）**：
+
+* **本模块负责**：**包内字段的落盘口径**（哪些字段写进哪一块）· **二进制的字节布局**
+  （full 轨 `bin_f32_v1` / root 轨 `bin_root_f32_v1`）· **轨长校验**（写入前）
+  · **走位口径的逐帧核对**（`formation.assert_root_projection`）·
+  **契约校验**（写完用生成的 Pydantic 模型验一遍）· **确定性**（同一输入 → 逐字节相同）；
+* **本模块不负责**：**候选标注生成**（`candidates.py`，属 T18-B）· **镜像守门 ②**
+  （门禁 ⑫，属 T18-B）· **§5.5.1 ① ~ ⑧ 的端到端断言**（属 T18-B）· 节拍网格的**检测**
+  （T12）· 姿态（**T13**）· 归一化 / 接地 / 世界化（**T14**）· 朝向（**T15**）·
+  走位（**T16**）· 舞台整帧旋转（**T17**）。
+
+**十条硬口径**（逐条都有**真能触发它的反例**，见 `tests/test_assemble.py`）：
+
+1. **产物结构**：素材包目录 = `workspace/materials/<material_id>/`，内含 `package.json`
+   + 每条轨一个 `.bin`（**ASCII 文件名**）；**凭证实体**在同目录的 `license/` 下
+   （**不进包**、**不进 CDN**）→ 包内**只记相对路径**（`source.license_evidence`）。
+2. **必填字段齐**（`AGENTS.md` §3.5）：`schema_version` · `id` · `song.version_type` ·
+   `source.url` / `kind` / `license` · `beats` · `choreo.tracks` / `fps` / `frame_count` ·
+   `choreo.tracks[].skeleton`（`kind == "full"` 才有）。
+3. **`stage_rotation` 写进包**（**可选**，弧度，默认 0）—— 它是**溯源数据**，
+   **不是渲染参数**（R8）：包内坐标**即舞台坐标** → 渲染器**不读**这个字段。
+4. **`choreo.members[]` 才有 name / role**，track **只带 `member_id`**。
+5. **`annotations.facing_overrides[]`** 正好四字段（`member_id` / `start`（秒）/
+   `end`（秒，**开**）/ `reason`）—— 来自 T15 的消歧登记（**绝对秒**、**全局帧基准**）。
+6. **`grid.cues` 写进 `annotations.cues`**（`type = "cue"`、`note = "半拍"`）——
+   **不在 `beats` 块里**（那一块 `additionalProperties: false`，塞不进去；
+   漏掉 → 半拍信息**静默丢失**且不报错；审计 AO4）。
+7. **二进制布局**：full 轨 `bin_f32_v1` · `xyz_conf_facing` · **stride = 19×3 + 19 + 1 = 77**；
+   root 轨 `bin_root_f32_v1` · `xz_facing` · **stride = 3**（x, z, facing）· **无 `skeleton`**。
+   ⚠️ **关节顺序来自 `pipeline.joints.JOINT_NAMES`**（**不许**手抄、**不许**调整顺序：
+   照错误顺序「更正」会制造**真的二进制错位**且**不报错**；审计 AE5）。
+8. **轨长校验**：轨长 = `choreo.frame_count − tracks[].start_index`，且**必须等于**
+   `.bin` 的实际帧数（不一致 = 数据损坏 → **报错**，不补帧、不兜底）。
+9. **走位口径**：root **恒为世界坐标**（米）→ 组包时**逐帧核对**「世界帧的 `hips` 水平投影
+   == root」（`formation.assert_root_projection`）→ **前提不成立就报错**，
+   不许把「root ≠ 髋部投影」的数据悄悄装进包里（第四十九轮 **AV1**）。
+10. **确定性 + 许可红线**：同一输入 → **逐字节**相同（不许随机数 / 时间戳 /
+    `datetime.now()`）；产物里**不得**有音频、原始视频、真人画面（R7 / `AGENTS.md` §5）。
+
+**依赖**：`pipeline.beats`（节拍网格 · **唯一的豁免**：组包必须读它写进包）·
+`pipeline.formation`（root 轨常量 / 走位断言）· `pipeline.joints`（19 关节的**规范顺序**
+与角色 / 父子关系）· `pipeline.store`（工作区布局）· `pipeline.generated`
+（**契约校验**：生成的 Pydantic 模型）。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import struct
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Literal
+
+from pydantic import ValidationError
+
+from pipeline.beats import BeatGrid
+from pipeline.formation import (
+    ROOT_TRACK_FORMAT,
+    ROOT_TRACK_LAYOUT,
+    ROOT_TRACK_STRIDE,
+    FormationError,
+    RootSample,
+    assert_root_projection,
+)
+from pipeline.generated.material_models import Material
+from pipeline.joints import JOINT_NAMES, JOINT_PARENTS, JOINT_ROLES
+from pipeline.store import Workspace, validate_material_id
+
+__all__ = [
+    "FULL_FORMAT",
+    "FULL_LAYOUT",
+    "FULL_STRIDE",
+    "ROOT_FORMAT",
+    "ROOT_LAYOUT",
+    "ROOT_STRIDE",
+    "SCHEMA_VERSION",
+    "AssembleError",
+    "AssembleResult",
+    "FullFrame",
+    "MemberSpec",
+    "PackageSpec",
+    "assemble_package",
+    "build_package_json",
+    "pack_full_track",
+    "pack_root_track",
+    "skeleton_spec",
+    "validate_package",
+]
+
+#: 素材包的格式版本（**唯一真相源 = `schema/material.schema.json`** 的 `v1` 骨架）。
+#:
+#: ⚠️ **任何格式变更都要递增它**（`AGENTS.md` §3.4 规则 1 / 规则 2）→ 本棒**未改格式**
+#: → 仍为 **1**（单测逐条核对 schema 的 `const`）。
+SCHEMA_VERSION: Final[int] = 1
+
+#: full 轨的二进制格式（**schema 已定**，不许改）。
+FULL_FORMAT: Final[str] = "bin_f32_v1"
+
+#: full 轨的帧内布局（**schema 已定**，不许改）：19×(x,y,z) + 19×conf + 1×facing。
+FULL_LAYOUT: Final[str] = "xyz_conf_facing"
+
+#: 关节数（**19**，R5）—— 与 `JOINT_NAMES` 同源。
+JOINT_COUNT: Final[int] = len(JOINT_NAMES)
+
+#: full 轨的 **stride**（= 19×3 + 19 + 1 = 77）。
+#:
+#: ⚠️ **不许**把它与 root 轨的 stride（3）混用：full 轨的 facing 在**第 77** 个 float，
+#: root 轨的在**第 3** 个 → 用错 = 读侧**整段错位**且**不报错**。
+FULL_STRIDE: Final[int] = JOINT_COUNT * 3 + JOINT_COUNT + 1
+
+#: root 轨的二进制格式 / 布局 / stride —— **复用 `pipeline.formation`**（**单一真相源**）。
+ROOT_FORMAT: Final[str] = ROOT_TRACK_FORMAT
+ROOT_LAYOUT: Final[str] = ROOT_TRACK_LAYOUT
+ROOT_STRIDE: Final[int] = ROOT_TRACK_STRIDE
+
+#: 包内运动数据的**子目录**（与 `实施方案.md` §3.2 的示例一致）。
+MOTION_DIR_NAME: Final[str] = "motion"
+
+#: 包内 manifest 的文件名。
+PACKAGE_FILE_NAME: Final[str] = "package.json"
+
+#: 成员 id → `.bin` 文件名的**允许字符**（**ASCII**，且能安全地当文件名）。
+#:
+#: ⚠️ schema 的 `relative_path` 只允许 `[A-Za-z0-9._/-]` → 成员 id 一旦带别的字符，
+#: 包内路径就**校验不过** → 在组包期就**报错**，而不是产出一个非法包。
+MEMBER_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+
+#: 包内 `choreo.fps` 的合法范围（与 schema 一致）。
+_FPS_MIN: Final[int] = 1
+_FPS_MAX: Final[int] = 240
+
+
+class AssembleError(RuntimeError):
+    """组包的输入**不满足硬约束**（**明确报错**，不静默降级）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class FullFrame:
+    """full 轨的**一帧**（**世界坐标**）。
+
+    ⚠️ **坐标是世界坐标**（米，**已经乘过 `scale`**）—— 与 `AGENTS.md` §3.1 一致。
+
+    :param joints: 19 个关节的世界坐标（顺序 = `JOINT_NAMES`）；`None` = 该关节**缺失**
+    :param confidences: 19 个关节的置信度（0 ~ 1）；`None` = **缺失**
+    :param facing: 该帧的朝向（**弧度**）；`None` = **无法解算**
+    """
+
+    joints: tuple[tuple[float, float, float] | None, ...]
+    confidences: tuple[float | None, ...]
+    facing: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class MemberSpec:
+    """**一个成员**的组包输入。
+
+    ⚠️ **`roots` 对两种 kind 都有**：full 成员的**走位**同样要带 ——
+    组包时**逐帧核对**「世界帧的 hips 水平投影 == 走位」（`assert_root_projection`）。
+
+    :param member_id: 成员 id（**ASCII**，且能安全地当文件名）
+    :param kind: `full`（19 关节全身）/ `root`（只存走位与朝向）
+    :param start_index: 该轨在**全局帧序列**中的起始帧（`tracks[].start_index`）
+    :param roots: 逐帧的走位（**世界坐标**，米）+ 朝向（**弧度**；`None` = 无法解算）
+    :param frames: 逐帧的**世界坐标**关节（`kind == "full"` 才有）
+    :param name: 成员显示名（**只在这里**，track 不带）
+    :param role: 成员角色（**只在这里**，track 不带）
+    """
+
+    member_id: str
+    kind: Literal["full", "root"]
+    start_index: int
+    roots: tuple[RootSample, ...]
+    frames: tuple[FullFrame, ...] = ()
+    name: str | None = None
+    role: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PackageSpec:
+    """**整个素材包**的组包输入。
+
+    :param material_id: 素材 id（格式 `song_slug__version_type__editNN`）
+    :param song: `song` 块（**必填** `version_type`）
+    :param source: `source` 块（**必填** `url` / `kind` / `license`）
+    :param beats_grid: 节拍网格（**唯一**的 `beats` 块来源 · **半拍提示点的唯一来源**）
+    :param fps: 全包帧率（**整数**）
+    :param frame_count: 总帧数（**必填** · 轨长校验的参照长度）
+    :param members: 成员列表（**顺序即成员序号**）
+    :param stage_rotation: 镜头相对舞台前方的方位角（**弧度**）；`None` = 不写这个字段
+    :param facing_overrides: 朝向覆盖登记（**绝对秒** · **全局帧基准**）
+    :param sections: 段落标注
+    :param point_part: 招牌动作区间
+    :param formation_events: 队形变化点
+    """
+
+    material_id: str
+    song: Mapping[str, object]
+    source: Mapping[str, object]
+    beats_grid: BeatGrid
+    fps: int
+    frame_count: int
+    members: tuple[MemberSpec, ...]
+    stage_rotation: float | None = None
+    facing_overrides: tuple[Mapping[str, object], ...] = ()
+    sections: tuple[Mapping[str, object], ...] = ()
+    point_part: Mapping[str, object] | None = None
+    formation_events: tuple[Mapping[str, object], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AssembleResult:
+    """组包的结果。
+
+    :param material_dir: 素材包目录
+    :param package_path: `package.json` 的路径
+    :param track_paths: 各条轨的 `.bin` 路径（顺序 = `spec.members` 的顺序）
+    :param warnings: 降级 / 告警记录（**不许**静默）
+    """
+
+    material_dir: Path
+    package_path: Path
+    track_paths: tuple[Path, ...]
+    warnings: tuple[str, ...] = ()
+
+
+def skeleton_spec() -> dict[str, object]:
+    """full 轨的 `skeleton` 块（**关节元信息**）。
+
+    ⚠️ **关节顺序来自 `JOINT_NAMES`**（`pipeline.joints` 的**规范 19 名顺序**）——
+    **不许**手抄、**不许**调整顺序（顺序即二进制里的下标顺序；照错误顺序「更正」
+    会制造**真的二进制错位**且**不报错**；审计 AE5）。
+    ⚠️ **角色 / 父子关系来自 `JOINT_ROLES` / `JOINT_PARENTS`**（**单一真相源**）——
+    **不许**在别处再抄一份（漏一个关节就是**非法包**：schema 要求 19 个齐全）。
+
+    :returns: `skeleton` 字典（字段名照 schema）
+    """
+    return {
+        "format": FULL_FORMAT,
+        "layout": FULL_LAYOUT,
+        "joint_names": list(JOINT_NAMES),
+        "joint_roles": dict(JOINT_ROLES),
+        "joint_parents": dict(JOINT_PARENTS),
+    }
+
+
+def pack_full_track(frames: Sequence[FullFrame]) -> bytes:
+    """把逐帧的 full 轨数据打包成 `bin_f32_v1` 的字节流。
+
+    ```text
+    每帧 = 19×(x, y, z) + 19×conf + 1×facing      （stride = 77 floats）
+    ```
+
+    ⚠️ **字节序 = 小端**（`struct` 的 `<f`）—— 共享层用 `Float32Array` 读同一块内存。
+    ⚠️ **缺失关节 → 坐标写 0.0、置信度写 0.0**（格式里**没有**缺失标记位；
+    `conf = 0` 即「不可信 / 缺失」的标记）→ **如实登记**在 `AssembleResult.warnings`。
+    ⚠️ **朝向缺失 → 写 0.0**（同上，格式没有缺失标记位）。
+
+    :param frames: 逐帧的数据（顺序 = 帧序）
+    :returns: 字节流（长度 = 帧数 × 77 × 4）
+    :raises AssembleError: 关节数 / 置信度数不对 / 坐标里有非有限数时
+    """
+    values: list[float] = []
+    for index, frame in enumerate(frames):
+        if len(frame.joints) != JOINT_COUNT:
+            raise AssembleError(
+                f"第 {index} 帧的关节数必须是 {JOINT_COUNT}，收到 {len(frame.joints)}"
+            )
+        if len(frame.confidences) != JOINT_COUNT:
+            raise AssembleError(
+                f"第 {index} 帧的置信度数必须是 {JOINT_COUNT}，收到 {len(frame.confidences)}"
+            )
+        for joint in frame.joints:
+            if joint is None:
+                values.extend((0.0, 0.0, 0.0))
+                continue
+            values.extend((_finite(joint[0]), _finite(joint[1]), _finite(joint[2])))
+        for confidence in frame.confidences:
+            values.append(0.0 if confidence is None else _finite(confidence))
+        values.append(0.0 if frame.facing is None else _finite(frame.facing))
+    return struct.pack(f"<{len(values)}f", *values)
+
+
+def pack_root_track(roots: Sequence[RootSample]) -> bytes:
+    """把逐帧的 root 轨数据打包成 `bin_root_f32_v1` 的字节流。
+
+    ```text
+    每帧 = (x, z, facing)      （stride = 3 floats）
+    ```
+
+    ⚠️ **facing 在第 3 个**（stride 3）—— **不是** full 轨的第 77 个。
+    ⚠️ **朝向缺失 → 写 0.0**（格式没有缺失标记位）。
+
+    :param roots: 逐帧的走位与朝向（顺序 = 帧序）
+    :returns: 字节流（长度 = 帧数 × 3 × 4）
+    :raises AssembleError: 坐标里有非有限数时
+    """
+    values: list[float] = []
+    for sample in roots:
+        values.append(_finite(sample.x))
+        values.append(_finite(sample.z))
+        values.append(0.0 if sample.facing is None else _finite(sample.facing))
+    return struct.pack(f"<{len(values)}f", *values)
+
+
+def build_package_json(spec: PackageSpec) -> dict[str, object]:
+    """组装 `package.json` 的内容（**不落盘**）。
+
+    ⚠️ **字段名照 schema**（`schema/material.schema.json` 是**唯一真相源**）。
+    ⚠️ **`beats` 块来自 `BeatGrid.to_package_dict()`**（**不含**漂移标记 / 断点 / 降级提醒），
+    **半拍提示点来自 `BeatGrid.to_annotations_cues()`** → 写进 **`annotations.cues`**
+    （**不在 `beats` 块里** —— 那一块 `additionalProperties: false`，塞不进去）。
+
+    :param spec: 组包输入
+    :returns: 包字典
+    :raises AssembleError: 字段缺失 / 类型不对 / 轨长与 `frame_count` 不符 /
+        走位与髋部投影不一致时
+    """
+    _validate_spec(spec)
+
+    tracks: list[dict[str, object]] = []
+    members: list[dict[str, object]] = []
+    for member in spec.members:
+        data_path = _track_data_path(member)
+        if member.kind == "full":
+            track: dict[str, object] = {
+                "member_id": member.member_id,
+                "kind": "full",
+                "skeleton": skeleton_spec(),
+                "data": data_path,
+                "start_index": member.start_index,
+            }
+        else:
+            track = {
+                "member_id": member.member_id,
+                "kind": "root",
+                "root_format": ROOT_FORMAT,
+                "root_layout": ROOT_LAYOUT,
+                "data": data_path,
+                "start_index": member.start_index,
+            }
+        tracks.append(track)
+        entry: dict[str, object] = {"member_id": member.member_id}
+        if member.name is not None:
+            entry["name"] = member.name
+        if member.role is not None:
+            entry["role"] = member.role
+        members.append(entry)
+
+    package: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "id": spec.material_id,
+    }
+    if spec.stage_rotation is not None:
+        package["stage_rotation"] = _finite(spec.stage_rotation)
+    package["song"] = dict(spec.song)
+    package["source"] = dict(spec.source)
+    package["beats"] = spec.beats_grid.to_package_dict()
+    choreo: dict[str, object] = {
+        "fps": spec.fps,
+        "frame_count": spec.frame_count,
+        "tracks": tracks,
+    }
+    if members:
+        choreo["members"] = members
+    if spec.formation_events:
+        choreo["formation_events"] = [dict(item) for item in spec.formation_events]
+    package["choreo"] = choreo
+
+    annotations: dict[str, object] = {}
+    if spec.sections:
+        annotations["sections"] = [dict(item) for item in spec.sections]
+    if spec.point_part is not None:
+        annotations["point_part"] = dict(spec.point_part)
+    cues = spec.beats_grid.to_annotations_cues()
+    if cues:
+        annotations["cues"] = cues
+    if spec.facing_overrides:
+        annotations["facing_overrides"] = [dict(item) for item in spec.facing_overrides]
+    if annotations:
+        package["annotations"] = annotations
+
+    return package
+
+
+def validate_package(package: Mapping[str, object]) -> None:
+    """用**仓内生成的 Pydantic 模型**校验一个包（**与 schema 同源**）。
+
+    ⚠️ **为什么用生成物而不是手搓正则**：生成物由 `scripts/generate-models.py`
+    从 `schema/material.schema.json` 生成 → **schema 一改，生成物跟着改**
+    → 「组出来的包合不合法」只有一个真相源。
+    ⚠️ **契约零变化**：本棒**没有**改 schema → 生成物**未重生成**、`schema_version` 仍为 1。
+
+    :param package: 包字典
+    :raises AssembleError: 不满足契约时
+    """
+    try:
+        Material.model_validate(dict(package))
+    except ValidationError as exc:
+        raise AssembleError(f"组出来的包不满足 schema 契约：{exc}") from exc
+
+
+def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResult:
+    """把管线产物**组装成素材包**并落盘。
+
+    ⚠️ **确定性**：同一输入 → **逐字节**相同（JSON 的键序固定、`\n` 行尾、
+    二进制是定长 float32）→ **不许**写时间戳 / `datetime.now()` / 随机数。
+    ⚠️ **产物目录** = `workspace/materials/<material_id>/`（**不进版本库**）。
+    ⚠️ **顺序**：**先校验 → 再写二进制 → 最后写 manifest** → 校验不过时**不留下半成品**。
+
+    :param spec: 组包输入
+    :param workspace: 工作区（`workspace/` 的布局入口）
+    :returns: 组包结果（含告警）
+    :raises AssembleError: 输入不合法 / 轨长不符 / 走位口径不成立 / 契约校验不过时
+    """
+    package = build_package_json(spec)
+    validate_package(package)
+
+    material_dir = workspace.ensure_material(spec.material_id)
+    motion_dir = material_dir / MOTION_DIR_NAME
+    motion_dir.mkdir(parents=True, exist_ok=True)
+
+    warnings: list[str] = []
+    track_paths: list[Path] = []
+    expected_names: set[str] = set()
+    for member in spec.members:
+        data_path = _track_data_path(member)
+        expected_names.add(data_path.rsplit("/", 1)[-1])
+        target = material_dir / data_path
+        if member.kind == "full":
+            payload = pack_full_track(member.frames)
+            warnings.extend(_full_track_warnings(member))
+        else:
+            payload = pack_root_track(member.roots)
+            warnings.extend(_root_track_warnings(member))
+        _write_bytes(target, payload)
+        actual = target.stat().st_size
+        if actual != len(payload):
+            raise AssembleError(
+                f"{data_path} 写完后的字节数是 {actual}，与打包结果 {len(payload)} 不符 → 数据损坏"
+            )
+        track_paths.append(target)
+
+    # 产物目录里**不许**留下上一次的陈旧二进制（否则「逐字节相同」只对包内文件成立，
+    # 目录内容会随重跑次数变化）→ 只清理 motion/ 直属的、这次不产生的 .bin。
+    for stale in sorted(motion_dir.glob("*.bin")):
+        if stale.name not in expected_names:
+            stale.unlink()
+
+    package_path = material_dir / PACKAGE_FILE_NAME
+    _write_bytes(package_path, _package_bytes(package))
+    return AssembleResult(
+        material_dir=material_dir,
+        package_path=package_path,
+        track_paths=tuple(track_paths),
+        warnings=tuple(warnings),
+    )
+
+
+def _package_bytes(package: Mapping[str, object]) -> bytes:
+    """把包字典序列化成**确定的**字节（UTF-8 · `\n` 行尾 · 末尾换行）。
+
+    :param package: 包字典
+    :returns: 字节
+    """
+    text = json.dumps(package, ensure_ascii=False, indent=2, sort_keys=False)
+    return (text + "\n").replace("\r\n", "\n").encode("utf-8")
+
+
+def _write_bytes(path: Path, payload: bytes) -> None:
+    """写文件（**不换行**、**不追加**）。
+
+    :param path: 目标路径
+    :param payload: 字节
+    """
+    path.write_bytes(payload)
+
+
+def _finite(value: float) -> float:
+    """校验并返回一个**有限**的 float。
+
+    :param value: 输入值
+    :returns: 转换后的 float
+    :raises AssembleError: 非有限数（NaN / inf）时
+    """
+    number = float(value)
+    if not math.isfinite(number):
+        raise AssembleError(f"包里的数值必须有限（收到 {value!r}）")
+    return number
+
+
+def _track_data_path(member: MemberSpec) -> str:
+    """某成员 `.bin` 的**包内相对路径**。
+
+    :param member: 成员
+    :returns: 包内相对路径（如 `motion/center.bin`）
+    :raises AssembleError: 成员 id 不合法时
+    """
+    if not MEMBER_ID_PATTERN.match(member.member_id):
+        raise AssembleError(
+            f"成员 id 只能含 ASCII 字母 / 数字 / 下划线 / 连字符（收到 {member.member_id!r}）"
+        )
+    suffix = ".root.bin" if member.kind == "root" else ".bin"
+    return f"{MOTION_DIR_NAME}/{member.member_id}{suffix}"
+
+
+def _validate_spec(spec: PackageSpec) -> None:
+    """组包前的**输入校验**（轨长 / 帧率 / 成员 id / 走位一致性）。
+
+    ⚠️ **走位核对 = 前提断言**（第四十九轮 **AV1**）：full 轨的每一帧都要满足
+    「世界帧的 `hips` 水平投影 == 该帧的 root」→ 这正是「局部 `hips` ≡ (0,0,0)」
+    这个前提的**等价形式** → 前提不成立（**含 `hips` 缺失 → 无法核对**）就**报错**。
+
+    :param spec: 组包输入
+    :raises AssembleError: 任一硬约束不满足时
+    """
+    validate_material_id(spec.material_id)
+    if not isinstance(spec.fps, int) or isinstance(spec.fps, bool):
+        raise AssembleError(f"choreo.fps 必须是整数（收到 {spec.fps!r}）")
+    if not _FPS_MIN <= spec.fps <= _FPS_MAX:
+        raise AssembleError(f"choreo.fps 必须落在 {_FPS_MIN} ~ {_FPS_MAX}（收到 {spec.fps}）")
+    if spec.frame_count < 0:
+        raise AssembleError(f"choreo.frame_count 不能为负（收到 {spec.frame_count}）")
+
+    seen: set[str] = set()
+    for member in spec.members:
+        if member.member_id in seen:
+            raise AssembleError(f"成员 id 重复：{member.member_id!r}")
+        seen.add(member.member_id)
+        if member.start_index < 0:
+            raise AssembleError(
+                f"{member.member_id} 的 start_index 必须是非负的全局帧偏移：{member.start_index!r}"
+            )
+        expected = spec.frame_count - member.start_index
+        if len(member.roots) != expected:
+            raise AssembleError(
+                f"{member.member_id} 的轨长是 {len(member.roots)} 帧，"
+                f"但 frame_count − start_index = {spec.frame_count} − "
+                f"{member.start_index} = {expected}"
+                "（不一致 = 数据损坏 → 解析期即报错，不补帧、不兜底）"
+            )
+        if member.kind == "full":
+            if len(member.frames) != expected:
+                raise AssembleError(
+                    f"{member.member_id} 的 full 轨有 {len(member.frames)} 帧，"
+                    f"但 frame_count − start_index = {expected}"
+                )
+            for index, frame in enumerate(member.frames):
+                _assert_projection(member, index, frame)
+        elif member.frames:
+            raise AssembleError(f"{member.member_id} 是 root 轨，不许带关节帧")
+
+
+def _assert_projection(member: MemberSpec, index: int, frame: FullFrame) -> None:
+    """逐帧核对「世界帧的 `hips` 水平投影 == 该帧的 root」。
+
+    :param member: 成员
+    :param index: 帧号（该帧在**全局帧序列**里的位置 = `start_index + index`）
+    :param frame: 该帧的世界坐标关节
+    :raises AssembleError: 前提不成立（含 `hips` 缺失）时
+    """
+    root = (member.roots[index].x, 0.0, member.roots[index].z)
+    try:
+        assert_root_projection(root, frame.joints)
+    except FormationError as exc:
+        raise AssembleError(
+            f"{member.member_id} 的第 {member.start_index + index} 帧：{exc}"
+            "（走位口径的前提不成立 → 不许装进包里；第四十九轮 AV1）"
+        ) from exc
+
+
+def _full_track_warnings(member: MemberSpec) -> list[str]:
+    """full 轨的**告警**（缺失关节 / 缺失朝向 —— **如实登记**，不许静默）。
+
+    :param member: 成员
+    :returns: 告警文本列表
+    """
+    missing_joints = 0
+    missing_facing = 0
+    for frame in member.frames:
+        missing_joints += sum(1 for joint in frame.joints if joint is None)
+        if frame.facing is None:
+            missing_facing += 1
+    warnings: list[str] = []
+    if missing_joints:
+        warnings.append(
+            f"{member.member_id}：{missing_joints} 个关节读数缺失 → 二进制里写 0.0 + conf 0.0"
+            "（格式没有缺失标记位；**如实登记**，不静默）"
+        )
+    if missing_facing:
+        warnings.append(
+            f"{member.member_id}：{missing_facing} 帧的朝向无法解算 → 二进制里写 0.0"
+            "（**不用 0 冒充**：该帧的朝向以 annotations.facing_overrides 为准）"
+        )
+    return warnings
+
+
+def _root_track_warnings(member: MemberSpec) -> list[str]:
+    """root 轨的**告警**（缺失朝向 —— **如实登记**）。
+
+    :param member: 成员
+    :returns: 告警文本列表
+    """
+    missing = sum(1 for sample in member.roots if sample.facing is None)
+    if not missing:
+        return []
+    return [f"{member.member_id}：{missing} 帧的朝向无法解算 → root 轨写 0.0（**不用 0 冒充**）"]
