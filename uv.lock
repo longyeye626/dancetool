@@ -1149,10 +1149,14 @@ version = "0.1.0"
 source = { editable = "services/tool-worker" }
 dependencies = [
     { name = "pipeline" },
+    { name = "tool-api" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pipeline", editable = "services/pipeline" }]
+requires-dist = [
+    { name = "pipeline", editable = "services/pipeline" },
+    { name = "tool-api", editable = "services/tool-api" },
+]
 
 [[package]]
 name = "typeguard"

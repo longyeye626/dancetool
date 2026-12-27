@@ -5,10 +5,16 @@ description = "工具端 worker 进程（--queue inference / --queue export 两�
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "pipeline",
+    # ⚠️ **必须声明 `tool-api`**（审计 BF3 · P2）：`runner.py` 顶层就
+    # `from tool_api import db, repository` → 只按声明装出来的干净环境里
+    # `python -m tool_worker` **直接 ImportError** → worker **根本起不来**
+    # → 「两个独立进程」这条红线在该环境下**不可达**。
+    "tool-api",
 ]
 
 [tool.uv.sources]
 pipeline = { workspace = true }
+tool-api = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
