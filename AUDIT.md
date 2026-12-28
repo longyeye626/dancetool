@@ -19527,3 +19527,440 @@ material 全量：`Test Files 16 passed (16)` / `Tests 312 passed (312)`。
 **BN1 / BN2 / BN3 三条判据缺口已清**（门禁总数不变 · 契约零变化 · 自带反例 17 条 · 变异实测 4 红 1 绿）；
 **T22 编辑台骨架已落地**（后端三个只读端点 + 前端编辑台 + 统一 `t`）；**只 commit、未 push**。
 
+## §0.86：**本轮实施审计**（第六十六轮 · 2026-12-29 · 被审计批次 = 提交 `e0a0122` · 基线 `828a405`）
+
+> 📌 **被审计对象**：**两段** —— ① **BN 判据加固**（门禁 ⑬ 的「工具端 UI 时钟 / 累加」判据：`scripts/check.mjs`）；
+> ② **T22 编辑台骨架**（后端三个**只读**端点 + `tool-web` 的 `EditorView` / 五个面板 / `src/editor/**`）。
+> 📌 **纪律**：**不采信实施方的自检结论** —— 下面每一条判定都由审计方**自己造探针实测复现**
+> （注入 → 红 → **备份式还原 + sha256 校验** → 绿）；**绝不用** `git checkout -- .`。
+> ⚠️ **§0.85 及之前的任何段落一字未改**（字节级校验见 **§0.86.8**）→ 本段 + 台账 + 附录**只追加**。
+> 📌 **探针位置**：`workspace/audit_t22/probe/`（gitignore 内）→ 审计结束后工作树**干净**（实测）。
+
+### 0.86.1 结论摘要
+
+| # | 被审项 | 审计方实测（一句话） | 判定 |
+|---|---|---|---|
+| 1 | **BN1** 累加判据在**成员表达式 / 跨行 / `.current` ref** 上漏报 | 自造 **42 条函数级 + 5 条门禁级**探针：`state.position.x += 1` / 跨行 / `positionRef.current += v` **全红**（报出 `file:line`）· 还原 sha256 一致 → 绿 | ✅ **真闭环** |
+| 2 | **BN2** 名单式判据过宽 → 普通计数器**误报** | `pos += 1` / `angle += v` / `x += 1` / `sum += value` / `for` 内 `angle += s` **全绿**（裸标识符放行）· `state.angle += v` / `obj.pos += 1` **红**（成员属性位判红） | ✅ **真闭环** |
+| 3 | **BN3** 时钟族的**下标写法**漏报 | `Date['now']()` / `Date["now"]()` / `performance['now']()` **全红**（归一后与点号写法同口径）· 字符串 / 注释 / 模板准文本里的写法**全绿** | ✅ **真闭环** |
+| 4 | 共享层判据**没被这次重构削弱** | 往 `packages/material/src/core/runtime.ts` **逐条注入 9 种**（`fetch` / `localStorage` / `Math.random()` / `performance.now()` / `Date.now()` / 写死色值 / 宿主标志位 / 宿主判定标识符 / 宿主取值分支）→ **9/9 判红并报 `file:line`** · 每次还原 sha256 一致 → 绿 | ✅ **未被削弱** |
+| 5 | T22 后端三个**只读**端点的契约 | 审计方**自建** 19 条探针（临时工作区 + 临时库）：正常路径 / 素材不存在 / 包不在位 / 成员不存在 / 轨文件不在位 / 作业已清理 **全部 404 + 拒因码** · **5 种目录穿越尝试全部 4xx、无文件内容泄漏** · **包内 `data` 越界被拒** · **只读**（调用前后**全库逐表比对**无差异）· **视频绝不进 `materials/`** | ✅ **真闭环** |
+| 6 | `proxy` 端点的 **HTTP Range**（`<video>` 拖进度条需要） | `Range: bytes=0-3` → **206** + `content-range: bytes 0-3/64` + `accept-ranges: bytes` | ✅ **支持**（不是缺口） |
+| 7 | T22 前端**统一 t** | **一个** Transport + **一个** Player（`use-editor-session.ts`）· 宿主时钟**只**从 rAF 回调的 `timestamp` 取 · `transport.tick(dt)` → `player.renderAt(t)` · 源视频**跟随** `t`（`video.currentTime = t`），**不反过来当来源** | 🚧 **基本达标**（原生 `controls` 造成**第二个时间源** → **BO4〔P2〕**） |
+| 8 | 前端**帧号换算 / 阈值 / 读值** | `frameAt` 走共享层（前端 `grep floor(` / `* fps` **0 命中**）· 阈值 = 共享层 `DEFAULT_CONFIDENCE_THRESHOLD`（前端无自造阈值）· 拍点 / downbeat / 8 拍 / 段落 / point part / cue / 队形点 / 低置信度段**全部从包读** · 前端**不自带状态枚举** | ✅ **达标** |
+| 9 | 俯视队形图**只做外壳** | `formation-model.ts` 只做**坐标映射 / 读值**（无绘制逻辑）· `FormationPane.tsx` 只列文字 + 方向标注（**+Z 在下 / +X 在右 / 非镜像**）· 共享层 `drawFormation` **未写**（`packages/material/src` **零改动**） | ✅ **达标** |
+| 10 | 前端单测的**含金量** | 审计方**改坏 4 个纯函数**（队形图 x/z 互换 / 帧→秒写成乘法 / 时钟回拨不归零 / 低置信度判据改 `<=`）→ **4/4 变红** · 每次还原 sha256 一致 → 绿 | ✅ **真在测逻辑**（不是自证） |
+| 11 | **受保护路径** / 数据契约 | `git diff --name-status 828a405 e0a0122 -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` → **空** · `实施方案.md` **未改** · `schema_version` 仍为 **1** | ✅ **零变化** |
+| 12 | 门禁 / 回归面 | `node scripts/check.mjs` → **21 通过 / 2 跳过 / 0 失败**（退出码 **0**，跳过项均打印原因）· `pytest -q` → **917 passed / 5 skipped** · `ruff format --check` → **92 files already formatted** · `ruff check` → **All checks passed!** · `pnpm -r typecheck` → 两包全过 · `pnpm -r test` → material **16 文件 / 312 例** · tool-web **10 文件 / 88 例**（= `scripts/gate-baseline.json` 的登记，两处都对）· `git status --short --untracked-files=all` → **空** | ✅ **全绿** |
+
+**总判定：🚧 有条件通过** —— **BN1 / BN2 / BN3 三条真闭环**（§0.84 前置清单第 1 条的 P2 卡点**彻底解除**）；
+**T22 后端三个只读端点真闭环**（19 条自造探针，含目录穿越 / Range / 只读）；**T22 前端骨架基本达标**。
+本轮**新开 6 条**：**BO4〔P2〕**（源视频原生进度条 = **界面上的第二个时间源** → 统一 `t` 被打破）
++ **BO1 / BO2 / BO3 / BO5 / BO6〔P3〕**。
+→ **T23 可以开工**，但**必须带 §0.86.10 的条件**。
+
+### 0.86.2 BN 判据 —— 审计方自造探针（**不复用**实施方的 `HOST_UI_PROBES`）
+
+**工具**：`scripts/check.mjs` 的**副本**（`workspace/audit_t22/probe/check13lib.mjs`）—— **只改** `ROOT` 与两处 import 路径、
+**尾部 runner 换成单步**；判据区（`findAccumulationHits` / `findHostUiForbiddenHits` / `normalizeClockBracketAccess` /
+`HOST_UI_*`）**逐字节未改** → 探针与真实门禁**走同一条判据**。
+
+| 组 | 探针 | 期望 | 实测 |
+|---|---|---|---|
+| **A1** | `state.position.x += 1`（成员表达式） | 红 | 🔴 红 `累加式状态推进（position += …）` |
+| **A1** | `position`⏎`+= v`（跨行） | 红 | 🔴 红（行号 = `position` 所在行） |
+| **A1** | `positionRef.current += v`（`.current` ref） | 红 | 🔴 红 |
+| **A1** | `mesh.rotation.y += 0.1` / `state.position.x -= 1` / `*= 2` | 红 | 🔴 红 ×3 |
+| **A2** | `pos += 1` / `angle += v` / `x += 1` / `sum += value` / `for` 内 `angle += s` | 绿 | 🟢 绿 ×5 |
+| **A2** | `state.angle += v` / `obj.pos += 1`（弱状态名在**成员属性位**） | 红 | 🔴 红 ×2 |
+| **A3** | `Date['now']()` / `Date["now"]()` / `performance['now']()` | 红 | 🔴 红 ×3（标签归一为 `Date.now()` / `performance.now()`） |
+| **A3** | `Date.now()` / `performance.now()` / `new Date()`（无参） | 红 | 🔴 红 ×3 |
+| **A3** | `new Date(createdAt)`（有参）/ 字符串里 / 注释里 | 绿 | 🟢 绿 ×3 |
+| **A5** | `arr[0] += 1` / `++position` / `position++` / 别名转写 | 绿 | 🟢 绿 ×4 —— **与计划登记的「已知边界」逐条一致** |
+| **A6** | `composition += 1` / `positioning += 1` / `reposition += 1` / `yawning += 1` / `composition += value` | 绿 | 🔴 **红 ×5** → **BO1**（**已登记**的取舍：漏报比误报危险） |
+| **A7** | `state['position'] += 1` | 红 | 🟢 **绿** → **BO2**（**未登记**） |
+| **A7** | `state.position = state.position + 1` / `state.position.x = state.position.x + 1` / `Object.assign(state.position, { x: 1 })` / `state.position ??= 0` | 红 | 🟢 **绿 ×4** → **BO3**（**未登记**） |
+| **A7** | 字符串里的 `position += 1` / 注释里的 / 普通 `for (let i = 0; i < 10; i += 1)` | 绿 | 🟢 绿 ×3 |
+
+**门禁级实测**（注入真实文件 → 跑门禁 ⑬ → 还原 sha256 校验）：
+`tool-web/src/editor/clock.ts` 注入 `state.position.x += 1` / `${position += 1}` / `${performance.now()}` / `Date['now']()` / 跨行 `+=`
+→ **5/5 判红并报 `tool-web/src/editor/clock.ts:45`（或 :46）**；**模板插值**由门禁**单独再扫一遍**（正确）。
+
+### 0.86.3 共享层判据 —— **未被这次重构削弱**（逐条注入 · 9/9 红）
+
+「匹配从**逐行**改成**整段文本 + 属性链**」是本批唯一的**回归风险点** → 审计方**逐条实测**：
+
+| 注入（进 `packages/material/src/core/runtime.ts`） | 门禁 ⑬ 实测 |
+|---|---|
+| `fetch('/audit-probe')` | 🔴 红 `runtime.ts:117 fetch(...)（数据由宿主注入）` |
+| `localStorage.getItem('x')` | 🔴 红 `runtime.ts:117 localStorage（禁止任何持久化）` |
+| `Math.random()` | 🔴 红 `runtime.ts:117 Math.random()` |
+| `performance.now()` | 🔴 红 `runtime.ts:117 performance.now()` |
+| `Date.now()` | 🔴 红 `runtime.ts:117 Date.now()` |
+| `'#ff0000'`（写死色值） | 🔴 红 `runtime.ts:117 十六进制色值（R8）` |
+| `globalThis.__IS_TOOL__` | 🔴 红 `runtime.ts:117 宿主标志位（BM9）` |
+| `const isTool = true;` | 🔴 红 `runtime.ts:117 宿主判定标识符` |
+| `host === 'tool'` | 🔴 红 `runtime.ts:117 宿主取值分支` |
+
+→ **9/9 判红 + 报出 `file:line`**；**每一次还原后 sha256 与注入前逐字节一致**、门禁回绿；
+**工作树最终干净**（`git status --short --untracked-files=all` → 空）。
+**结论：共享层判据既没被削弱，也没被重构出新的假红**（`normalizeClockBracketAccess()` 对共享层只是**加严**：
+下标写法现在也判红；归一后的文本若落在字符串 / 注释 / 模板准文本里 → 仍被「剥注释与字符串」抹掉 → **不产生假红**）。
+
+### 0.86.4 T22 后端 —— 三个**只读**端点（审计方**自建** 19 条探针）
+
+**夹具**：审计方**自己**建（`workspace/audit_t22/probe/test_editor_audit.py`）—— `tmp_path` 下的**临时工作区 + 临时库**
+（**不碰**本机 `workspace/tool.db`；本机也确实没有它）；**不复用**实施方的用例。
+
+| 组 | 探针 | 期望 | 实测 |
+|---|---|---|---|
+| 正常 | `package` 原样返回 | 200 + **逐字节相同** | ✅ |
+| 正常 | `motion` 返回轨字节（`application/octet-stream`） | 200 + 字节相同 | ✅ |
+| 正常 | `proxy` 从 `jobs/<job_id>/proxy.mp4` 流式返回 | 200 + `video/mp4` + 字节相同 | ✅ |
+| 拒因码 | 素材不存在 → **404** + `material_not_found`（**响应体不是 `{}`**） | ✅ |
+| 拒因码 | 包不在位 → **404** + `material_package_missing` | ✅ |
+| 拒因码 | 成员不存在 → **404** + `material_member_not_found` | ✅ |
+| 拒因码 | 轨文件不在位 → **404** + `material_motion_missing` | ✅ |
+| 拒因码 | 作业产物已清理（无关联作业 / 作业目录已删）→ **404** + `material_proxy_unavailable` | ✅ |
+| 穿越 | `member_id` = `../../etc/passwd` / `..%2f..%2fetc%2fpasswd` / `%2e%2e%2f…` / `..\..\secret` / `/etc/passwd` | 4xx + **读不出文件** | ✅ ×5（`../../etc/passwd` 等 → **404 路由级**；`..\..\secret` → **404 `material_member_not_found`**；**响应体均无目标文件内容**） |
+| 穿越 | 包内 `data` = `../secret.bin`（相对越界） / `/etc/passwd`（绝对路径） | 4xx + 读不出 | ✅ ×2（**400** + `material_motion_missing`） |
+| 只读 | 三个端点各调一次 → **全库逐表 `SELECT *` 前后比对** | 完全一致 | ✅ |
+| 只读 | 调 `proxy` 后 `materials/` 下**零**个 `*.mp4` | 视频**绝不**进素材库 | ✅ |
+| Range | `Range: bytes=0-3` | 支持拖进度条 | ✅ **206** + `content-range: bytes 0-3/64` + `accept-ranges: bytes` |
+
+**代码路径核对**：`read_proxy_path()` **只**走 `Workspace.job_file(job_id, PROXY_FILENAME)`（`jobs/<job_id>/proxy.mp4`），
+`PROXY_FILENAME` 由 `pipeline/ingest.py` **立成常量**（写入侧与读取侧**同一份** → 改名不会静默 404）；
+`read_motion_bytes()` 的路径**只由包内容推导**（`choreo.tracks[].data`）+ `.resolve()` 后**校验仍在素材目录内**。
+
+### 0.86.5 T22 前端 —— 统一 `t` / 换算 / 阈值 / 读值 / 队形图外壳
+
+- **统一 `t`**：`use-editor-session.ts` 建**一个** `createTransport` + **一个** `createPlayer`；播放循环 = **宿主 rAF** →
+  `transport.tick(dt)` → `player.renderAt(transport.time)`；**共享层 `Transport` 的语义已核**（`tick` 只在播放中推进、
+  时间变了才广播 `change`、`frameAt` 是共享实现）。
+- **源视频是「跟随」不是「来源」**：`SourceVideoPane.tsx` 订阅 `transport.on('change')` → `video.currentTime = target`
+  （漂移 > 0.3 s 才纠正）→ **没有**拿 `video.currentTime` 当 `t` 的来源 ✅。
+  ⚠️ **但 `<video controls>` 的原生进度条仍能独立移动视频** → **BO4〔P2〕**。
+- **时钟禁令**：`tool-web/src` 全量 grep `performance.now(` / `Date.now(` / 无参 `new Date(` → **仅 1 命中，且在注释里**
+  （`clock.ts:6` 的禁止性说明）→ **生产代码 0 命中** ✅。
+- **帧号换算**：前端 `grep floor(` / `* fps` → **生产代码 0 命中**（2 处命中全在**注释**里：`timeline-model.ts:7` / `use-editor-session.ts:8` 的禁止性说明）· 全部走共享层 `frameAt` ✅。
+- **阈值**：前端**无自造阈值**（`0.5` / `0.6` 的命中全在 `app.css` 的 `opacity`）· 低置信度阈值 = 共享层
+  `DEFAULT_CONFIDENCE_THRESHOLD`（`material-source.ts:17` 引入、`:112` 使用）✅。
+- **读什么一律从包读**：`material-source.ts` 的拍点 / downbeat / 8 拍 / 段落 / point part / cue / 队形点 / 低置信度段
+  **全部**来自 `readMaterial()` 的运行时包 ✅。
+- **前端不自带状态枚举**：`clock.ts` 的 `running` → **`active`**。**这个撞车是哪道门禁**：`services/tool-api/tests/
+  test_frontend_status_literals.py::test_no_frontend_source_uses_a_status_name_as_an_identifier`（审计 **BL4** 的扫描器）
+  —— 审计方**把 `active` 改回 `running`** 实测 → **1 failed / 2 passed**（红）→ 改名是**真被强制**的，不是改个名好看；
+  **语义没有变味**（`active` 仍表示「宿主时钟是否在跑」，与作业状态「运行中」无关）✅。
+- **队形图只做外壳**：`formation-model.ts` 只有 `projectStageToFormation` / `collectFormationPoints`（**映射与读值**）·
+  `FormationPane.tsx` 只列**文字**（成员 id + x / z + 归一化百分比）+ 方向标注（**+Z 在下 / +X 在右 / 非镜像**）·
+  **没有画绘制逻辑** ✅（真正的绘制属 **T25** 的共享层 `drawFormation`）。
+- **越界检查**：`git diff --name-status 828a405 e0a0122` → `packages/material/src/tool` **零改动** · 共享层 `drawFormation` **未写** ·
+  导出处理器**未写**（`services/pipeline/src/pipeline/assemble.py` **未动**）· **组包接线未做**（附录 B 的 `T21-B1` 仍 **未勾选**）✅。
+- **前端单测的含金量**：审计方**改坏 4 个纯函数** → **4/4 变红**（M1 队形图 x/z 互换 / M2 帧→秒写成乘法 /
+  M3 时钟回拨不归零 / M4 低置信度判据改 `<=`）→ **不是恒红**，也**不是自证** ✅。
+
+### 0.86.6 红线 / 契约 / 门禁 / 文档
+
+- **受保护路径 diff = 空**（`schema` / `packages/material/src` / `packages/material/fixtures` / 生成物 / `uv.lock` /
+  `pnpm-lock.yaml` / `AGENTS.md`）· `实施方案.md` **未改** · `schema_version` 仍为 **1**（`schema/material.schema.json` 的 `const: 1`）。
+- **门禁三处一致**：门禁 ⑲ 实读计划 §12.1 → `17 道（常开 15 / 条件启用 2 / 待落地 0），**已实读** …… 一致`；
+  `EXPECTED_GATE_IDS` / `GATE_REGISTRY` 与之一致（门禁自身比对，多一道 / 少一道即红）✅。
+- **门禁 ⑬ detail 如实**：共享层 **API 禁止项 27 个文件** / **色值 27 个文件** / **宿主判定 10 条（自带反例 11 条）** /
+  **显式豁免 1 条（色值）+ 0 条（宿主判定）**；工具端 UI **扫描 26 个文件**（审计方数 `tool-web/src` 的 `.ts/.tsx` = **26** ✅）/
+  **自带反例用例 17 条**（= `HOST_UI_PROBES` 长度 ✅）/ **显式豁免 0 条** ✅。
+- **门禁 ⑳**：段号占用**无重名**（核对 **328** 个带编号的二级标题）；本轮新增的 `§0.86` / `§7BI` / `附录 ZAO` **扫描确认未占用** ✅。
+- **`AUDIT.md` 字节级校验**：仓库 blob **2447518 → 2462895 字节（+15377）**，**只追加**（`new.startswith(base)` = **True**）；
+  **§0.84 段 26102 字节、§0.85 段 17964 字节，两版逐字节相等** ✅；工作树 **19529 CRLF / 孤立 LF = 0** / 无 BOM ✅；
+  **U+FFFD 仍恰好 2 枚**（基线既有，**没有被「修掉」**）✅。
+- **基线同步**：`scripts/gate-baseline.json` 登记 material **16 / 312** · tool-web **10 / 88** → 审计方自跑 `pnpm -r test`：
+  material `Test Files 16 passed (16)` / `Tests 312 passed (312)` · tool-web `Test Files 10 passed (10)` / `Tests 88 passed (88)`
+  → **两处都对得上** ✅。
+- **回归面**：`pytest -q` → **917 passed / 5 skipped**（**不下降**）· `ruff format --check` → **92 files already formatted** ·
+  `ruff check` → **All checks passed!** · `pnpm -r typecheck` → 两包全过 · `node scripts/check.mjs` → **21 / 2 / 0**（退出码 0）·
+  `git status --short --untracked-files=all` → **空** ✅。
+
+### 0.86.7 本轮**新开缺陷**（编号段 `BO` · **不复用** BM / BK / BL / BI / BG / BF / BN / AX / AW 旧号）
+
+#### BO4〔P2〕**源视频的原生 `controls` 进度条 = 界面上的第二个时间源** → 统一 `t` 被打破
+
+- **落点**：`tool-web/src/panes/SourceVideoPane.tsx`（`<video … controls>` + 只订阅 `transport.on('change')`）。
+- **触发条件**：传输层**暂停**时，用户拖动 `<video>` 的**原生进度条** → `transport.time` **不变** → `Transport.setTime()`
+  **只在时间变了才广播 `change`** → 同步逻辑**根本不跑** → 视频停在用户拖到的位置，**人偶 / 时间轴仍停在原处**。
+  再点「播放」→ `t` 从原处继续 → 漂移 > 0.3 s → 视频被**拽回** `t` → 用户看到「视频自己跳回去了」。
+- **影响**：**人偶 / 时间轴 / 源视频三者可以同时显示不同时刻，且不报错、不告警** —— 正是本项目最贵的那类洞
+  （「几层各说各话」）。本棒（§0.84 前置清单第 1 条）的**核心架构约束就是「统一 `t`」**，这一条**在界面上被原生控件破掉**。
+  ⚠️ **T23 是拖拽棒** → 届时「时间轴拖拽」与「视频原生进度条」会**并存两个 seek 入口** → 这条**会被放大**。
+- **证据**：`tool-web/src/panes/SourceVideoPane.tsx:34-51`（只订阅 `transport.on('change')`，**无** `onSeeked` / `onTimeUpdate`）；
+  `packages/material/src/player/transport.ts:157-161`（`setTime` 只在 `next !== time` 时 `emit('change')`）；
+  `tool-web/src/api/client.ts` 的 `materialProxyUrl` 注释写着「**也天然支持拖动进度条（Range 请求）**」→
+  **实施方的意图就是让用户能拖视频** → 意图**已登记**，但**接线没做**（「登记了 ≠ 会被做」）。
+- **整改落点**：`SourceVideoPane.tsx` —— 二选一：
+  ① **让用户的拖动驱动统一 `t`**：`<video onSeeked={(e) => session.seek(e.currentTarget.currentTime)}>`（推荐：与「视频可拖」的意图一致）；
+  ② **去掉 `controls`**，seek 只由时间轴 / 工具条提供（T23 落地后按 T23 的交互口径定）。
+  **期限：T23 开工前必须清**（见 §0.86.10）。
+
+#### BO1〔P3〕**强状态名的子串匹配 → 普通单词被误报**（假红）
+
+- **触发条件**（审计方实测**判红**）：`composition += 1` · `positioning += 1` · `reposition += 1` · `yawning += 1`。
+- **影响**：**假红**（不产出错误数据）→ 写这类名字时**被拦** → 改量名或走豁免登记 → **稀释豁免登记制的可信度**
+  （与上一轮 **BN2** 同族）。
+- **实施方已如实登记**（计划 §12.1 第 13 条 + `check.mjs` 的注释：「普通单词恰好含强状态名子串的标识符（如 `composition` 含
+  `position`）**会误报** —— 取舍理由 = **漏报方向比误报方向危险**」）→ **不是未登记的口子**，但**取舍仍可优化**。
+- **整改落点**：`scripts/check.mjs` 的 `findAccumulationHits()` → 把「子串包含」改成「**词段匹配**」：
+  标识符按 `_` 与**驼峰边界**切成词段序列，强状态名也切成词段序列，命中 = 强状态名的词段序列是标识符词段序列的
+  **连续子序列** → `positionRef` → `['position','Ref']` ✅ 中 · `currentTimeMs` → `['current','Time','Ms']` ✅ 中 ·
+  `composition` / `positioning` / `yawning` → 各自单段 ✅ **不中**。**验收例必须同时包含这四个**（否则改完仍会误报 / 漏报）。
+
+#### BO2〔P3〕**字符串键的成员属性漏报**（书面口径「任意一段含它」与实现不一致）
+
+- **触发条件**（实测**放行**）：`state['position'] += 1` —— 属性名是**字符串字面量** → 判据「先剥注释与字符串」把它**抹掉**。
+- **影响**：漏报方向。**写法罕见**（现实风险低）→ 但**书面口径与实现不一致**：计划 §12.1 第 13 条写的是
+  「累加目标的**任意一段**（裸标识符或成员属性）**含**它 → 判红」—— 「成员属性」含字符串键的写法。
+  ⚠️ **同一个根因在时钟族**已被实施方**亲手修过**（`normalizeClockBracketAccess()`：BN3 的根因就是「`'now'` 是字符串字面量，
+  剥字符串时被抹掉」）→ **累加族没做同样的归一** = **同一个坑只填了一半**。
+- **整改落点**：`scripts/check.mjs` → 把 `normalizeClockBracketAccess()` 的思路**复用到累加族**（归一 `['name']` → `.name`），
+  **或**把该形态**并列写进**计划 §12.1 第 13 条的「已知边界」（当前**未登记**）。
+
+#### BO3〔P3〕**语义等价的累加写法漏报**（且**未登记**）
+
+- **触发条件**（实测**全部放行**）：`state.position = state.position + 1` · `state.position.x = state.position.x + 1` ·
+  `Object.assign(state.position, { x: 1 })` · `state.position ??= 0`。
+- **影响**：漏报方向。前两条与 `+=` **语义完全等价**（同一条「累加式状态推进」）→ 照这样写**时间轴照样漂、且不报错**。
+  ⚠️ **计划 §12.1 第 13 条只登记了三条**（`arr[0] += 1` / `++`·`--` / 别名转写）+ 子串误报 —— **这四条不在其中**
+  → 「**登记了 ≠ 会被验**」：**未登记的口子 = 没人知道它存在**。
+- **整改落点**：`scripts/check.mjs` 的 `findAccumulationHits()` → 或扩判据（把 `x = x + …` 与 `x += …` 视为同族；
+  `Object.assign` / `??=` 属**状态写入**而非累加，可**显式放行但必须登记**），**或**逐条**写进已知边界**。
+
+#### BO5〔P3〕**「源码里没有任何 `+=`」的声明与事实不符**
+
+- **实测**：`tool-web/src` 全量 grep `+=` → **5 处命中**（`editor/confidence.ts:55` `frame += 1` · `:57` `joint += 1` ·
+  `:58` `sum += …` · `app/importForm.ts:276` `offset += chunkSize` · `:278` `binary += …`）。
+- **事实**：这 5 处**都不是**动画状态槽位（门禁放行 → 门禁行为**正确**）；但**「没有任何 `+=`」这句话是假的**。
+- **落点**：计划 §7.10（T22 的落地方式）+ 附录 B 的 **T22** 条目 + `README.md`（三处同款措辞）。
+- **改法**：改成「源码里**没有任何对动画状态槽位的累加**（现存 5 处 `+=` 全是**帧内局部量**：循环计数器 / 求和）」。
+
+#### BO6〔P3〕**`useEditorSession` 返回的对象每次渲染都是新身份** → 订阅与 memo 失效
+
+- **落点**：`tool-web/src/editor/use-editor-session.ts`（返回**对象字面量**）· `tool-web/src/panes/SourceVideoPane.tsx`
+  （`useEffect(…, [session])`）· `tool-web/src/views/EditorView.tsx`（`useMemo(…, [material, session])`）。
+- **触发条件**：播放中每帧 `setFrame` → 重渲染 → **新的 `session` 身份** → ① 视频面板的 `useEffect` **每帧退订 + 重订**；
+  ② `formation` 的 `useMemo` **每帧重算**（memo **永不命中**）。
+- **影响**：功能**正确**（无泄漏、无错帧）→ 只是**每帧多余的退订/重订与重算**（性能 / 可维护性）。
+- **整改落点**：`use-editor-session.ts` → 用 `useMemo` 固化返回值，或把 `session` 拆成「**稳定引用** + **变化的数值**」
+  （`transport` / `player` / `toggle` / `seek` 稳定，`frame` / `playing` / `camera` 走各自的 state）。
+### 0.86.8 `AUDIT.md` 字节级校验 + **未验证项**（如实登记 · 不许把没验的说成验过）
+
+**字节级校验**（审计方自跑，脚本 `workspace/audit_t22/probe/audit_bytes.py`）：
+
+| 检查项 | 实测 | 判定 |
+|---|---|---|
+| **只追加**（原文件逐字节 = 新文件前缀） | 基线 blob **2447518** 字节 → 新 blob **2462895** 字节（**+15377**）；`new.startswith(base)` = **True** | ✅ |
+| **§0.84 逐字节未改** | 两版该段**长度 26102 == 26102** 且**逐字节相等** | ✅ |
+| **§0.85 逐字节未改** | 两版该段**长度 17964 == 17964** 且**逐字节相等** | ✅ |
+| **全 CRLF**（工作树） | CRLF **19529** / LF **19529** → **孤立 LF = 0** | ✅ |
+| **U+FFFD** | 基线 **2** 枚 → 本批后 **2** 枚（**未被「修掉」**） | ✅ |
+| **BOM** | 无 | ✅ |
+
+⚠️ **如实登记**：**git 仓库里存的是 LF**（`git show` 取出的 blob 全 LF；工作树是 CRLF）→「全 CRLF」这条**只在工作树成立**，
+**提交物仍是 LF**（仓库既有机制 · 非本批引入）。
+
+**未验证项**（本轮**真的没验**）：
+
+- **真实素材的手性**（门禁 ⑫ **层 2**）：**未跑**（需 `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1` + MediaPipe 权重 + 真实源视频 → 本仓两者皆无）；
+  门禁输出本身也写明「层 1 是机制验证，**不是**『已用真实视频验证过手性』」。
+- **前端界面**：**未在浏览器人工看过**（本机浏览器 MCP 不可用）→ 本批**有界面改动**（`EditorView` + 五个面板 + 素材库入口）
+  → **实际运行效果零人眼确认**（实施方在计划里也如实登记了这一点）。
+- **前端组件本体无单测**：本仓**无 jsdom**、本批**不新增依赖** → React 组件的**渲染行为**（含 BO4 描述的原生控件交互）
+  **未被自动化守住**（只守了纯逻辑层）。
+- **多成员 / 中途入场的真实包**：本轮的素材包**都是审计方自造的最小包**（单成员、`start_index = 0`）→ `start_index > 0` 的轨在
+  **前端**路径上**未跑过真实数据**（core 侧另有 `facing-start-index.test.ts` 守着，但那是 core 的读侧）。
+- **并发 / 长素材的性能**：低置信度扫描是**逐帧 × 逐关节**（`confidence.ts:55-58`）→ 长素材的耗时**未实测**。
+- **门禁 ⑬ 的扫描范围边界**：只扫 `tool-web/src`（26 个 `.ts/.tsx`）→ `tool-web/scripts/visual/**`（Node 侧视觉回归脚本）与
+  `tool-web/*.html`（当前无内联脚本）**不在**范围 → 「将来 HTML 内联脚本」这条路径**未验**。
+- **实施方声称的 sha256 值**：审计方**未复现**实施方写的哈希值 → 用的是**自己**的备份 / 还原 / sha256 校验链（每次 `restore=True`）。
+
+**审计方自查发现的已知留白**（本轮实测确认，**逐条如实登记**）：
+
+| # | 留白 | 实测 |
+|---|---|---|
+| L1 | `arr[0] += 1`（下标形态）**不判红** | 🟢 绿 —— **与计划登记一致** |
+| L2 | `++` / `--` **不判红** | 🟢 绿 —— **与计划登记一致** |
+| L3 | 别名转写（`const p = state.position; p += 1`）**不判红** | 🟢 绿 —— **与计划登记一致** |
+| L4 | 普通单词含强状态名子串（`composition` 等）**会误报** | 🔴 红 —— **与计划登记一致**（取舍已写死）→ **BO1** |
+| L5 | `state['position'] += 1`（字符串键）**不判红** | 🟢 绿 —— **计划未登记** → **BO2** |
+| L6 | `state.position = state.position + 1` / `Object.assign(state.position, …)` / `state.position ??= 0` **不判红** | 🟢 绿 —— **计划未登记** → **BO3** |
+| L7 | `proxy` 端点按 `jobs.material_id` **取最近一条**作业（`created_at` 倒序 + `rowid` 倒序）→ 若**最近**那条的产物已清理而**更早**那条还在 → 仍返回 404 | 代码路径已核（`repository.find_latest_job_for_material`）→ **未造多作业场景实测** |
+| L8 | `motion` 端点的**路径越界**与**轨文件不在位**共用拒因码 `material_motion_missing`（前者是 400、后者是 404） | 实测确认 → **码表粒度**问题（前端按码分流时分不出这两件事） |
+| L9 | 前端逐成员串行拉轨（`loadEditorMaterial` 的 `for` 循环里 `await`）→ N 条轨 = N 次往返 | 代码路径已核 → **未实测耗时** |
+
+### 0.86.9 结论
+
+**结论：🚧 有条件通过**。
+
+- **BN1 / BN2 / BN3 三条真闭环**（审计方自造 **42 条函数级 + 5 条门禁级**探针，另有 **9 条共享层注入**证明判据**未被削弱**）
+  → **§0.84 前置清单第 1 条的 P2 卡点彻底解除**（上一轮 §0.85.13 留的那条硬条件「提交前人工核『累加』」**可以退休**：
+  门禁现在**自己在成员表达式 / 跨行 / `.current` ref 上有牙**）。
+- **T22 后端三个只读端点真闭环**（19 条自造探针：正常 / 拒因码 / 目录穿越 / 只读 / Range / 不复制视频）。
+- **T22 前端骨架基本达标**（统一 `t` 的骨架成立 · 帧号走共享层 `frameAt` · 阈值走共享层 · 读值全从包读 · 队形图只做外壳 ·
+  前端单测**有牙**（4 条变异全红））。
+- **红线 / 契约零变化** · **门禁 21 / 2 / 0** · **回归面不下降**（917 / 5）· **基线两处都对**。
+- **新开 6 条**：**BO4〔P2〕** + BO1 / BO2 / BO3 / BO5 / BO6〔P3〕。
+
+### 0.86.10 结论 · 下一棒任务书边界
+
+**T23（时间轴拖拽 + 快捷键 + Undo + 持久化）：🚧 可以开工**，但**必须带以下条件**：
+
+1. **【P2 · BO4】统一 `t` 不许出现第二个时间源** —— T23 的**每一个 seek 入口**（时间轴拖拽 / 快捷键 / Undo 回到某帧）
+   **必须走共享层 `transport.seek()`**；同时**必须处理** `<video controls>` 的原生进度条（二选一：`onSeeked` → `transport.seek`，
+   或去掉 `controls`）→ **不许**出现「拖时间轴动了、视频不动」或「拖视频动了、人偶不动」。
+2. **帧号一律全局帧号**（`tracks[].start_index` + 段内局部下标）· `start_index > 0` **先加偏移** · 秒 = 全局帧号 ÷ fps；
+   走位与朝向登记**同一套**基准（`AGENTS.md` §3.3 / 计划 §7.10）。
+3. **写回走 core 的 `recordFacingOverride` / `flipFacing`**（前端**不许**直接往包里写）→ 读侧用 `coveredFrameRanges`。
+4. **本棒会动到「累加」**：门禁 ⑬ 的累加族**现在有牙**，但 **BO2 / BO3 的两种写法仍漏报** → T23 的时间轴代码
+   **提交前须人工核一遍「有没有对状态槽位的累加」**（含 `x = x + …` 这种等价写法），
+   并把 **BO2 / BO3 两条形态补进 `HOST_UI_PROBES`**（判据改弱当场红）。
+
+**T24（`@material/tool`）：前置**未解除** —— §0.84 前置清单第 **2** 条（`src/tool` 的红线复验）仍待办（**T24 落代码后**做）；
+本批 `packages/material/src/tool` **零改动**（仍是空壳）→ **该条仍只能判 ⚠️**。
+
+**T25（共享层 `drawFormation`）：前置**已解除** → **可以开工**。
+（T22 的队形图外壳方向正确：+Z 在下 / +X 在右 / 非镜像，且**只做映射不画**。）
+⚠️ **T25 必须**：把方向口径写进**共享层**并与 `player/camera.ts` 的 `top` 档**逐字一致**（`up = (0,0,-1)`）→
+**不许**在 `tool-web` 另写一份绘制（R10）；镜像由门禁 ⑪ 单独守。
+
+**T27（导出）/ T21-B1（组包接线）：前置**未解除**（导出处理器未写 · 组包接线未做 · 附录 B 的 `T21-B1` 仍未勾选）。
+
+**本段 + 台账 + 附录只追加**（**§0.85 及之前的任何段落一字未改** · 字节级校验见 **§0.86.8**）；
+**未改任何实现代码**（注入实验当场还原 + sha256 校验）；**只 commit、未 push**。
+---
+
+## 7BI 审计方**闭环台账**（第六十六轮实施审计 · 编号段 `BO` · 2026-12-29）
+
+> 📌 **本节由审计方创建**（被审计批次 = `e0a0122` · 基线 `828a405`）。
+> ⚠️ **§0.85 及之前的任何段落一字未改** → 本节**只追加**。
+> 📌 **判定归审计方**：实施方的台账（**§7BH**）与执行记录（**附录 ZAN**）**原样保留**，审计方**只做独立复审**。
+
+### 7BI.1 逐条闭环状态
+
+| 被审项 | 级别 | 实施方做法（**线索 · 不采信**） | **审计方实测**（自造探针） | 判定 |
+|---|---|---|---|---|
+| **BN1** 累加判据 · 成员表达式 / 跨行 / `.current` ref | **P2** | 判据改成「**整段文本 + 属性链**」+ 强 / 弱状态名两档 + 补 3 条自带反例 | **42 条函数级探针**：`state.position.x += 1` / 跨行 / `positionRef.current += v` / `mesh.rotation.y += 0.1` / `-=` / `*=` **全红**（标签与行号正确）· **5 条门禁级注入**（真实文件）**全红且报 `file:line`** · 每次还原 sha256 一致 | ✅ **真闭环** |
+| **BN2** 名单式判据过宽 → 假红 | **P3** | 拆成**强状态名**（子串 · 大小写不敏感）/ **弱状态名**（`pos` / `angle` · 只在成员属性位判红） | `pos += 1` / `angle += v` / `x += 1` / `sum += value` / `for` 内 `angle += s` **全绿** · `state.angle += v` / `obj.pos += 1` **红** · 但**子串面**：`composition` / `positioning` / `reposition` / `yawning` **全红** → **BO1**（已登记的取舍） | ✅ **真闭环**（残留 **BO1**） |
+| **BN3** 时钟族 · 下标写法 | **P3** | 新增 `normalizeClockBracketAccess()` → 归一成点号写法再判红 | `Date['now']()` / `Date["now"]()` / `performance['now']()` **全红**（标签归一为 `Date.now()` / `performance.now()`）· 字符串 / 注释 / 模板准文本里的写法 **全绿**（**无假红**） | ✅ **真闭环** |
+| 共享层判据**未被这次重构削弱** | **P2**（回归风险） | 判据从「逐行」改成「整段文本」 | **9 条注入**（`fetch` / `localStorage` / `Math.random()` / `performance.now()` / `Date.now()` / 写死色值 / 宿主标志位 / 宿主判定标识符 / 宿主取值分支）→ **9/9 判红 + 报 `file:line`** · 还原 sha256 一致 · 工作树干净 | ✅ **未被削弱** |
+| **T22 后端** · 三个只读端点 | — | `editor.py` + `app.py` 三个 `GET` + `repository.find_latest_job_for_material` | **19 条自建探针**全绿：正常路径 ×3 · 拒因码 ×6（**404 + 码** · 响应体**不是 `{}`**）· 目录穿越 ×7（`member_id` 5 种 + 包内 `data` 2 种 → **全 4xx**、**无文件内容泄漏**）· 只读 ×2（**全库逐表比对无差异** · `materials/` 下 **0** 个 `*.mp4`）· **Range** → **206** + `content-range` + `accept-ranges` | ✅ **真闭环** |
+| **T22 前端** · 统一 `t` | — | 一个 Transport + 一个 Player + 宿主 rAF 时钟 | `use-editor-session.ts` 建**一个** transport + **一个** player；`tick(dt)` → `renderAt(t)`；共享层 `Transport.setTime` 只在时间变了才 `emit('change')` · 源视频**跟随** `t`（`video.currentTime = t`）· **但 `<video controls>` 让视频能独立移动** → **BO4〔P2〕** | 🚧 **基本达标** |
+| **T22 前端** · 换算 / 阈值 / 读值 / 队形图外壳 | — | `frameAt` / `DEFAULT_CONFIDENCE_THRESHOLD` / 全从包读 / 只做映射 | `grep` 核：前端 `floor(` / `* fps` **0 生产命中** · 阈值**无自造** · 拍点 / downbeat / 8 拍 / 段落 / point part / cue / 队形点 / 低置信度段**全部从包读** · `formation-model.ts` **只做映射与读值**（无绘制）· `FormationPane` 只列文字 + 方向（**+Z 在下 / +X 在右 / 非镜像**）· 共享层 `drawFormation` **未写** | ✅ **达标** |
+| **T22 前端** · 单测含金量 | — | 三个测试文件（23 例） | **4 条变异**（队形图 x/z 互换 / 帧→秒写成乘法 / 时钟回拨不归零 / 低置信度 `<=`）→ **4/4 变红** · 还原 sha256 一致 → 绿 | ✅ **真在测逻辑** |
+| **T22 前端** · `running` → `active` 的撞车 | — | 改名（注释说是「作业状态字面量」） | **撞车的是** `services/tool-api/tests/test_frontend_status_literals.py::test_no_frontend_source_uses_a_status_name_as_an_identifier`（**BL4** 扫描器 · `running` ∈ `JOB_STATUSES`）→ 改回 `running` 实测 **1 failed / 2 passed**（红）→ **改名真被强制**；**语义没变味**（仍是「宿主时钟是否在跑」） | ✅ **真被强制** |
+| 红线 / 契约 / 门禁 / 文档 / 基线 / 回归面 | — | 声称「契约零变化 / 门禁总数不变 / 基线已更新」 | 受保护路径 diff **空** · `实施方案.md` 未改 · `schema_version` = **1** · 门禁 **21 / 2 / 0**（退出码 0）· 门禁 ⑬ detail **如实**（共享层 **27 + 27** 个文件 · 工具端 **26** 个文件 · **17** 条探针 · 豁免 **1** 色值 + **0** 工具端）· 门禁 ⑲ **17 道（15 / 2 / 0）**· 门禁 ⑳ **328** 个带编号标题**无重名** · `AUDIT.md` **只追加**（**+15377** 字节）· §0.84 / §0.85 **逐字节未改** · 全 CRLF · U+FFFD **2** · `pytest` **917 / 5** · `pnpm -r test` **16 / 312** + **10 / 88**（= 基线）· 工作树**干净** | ✅ **全部达标** |
+
+### 7BI.2 判据核对表（**判据来源 → 是否真被强制执行 → 证据**）
+
+| # | 判据（来源） | 是否真被强制执行 | 证据（审计方实测） |
+|---|---|---|---|
+| 1 | **AGENTS.md §9 渲染**第 1 条「动画状态全部由 `t` 推导，没有 `position += velocity` 这类累加」 | **是**（**标量 / 成员表达式 / 跨行 / `.current` ref** 四种写法全覆盖）· 仍有 **BO2 / BO3** 两种写法漏报 | A1 组 10 条全红；门禁级 5 条全红 |
+| 2 | **AGENTS.md §9 渲染**第 2 条「没有读 `performance.now()` 参与动画；时钟由宿主注入」 | **是**（点号 + 下标写法同族） | A3 组 6 条正例全红、3 条负控制全绿 |
+| 3 | **AGENTS.md §4** 共享层禁止事项（`fetch` / 持久化 / `Math.random` / 时钟 / 写死色值 / 写死线宽 / **宿主判定**） | **是**（**本批重构未削弱**） | 9 条注入 9/9 红 + `file:line` |
+| 4 | §0.85.11 **BN1** 的整改落点（判据改成「匹配 `+=` 左端的标识符或属性链」+ 跨行合并 + 补自带反例） | **是** | 42 条函数级探针 + 5 条门禁级注入 |
+| 5 | §0.85.11 **BN2** 的整改落点（收窄 `pos` / `angle` 或写明「命中即需人工判断」） | **是**（拆强弱两档 + 弱状态名只判成员属性位） | A2 组 5 条负控制全绿 + 2 条成员属性位全红 |
+| 6 | §0.85.11 **BN3** 的整改落点（下标写法同族或并列登记为已知留白） | **是**（归一后同族判红） | A3 组 3 条下标写法全红 |
+| 7 | §0.85.13 硬条件 3「§0.84 前置清单第 2 / 3 条仍待办」 | **仍是待办**（`src/tool` 仍空壳 → 属 **T24**；占位队形面板**已按方向口径**做，**第 3 条**可结） | `packages/material/src/tool` **零改动**；`FormationPane` 方向标注正确 |
+| 8 | §0.85.13 硬条件 1 / 2（时间轴状态推进一律由 `t` 推导 · 提交前人工核累加） | **硬条件 1 仍成立**（且门禁已有牙）· **硬条件 2 可退休**（门禁自己在成员表达式 / 跨行上有牙） | 门禁级 5 条注入 |
+| 9 | 计划 §12.1 第 13 条的**机器可读口径**与实现一致 | **是** | 门禁 ⑬ detail 与 `HOST_UI_*` 常量逐条对得上（17 条探针 / 强 7 弱 2） |
+| 10 | **T22 的三个端点只读**（不写库 / 不改状态位 / 不碰状态机 / 不触发导出） | **是** | 全库逐表 `SELECT *` 前后比对**完全一致** |
+| 11 | **目录穿越**（路径只由包内容推导 + 解算后仍在素材目录内） | **是** | 7 条穿越探针全 4xx、无内容泄漏 |
+| 12 | **源片不进素材库**（`assert_materials_clean` 红线） | **是** | 调 `proxy` 后 `materials/` 下 **0** 个 `*.mp4` |
+| 13 | **统一 `t`**（一个 Transport + 一个 Player + 一个绝对时间驱动所有层） | **部分**（骨架成立 · **原生 `controls` = 第二个时间源** → **BO4〔P2〕**） | `SourceVideoPane.tsx` 只有 `transport.on('change')`，无 `onSeeked`；`Transport.setTime` 只在时间变了才广播 |
+| 14 | **帧号换算统一走共享层 `frameAt`** | **是** | 前端 `floor(` / `* fps` 0 生产命中；`timeline-model.ts:200` → `frameAt(time, fps, frameCount)` |
+| 15 | **阈值不许前端自带** | **是** | `material-source.ts:17` 引入共享层常量、`:112` 使用；前端无自造阈值 |
+| 16 | **前端不许自带状态枚举**（状态集合从后端取） | **是** | `running` → `active` 的改名**真被** BL4 扫描器强制（改回 → 红） |
+| 17 | **俯视队形图只做外壳**（+Z 在下 / +X 在右 / 非镜像 · 不另写绘制） | **是** | `formation-model.ts` 只有映射；`FormationPane` 只列文字；共享层 `drawFormation` **未写**（`packages/material/src` 零改动） |
+| 18 | **越界检查**（T22 不做拖拽 / `src/tool` 零改动 / 不写导出 / 不做组包接线） | **是** | 时间轴**无拖拽**（`TimelinePane` 只有渲染）· `src/tool` 零改动 · `assemble.py` 未动 · 附录 B `T21-B1` 仍 **未勾选** |
+| 19 | **受保护路径零变化** + **数据契约零变化** | **是** | 受保护路径 diff **空**；`schema_version` = **1** |
+| 20 | **`AUDIT.md` 只追加** + **CRLF** + **U+FFFD 不许被「修掉」** | **是** | 只追加 True · 孤立 LF **0** · U+FFFD **2 → 2** · §0.84 / §0.85 逐字节相等 |
+
+### 7BI.3 落点表（新开缺陷 → 改哪个文件 / 哪一节 / 为什么）
+
+| 编号 | 级别 | 落点 | 改法 | 为什么 |
+|---|---|---|---|---|
+| **BO4** | **P2** | `tool-web/src/panes/SourceVideoPane.tsx`（`<video controls>` + 只订阅 `transport.on('change')`） | 二选一：① `<video onSeeked={(e) => session.seek(e.currentTarget.currentTime)}>`（用户的拖动**驱动统一 `t`**）② 去掉 `controls`（seek 只由时间轴 / 工具条提供） | 原生进度条让**视频成为第二个时间源** → 人偶 / 时间轴 / 视频可同时显示不同时刻，**且不报错**；**T23 是拖拽棒 → 会被放大** |
+| **BO1** | P3 | `scripts/check.mjs` → `findAccumulationHits()`（强状态名的「子串包含」） | 改成「**词段匹配**」（标识符按 `_` + 驼峰切词段；强状态名也切词段；命中 = 连续子序列）· 验收例必须含 `positionRef` / `currentTimeMs`（要中）与 `composition` / `positioning` / `yawning`（不要中） | 子串匹配把**普通单词**判红 → 假红 → 稀释**豁免登记制**的可信度（与 BN2 同族） |
+| **BO2** | P3 | `scripts/check.mjs` → 累加族（**归一**）· 或计划 §12.1 第 13 条的「已知边界」 | 把 `normalizeClockBracketAccess()` 的思路**复用到累加族**（`['name']` → `.name`），**或**把该形态并列登记 | 书面口径写的是「成员属性**任意一段**含它」，实现只认**标识符链** → 口径与实现不一致；**同一个根因在时钟族已修过一半** |
+| **BO3** | P3 | `scripts/check.mjs` → `findAccumulationHits()` · 或计划 §12.1 第 13 条的「已知边界」 | 或扩判据（`x = x + …` 与 `x += …` 同族）；`Object.assign` / `??=` 属**状态写入**而非累加 → **显式放行但必须登记** | 与 `+=` **语义等价**却漏报 → 照这样写时间轴照样漂、**且不报错**；且**计划未登记** → 「登记了 ≠ 会被验」 |
+| **BO5** | P3 | 计划 §7.10（T22 落地方式）· 附录 B 的 **T22** 条目 · `README.md` | 把「源码里**没有任何 `+=`**」改成「源码里**没有任何对动画状态槽位的累加**（现存 5 处 `+=` 全是帧内局部量：循环计数器 / 求和）」 | 该声明**与事实不符**（实测 5 处）→ 留痕类失真 |
+| **BO6** | P3 | `tool-web/src/editor/use-editor-session.ts` · `SourceVideoPane.tsx`（`useEffect([session])`）· `EditorView.tsx`（`useMemo([…, session])`） | `useMemo` 固化 `session` 返回值，或把 `session` 拆成「**稳定引用** + **变化的数值**」 | 每帧退订 / 重订 + 每帧重算（memo 永不命中）→ 性能 / 可维护性（功能正确） |
+| **BO2 / BO3** | — | 计划 §12.1 第 13 条的「**已知边界**」段 | 把这两条**并列写进**已知边界（当前只登记了 `arr[0] += 1` / `++`·`--` / 别名转写 / 子串误报 四条） | 「登记了 ≠ 会被验」：**未登记的口子 = 没人知道它存在** |
+
+> 📌 **页脚**：本轮结论 = **🚧 有条件通过**（BN1 / BN2 / BN3 三条真闭环 · T22 后端真闭环 · T22 前端基本达标 ·
+新开 **BO4〔P2〕** + **BO1 / BO2 / BO3 / BO5 / BO6〔P3〕**）；
+**T23 可开工**（条件见 **§0.86.10**）；**T25 可开工**；**T24 前置未解除**（`src/tool` 仍是空壳）。**只 commit、未 push**。
+---
+
+## 附录 ZAO：**本轮实施审计 · 取证记录**（第六十六轮 · 2026-12-29）
+
+> **纪律**：**不采信任何历史数字** —— 下列全部由**审计方自己跑**（探针落在 `workspace/audit_t22/probe/`，gitignore 内）。
+> 注入实验一律**备份式还原 + sha256 逐字节校验**；**绝不用** `git checkout -- .`；变异**锚点恰命中 1 次**。
+> **本附录只追加**（**§0.85 及之前的任何段落一字未改**）。
+
+### ZAO.1 工具与方法
+
+| 工具 | 做法 |
+|---|---|
+| **门禁 ⑬ 单步 harness** | `scripts/check.mjs` 的**副本**（`probe/check13lib.mjs`）—— **只改** `ROOT` 与两处 import 路径、**尾部 runner 换成单步**（导出 `stepSharedLayerRedLines` / `findHostUiForbiddenHits` / `HOST_UI_*`）；**判据区逐字节未改** → 探针与真实门禁**走同一条判据** |
+| **函数级探针** | `probe/bn_probes.mjs` —— 审计方**自写** **42 条**探针（**不复用**实施方的 `HOST_UI_PROBES`），直接调 `findHostUiForbiddenHits` |
+| **门禁级注入** | `probe/inject_shared.py` —— 往**真实文件**注入 → 跑**门禁 ⑬ 一步** → **备份式还原** → **sha256 前后比对**（每次都打印 `sha_ok=True`） |
+| **后端探针** | `probe/test_editor_audit.py`（**19 条**）+ `probe/traversal_probe.py` —— 审计方**自建** `tmp_path` 工作区 + 临时库（**不碰**本机 `workspace/tool.db`） |
+| **前端变异** | `probe/mutate_frontend.py` —— 改坏 4 个纯函数 → `pnpm --filter tool-web exec vitest run <file>` → **备份式还原 + sha256** |
+| **字节级校验** | `probe/audit_bytes.py` —— `git show` 取两版 blob → 前缀比对 / 行尾统计 / `U+FFFD` 计数 / 段落切片逐字节比对 |
+
+### ZAO.2 探针清单（审计方自造 · 全部实测）
+
+| 文件 | 条数 | 覆盖 |
+|---|---|---|
+| `probe/bn_probes.mjs` | **42** | BN1 三种写法 · BN2 五个负控制 + 成员属性位 · BN3 三种下标写法 · 实施方登记的三条已知边界 · **子串误报 5 条** · **探针表没覆盖的 16 条**（字符串键 / `??=` / `Object.assign` / 等价 `=` 写法 / 模板插值 / 负控制等） |
+| `probe/inject_shared.py` | **14**（9 共享层 + 5 工具端） | 共享层判据**未被削弱**（9 条 API / 色值 / 宿主判定）+ 工具端 4 种累加写法与下标时钟 |
+| `probe/test_editor_audit.py` | **19** | 三个端点的正常路径（3）· 拒因码（6）· 目录穿越（7）· 只读（2）· Range（1） |
+| `probe/traversal_probe.py` | **7** | 5 种 `member_id` 穿越 + 2 种 `material_id` 穿越（记录**实际状态码与拒因码**） |
+| `probe/mutate_frontend.py` | **4** | 队形图 x/z 互换（= 镜像）· 帧→秒写成乘法 · 时钟回拨不归零 · 低置信度判据改 `<=` |
+| `probe/probe_running_ident.py` | **1** | 把 `active` 改回 `running` → 验 BL4 扫描器**真在拦** |
+
+### ZAO.3 注入实验的还原记录（**每一次都 sha256 一致**）
+
+| 探针 | 目标文件 | 门禁 ⑬ 实测 | 还原 |
+|---|---|---|---|
+| S1 ~ S9 | `packages/material/src/core/runtime.ts`（**受保护路径**） | **9/9 判红** + `file:line` | ✅ sha256 前后一致 |
+| H1 ~ H5 | `tool-web/src/editor/clock.ts` | **5/5 判红** + `file:line` | ✅ sha256 前后一致 |
+| M1 ~ M4 | `tool-web/src/editor/{formation-model,timeline-model,clock,confidence}.ts` | 前端 vitest **4/4 变红** | ✅ sha256 前后一致 |
+| `running` | `tool-web/src/editor/clock.ts` | BL4 扫描器 **1 failed / 2 passed** | ✅ sha256 前后一致 |
+
+⚠️ **工作树最终状态**：`git status --short --untracked-files=all` → **空**（实测）；**未使用** `git checkout -- .`。
+
+### ZAO.4 回归面与字节级校验（**审计方自己跑**）
+
+| 项 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（退出码 **0**）；跳过项：跨宿主 parity（产品端 `web/` 未实现）· 线上渲染器校验（同前）—— **均打印原因** |
+| 门禁 ⑬ detail | 共享层 **API 27 个文件** / **色值 27 个文件** / 宿主判定 **10 条（自带反例 11 条）** / 豁免 **1 色值 + 0 宿主判定** · 工具端 **26 个文件** / **17 条探针** / 豁免 **0** |
+| 门禁 ⑲ | `17 道（常开 15 / 条件启用 2 / 待落地 0）` · **已实读**计划 §12.1 · **一致** |
+| 门禁 ⑳ | **328** 个带编号的二级标题 · **无重名** |
+| `uv run --no-sync pytest -q` | **917 passed / 5 skipped**（**不下降**） |
+| `uv run ruff format --check services scripts` | **92 files already formatted** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `pnpm -r typecheck` | 两个包**全过** |
+| `pnpm -r test` | material **Test Files 16 passed (16) / Tests 312 passed (312)** · tool-web **Test Files 10 passed (10) / Tests 88 passed (88)**（= `scripts/gate-baseline.json` 的登记） |
+| `AUDIT.md` blob | **2447518 → 2462895**（**+15377**）· 只追加 **True** · §0.84 段 **26102 == 26102** 逐字节相等 · §0.85 段 **17964 == 17964** 逐字节相等 |
+| `AUDIT.md` 工作树 | **19529 CRLF / 孤立 LF 0** · 无 BOM · **U+FFFD = 2**（基线既有，未被「修掉」） |
+| 受保护路径 diff | `schema` / `packages/material/src` / `packages/material/fixtures` / 生成物 / `uv.lock` / `pnpm-lock.yaml` / `AGENTS.md` → **空**；`实施方案.md` → **空**；`schema_version` 仍为 **1** |
+
+### ZAO.5 未验证项与留白（**回指 §0.86.8**）
+
+- **未验证项**：真实素材手性（门禁 ⑫ 层 2）· 前端界面**未在浏览器人工看过**（浏览器 MCP 不可用）· 前端**组件本体**无单测（无 jsdom）·
+  多成员 / `start_index > 0` 的**真实包**未在前端路径跑过 · 长素材的逐帧 × 逐关节扫描耗时未实测 ·
+  门禁 ⑬ 不覆盖 `tool-web/scripts/visual/**` 与 `tool-web/*.html` 内联脚本。
+- **已知留白**（L1 ~ L9）：`arr[0] += 1` / `++`·`--` / 别名转写 / **子串误报**（**均已登记**）· `state['position'] += 1`（**未登记** → BO2）·
+  `x = x + …` / `Object.assign` / `??=`（**未登记** → BO3）· `proxy` 取**最近**一条作业（多作业场景未实测）·
+  路径越界与轨文件缺失**共用拒因码** · 前端逐成员**串行**拉轨。
+
+> 📌 **页脚**：本轮 = **🚧 有条件通过**；**新开 BO1 ~ BO6**（**BO4 = P2**，其余 P3）；
+**T23 可开工**（条件见 `AUDIT.md` **§0.86.10**）；**T25 可开工**；**T24 前置未解除**。**只 commit、未 push**。
