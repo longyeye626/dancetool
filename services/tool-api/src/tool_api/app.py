@@ -236,7 +236,15 @@ def create_app(
                         reviewer=material.reviewer,
                         reviewed_at=material.reviewed_at,
                         source_captured_at=material.source_captured_at,
-                        source_kind=body.source_kind,
+                        # ⚠️ **素材自己的 `source_kind` 优先**（审计 **BI1** 的「同类漏传」）：
+                        # 旧写法**只**用请求级的那一份 → 素材里带的那一份被**静默丢弃**
+                        # （收下了但不落库 = 本项目最贵那类洞）→ 现在**取不到就回落**，
+                        # **两份都在时以素材自己的为准**（更具体的那一份）。
+                        source_kind=(
+                            material.source_kind
+                            if material.source_kind is not None
+                            else body.source_kind
+                        ),
                         stage_rotation=material.stage_rotation,
                     ),
                     now=moment,
@@ -381,6 +389,10 @@ def create_app(
                     workspace=workspace,
                     material_id=body.id,
                     song=body.song,
+                    # ⚠️ **艺人必须真的落库**（审计 **BI1** · P2）：旧写法**漏传**
+                    # → 请求收下了 `artist`、返回 **201**、但库里那一列是空串
+                    # → 组包时 `song.artist` 为空 · 素材库**搜不到艺人** → **不报错**。
+                    artist=body.artist,
                     version_type=body.version_type,
                     source_url=body.source_url,
                     license=body.license,
