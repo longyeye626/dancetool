@@ -18232,3 +18232,121 @@ schema_version：仍为 1（schema/material.schema.json 的 $defs 只有 v1）
 
 · 0 条变异探针；未在浏览器看前端；未用真实素材 / MediaPipe 权重；未复验进程级并发；未重建旧库；未逐提交 worktree 比对；未逐轮复核历史台账。
 · 未 push。
+
+---
+
+## 7BC 实施方**闭环台账**（项目全局审计的 `BM` 段 · 2026-12-28）
+
+> 📌 **本节由实施方创建**（项目全局审计 `AUDIT.md` **§0.82 / §7BB / 附录 ZAH** 开出的
+> **BM1 ~ BM7** 的整改批次）。
+> 审计方的**全局审计结论**在 **§0.82 / 附录 ZAH**（本节**不覆盖**它 —— 审计方的原文
+> **一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」→ **实施方不自批**。
+>
+> 📌 **编号对照**：审计方的编号是 **BM1 ~ BM7** → 本节**直接沿用**该编号（**无第二套叫法**）。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BM1** | **P2** | `materials.status` **没有状态机** → 刚登记（`draft`）的素材能一步 `published`；`taken_down` 能一条 `PATCH` 复活；**无守卫、无留痕**；且**现有测试把跳级固化成了期望行为** | ① **规格先行**（`实施方案.md` §5.4 补「`materials.status` 的合法迁移」+「发布前置」两节；§13.21 登记）② `tool_api/stages.py`：`MATERIAL_STATUS_TRANSITIONS` + `assert_material_status_transition` + `MaterialStatusTransitionError` + 拒因码 `material_status_transition_invalid`（**独立码** · 不与 `jobs.status` 族重合）③ `tool_api/repository.py` 的 `set_material_status` **必调**状态机；`published_at` 语义 = 「当前处于已发布状态」（**离开即清空**）④ **发布前置** = 审核字段 + 许可已知 + **组包产物在位**（`pipeline/assemble.py` 的 `assert_material_artifacts`）⑤ **批量下架**走**同一份**迁移表 ⑥ **同批改掉**那条把跳级固化的既有用例 + **另加**合法完整链路用例 | **BM1-M1**（放开 `draft` 的一条出边）→ 🔴 **红** · **BM1-M2**（去掉状态机校验）→ 🔴 **红** · **BM1-M3**（放开复活）→ 🔴 **红** · **BM1-M4**（去掉发布前置的产物断言）→ 🔴 **红** · **BM1-M5**（下架不清 `published_at`）→ 🔴 **红** | ✅ **已清**（**待审计方复审**） |
+| **BM2** | **P2** | 门禁 ⑬ 的「API 禁止项」扫描范围**不含 `packages/material/src/tool`**（色值扫描才含）→ 共享层第三个子路径上的红线**无人守**；顺带清 **AG2** 的依赖门禁另一半 | ① `scripts/check.mjs` 新增 `API_SCAN_DIRS`（core + player + **tool**）→ **两组扫描范围一致**（`COLOR_SCAN_DIRS = API_SCAN_DIRS`）② 依赖门禁的**可达图入口补 `src/tool/index.ts`**（AG2 的另一半）③ 计划 §12.1 第 13 条口径改成「**API 禁止项与色值 / 线宽的扫描范围都是共享层全量**」 | **BM2-M1**（往 `src/tool/index.ts` 加 `const t = performance.now();`）→ 🔴 **门禁 ⑬ 红** → 备份式还原（**sha256 一致** `93ae8929…`）→ **门禁恢复绿** | ✅ **已清**（**待审计方复审**） |
+| **BM3** | **P3** | worker 的阶段计划注释写「`POST /api/materials/{id}/export` 尚未实现」，而该端点**已实现** | ① `tool_worker/stages.py` 的 docstring **拆成两句**（**端点已实现**（T21）· **处理器未实现**（T27））② 新增**源码级守门**（`test_doc_consistency.py`）：**同一行**里端点与「尚未实现」**不许同时出现**（「处理器尚未实现」是另一件事 → **不许误伤**） | **BM3-M1**（把那段注释改回旧说法）→ 🔴 **红** | ✅ **已清**（**待审计方复审**） |
+| **BM4** | **P3** | 共享层运行期依赖集合在文档里有**两种写法**（两个 / 三个），`README.md` 相邻两段**自相矛盾** | ① **按 §11 顺序**：先 `实施方案.md` §4.8 → 再 `AGENTS.md` §4（**写明为什么原决策不再适用**）→ 再 `README.md`（**相邻两段一起改**）/ 计划 / `check.mjs` 的注释 ② **统一到三个** `{three, ajv, ajv-formats}`（**语义零变化** —— 原括注已把 `ajv-formats` 算进来）③ 新增**三处口径一致**的守门（红线 §4 / 方案 §4.8 / 门禁的登记集合 → **逐项比对**） | **BM4-M1**（把红线那处改回 `{three, ajv}`）→ 🔴 **红** | ✅ **已清**（**待审计方复审**） |
+| **BM5** | **P3** | 附录 B 的**功能类**任务号勾选与事实之间**没有任何守门**（前向指针守卫只覆盖「表」） | ① 计划附录 B 顶部加**一行机器可读**的「未关闭任务号」清单 ② 新增**功能类任务号**守门：`T18-B3` / `T20-B1` / `T21-B1` / `T24` / `T27` 勾成 `[x]` → **必须**有代码事实支撑（组包有生产调用方 / `job_files` 已建表 / 候选产出 `point_part` + `sections` / `@material/tool` 不是空壳 / `handle_export` 不再抛 `StageNotImplementedError`）③ 清单与附录 B 的实际标记**双向核对** ④ **新增门禁 ⑳**（`AUDIT.md` 的段号**不许重名**，按**完整标识**分组 → `0.70` 与 `0.70.1` **不算撞号**） | **BM5-M1**（把 `T21-B1` 勾成 `[x]` 而不实现）→ 🔴 **红** · **BM5-M2**（在 `AUDIT.md` 造一个**重名段号**）→ 🔴 **门禁 ⑳ 红** | ✅ **已清**（**待审计方复审**） |
+| **BM6** | **P3** | 三份文档头部的「版本 / 状态」指针**已过期**（= 审计 G4 / H9 的**第四次**复发） | ① 三份头部改成**不写死版本 / 日期**的指针（「当前阶段与哪些任务已落地**以附录 B 的勾选为准**」）② 新增**头部守门**（三份文档的开头**不许**出现「版本：v…」「同步状态（日期）」「阶段 ① 施工中」三种形式） | **BM6-M1**（把 README 头部改回「同步状态（2026-12-16）」）→ 🔴 **红** | ✅ **已清**（**待审计方复审**） |
+| **BM7** | **P3** | `derived.*` 只校验「是包内相对路径」，**不校验文件存在** → 播放端 **404 且不报错** | ① **规格先行**：`实施方案.md` §3.2 / §4.2 写死「**读侧不校验存在性**（共享层禁止 IO）+ **写入侧保证**（组包 / 发布必须真的落盘）」② `pipeline/assemble.py` 新增 `assert_material_artifacts`（`package.json` 在 + **它声明的 `derived.*` 都真的落盘** · 含**越出产物目录**的拒绝）③ 写入侧保证**挂到未关闭的任务号**（组包接线 **T21-B1** / 发布 **T28** · 附录 B 已登记） | **BM7-M1**（去掉 `derived.*` 的存在性检查）→ 🔴 **红** | ✅ **已清**（**待审计方复审**） |
+
+> 📌 **两个裁决**（题面授权实施方裁决 · 理由与后果**一并写死**在 `实施方案.md` §5.4 与
+> `后台工具实施计划.md` 的「✅ BM1 ~ BM7 整改批次实施记录」里）：
+> · **裁决一 · `taken_down` 的合法出路 = 终态 + 复活走显式入口（当前不提供）**
+>   —— `AGENTS.md` §5 规则 5 只要求「必须支持下架」，**未要求复活**；若允许复活**必须留痕**
+>   （谁 / 何时 / 为什么）→ 素材级**没有操作日志表** → 要留痕就得**加表 / 加列**（还要处理「旧库无迁移」）
+>   → 代价与收益不匹配 → **后果**：`taken_down` 的素材**当前不可复活**，将来要复活必须走**显式入口 + 留痕**（挂 **T28**）。
+> · **裁决二 · 发布前置 = 要求产物存在**（不是「登记为已知缺口」）
+>   → **后果（诚实表述）**：组包**未接线**（`[ ] T21-B1`）→ **没有任何素材有 package**
+>   → **`published` 当前不可达**（发布一律 **409**）→ 发布能力要等 **T21-B1** 接线 + **T27** 导出落地
+>   → 这是**诚实**的结果，**不是**「可以发布但产物是空的」。
+>
+> 📌 **页脚**：**BM1 ~ BM7 七条已由实施方于 2026-12-28 清完**；
+> 实施方的**自建变异 12 条 → 12 红**（**每条都真改过** · 备份式还原 + sha256 校验 + 清 `__pycache__`）；
+> 门禁 / pytest / ruff / 契约零变化的**实测**见 **附录 ZAI**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §0.82 / §7BB / 附录 ZAH** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 ZAI：**项目全局审计 · 实施方执行记录**（BM1 ~ BM7 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 门禁、**自建变异**、
+> **全部由实施方自己跑**。
+
+### ZAI.1 落点清单
+
+| 文件 | 改了什么 |
+|---|---|
+| `实施方案.md` | **规格先行**：§5.4（`materials.status` 的合法迁移 + 发布前置 + `published_at` 语义）· §3.2 / §4.2（`derived` 的**读/写侧**口径）· §4.8（依赖集合**三个** + API 禁止项扫描范围）· **头部**（不写死版本 / 阶段）· §13.21 变更记录 |
+| `AGENTS.md` | §4 的**依赖集合字面量**（`{three, ajv}` → `{three, ajv, ajv-formats}`）· §4 补「**本节清单的适用范围 = 共享层全量**」· §12 变更记录（**写明为什么原决策不再适用**） |
+| `后台工具实施计划.md` | **头部**（不写死版本 / 阶段 + BM 指针）· §12.1 第 13 条（扫描范围口径）+ **新增第 17 条**（门禁 ⑳）+ **机器可读计数行**（常开 15 / 条件启用 2 / 待落地 0 / 合计 17）· **附录 B**（机器可读未关闭清单 + `T21-B1` / `T28` 的落点追加）· 「✅ BM1 ~ BM7 整改批次实施记录」（含**两个裁决**与**节奏变更登记**） |
+| `README.md` | **头部**（不写死日期 / 轮次）· 依赖集合（**相邻两段一起改**）· 文档表里的审计轮次指针 |
+| `services/tool-api/src/tool_api/stages.py` | **BM1**：`MATERIAL_STATUS_TAKEDOWN` + `MATERIAL_STATUS_TRANSITIONS` + `assert_material_status_transition` + `MaterialStatusTransitionError` + 拒因码 `material_status_transition_invalid`（**类别 = invalid**） |
+| `services/tool-api/src/tool_api/repository.py` | **BM1**：`set_material_status` **必调**状态机 + 发布前置（审核字段 / 许可 / **产物在位**）+ `published_at` 语义；`takedown_materials` 走**同一份**迁移表并**清空** `published_at` |
+| `services/tool-api/src/tool_api/app.py` | **BM1**：状态端点传 `workspace`（发布前置要查产物）+ `MaterialStatusTransitionError` → **409** + 结构化拒因码 |
+| `services/pipeline/src/pipeline/assemble.py` | **BM7**：新增 `assert_material_artifacts`（`package.json` 在 + **它声明的 `derived.*` 都真的落盘**） |
+| `services/tool-worker/src/tool_worker/stages.py` | **BM3**：docstring **拆成两句**（端点**已实现**（T21）· 处理器**未实现**（T27）） |
+| `scripts/check.mjs` | **BM2**：`API_SCAN_DIRS`（含 `src/tool`）· 依赖门禁的可达图**补 `src/tool`** · **BM5**：**新增门禁 ⑳**（段号占用自检）+ `GATE_REGISTRY` / `EXPECTED_GATE_IDS` / `STEPS` 同步 · 依赖集合的注释 |
+| `services/tool-api/tests/test_materials_api.py` | **BM1**：**改掉**那条把跳级固化的用例 + 新增 **8 条**（跳级被拒 / 合法完整链路 / 无产物不许发布 / `derived` 缺失不许发布 / 下架后不许复活 / `published_at` 语义 / **被拒不留痕**（逐列比对）/ 状态机**对集合守**） |
+| `services/tool-api/tests/test_conflict_reasons.py` | **BM1**：新拒因码入册（`ALL_REASONS` + 独立写死的期望映射）+ **1 条**新用例（该码**能被真的报出来**）；既有「许可未知」那条**先走合法链路**（否则会**先撞状态机**） |
+| `services/tool-api/tests/test_plan_contract.py` | **BM5**：功能类任务号守门（**5 个任务号**的代码事实）+ 机器可读未关闭清单的**双向**核对 |
+| `services/tool-api/tests/test_doc_consistency.py` | **BM3 / BM4 / BM6**：**3 条**跨文档守门（端点注释 / 依赖集合三处一致 / 头部不许写死版本日期）—— **新建** |
+| `services/pipeline/tests/test_assemble.py` | **BM7**：**3 条**（无产物 / `derived` 缺失 / `derived` 在位）+ **1 条**（刚组出来的包**自证在位**） |
+| `services/pipeline/tests/probes/README.md` | 依赖集合的**当前口径**（三个） |
+| `AUDIT.md` | **§7BC**（本节）· **附录 ZAI**（本节）—— 审计方的 **§0.82 / §7BB / 附录 ZAH** **一字未改** |
+| `README.md` | 审计轮次指针（指向本批的闭环台账 / 执行记录） |
+
+> ⚠️ **数据契约零变化**：`schema/material.schema.json` · `packages/material/src/**` ·
+> `packages/material/fixtures/**` · `services/pipeline/src/pipeline/generated/**` ·
+> `uv.lock` · `pnpm-lock.yaml` —— **全部未动**（`git diff --name-status` **实际输出为空**）；
+> `schema_version` 仍为 **1**；**零新增依赖**（Python 与 npm 两侧）。
+
+### ZAI.2 逐条：守门断言 · 变异实测
+
+| 编号 | 守门断言（测试名） | 变异实测（**由存活转红**） |
+|---|---|---|
+| **BM1** | `test_the_material_status_jump_from_draft_to_published_is_refused` · `test_the_material_status_walks_the_whole_legal_chain` · `test_a_material_without_an_assembled_package_can_never_be_published` · `test_a_package_that_declares_a_missing_derived_file_can_never_be_published` · `test_a_taken_down_material_can_never_be_revived` · `test_the_published_at_stamp_follows_the_published_state` · `test_a_refused_material_status_leaves_no_trace` · `test_the_material_status_machine_has_exactly_one_terminal_state` | **BM1-M1**（放开 `draft` 的一条出边）→ 🔴 **红** · **BM1-M2**（去掉状态机校验）→ 🔴 **红** · **BM1-M3**（放开复活）→ 🔴 **红** · **BM1-M4**（去掉产物断言）→ 🔴 **红** · **BM1-M5**（下架不清 `published_at`）→ 🔴 **红** |
+| **BM2** | 门禁 ⑬（**API 禁止项扫描范围 = 共享层全量**）· 门禁 ⑯（**可达图覆盖三个子路径**） | **BM2-M1**（往 `src/tool/index.ts` 加 `performance.now()`）→ 🔴 **门禁 ⑬ 红** → 还原（sha256 一致）→ **绿** |
+| **BM3** | `test_the_worker_never_claims_the_export_endpoint_is_unimplemented` | **BM3-M1**（注释改回旧说法）→ 🔴 **红** |
+| **BM4** | `test_the_shared_layer_dependency_set_is_written_the_same_way_everywhere` | **BM4-M1**（红线那处改回两个）→ 🔴 **红** |
+| **BM5** | `test_a_functional_task_cannot_be_checked_off_without_the_code_fact` · `test_the_machine_readable_unfinished_task_list_matches_the_appendix_b_marks` · **门禁 ⑳**（`AUDIT.md` 段号占用自检） | **BM5-M1**（把 `T21-B1` 勾成 `[x]`）→ 🔴 **红** · **BM5-M2**（造一个重名段号）→ 🔴 **门禁 ⑳ 红** |
+| **BM6** | `test_the_document_headers_never_hardcode_a_version_or_a_date` | **BM6-M1**（头部改回写死日期）→ 🔴 **红** |
+| **BM7** | `test_the_material_artifacts_check_rejects_a_material_without_an_assembled_package` · `test_the_material_artifacts_check_rejects_a_package_whose_derived_file_is_missing` · `test_the_material_artifacts_check_accepts_a_package_whose_derived_files_exist` · `test_the_assembled_package_satisfies_the_material_artifacts_check` | **BM7-M1**（去掉 `derived.*` 的存在性检查）→ 🔴 **红** |
+
+> 📌 **变异方法**：**备份式还原 + sha256 校验 + 清 `__pycache__`**（**不用** `git checkout -- .`）·
+> 每个锚点**恰好命中 1 次**（命中数不为 1 → 判据无效）。
+> 📌 **锚点命中数**：11 条变异的锚点**全部恰好命中 1 次**（脚本会打印并判失败）。
+> ⚠️ **BM5-M2 的第一次写法无效**：把 `7BB` **改名**成 `7BC` 只是**去掉**一个编号（**不构成撞号**）
+> → 门禁仍绿 → **如实记账** → 改成「**真的插入第二个同号标题**」→ 🔴 **红**。
+
+### ZAI.3 门禁实测（**实施方亲自跑**）
+
+| 门禁 | 实测（**口径**） |
+|---|---|
+| `node scripts/check.mjs` | **全绿**（**跳过项均打印原因**：跨宿主 parity / 线上渲染器校验 —— 依赖未就位） |
+| `uv run pytest -q`（`-rs` 复核过） | **全量**通过 · **每条 skip 都打印了原因** |
+| `uv run ruff format --check services scripts` / `uv run ruff check services scripts` | **全部已格式化** / **All checks passed!** |
+| `pnpm -r typecheck` / `pnpm -r test` / `pnpm install --frozen-lockfile` | **全过**（**锁文件未漂移**） |
+| **自建变异**（**备份式还原 + sha256 校验 + 清 `__pycache__`** · 锚点恰好命中 1 次） | **12 条 → 12 红**（BM1-M1 ~ M5 · **BM2-M1** · BM3-M1 · BM4-M1 · BM5-M1 / M2 · BM6-M1 · BM7-M1） |
+
+### ZAI.4 本轮的「未验证项」清单（如实登记）
+
+- **前端界面未在浏览器人工看过**（沿用历轮）→ 本批**零前端改动**；
+- **前端组件无单测**（本仓**无 jsdom** → **不许**新增依赖）；
+- **未用真实素材 / MediaPipe 权重**跑过姿态与候选 → **门禁 ⑫ 层 2** 与 **⑥-c** 仍未验证；
+- **进程级并发未用真 worker 复验**；
+- **本机真实的旧 `workspace/tool.db`** 仍**未重建**（`CREATE TABLE IF NOT EXISTS` 对既有表是空操作 → 旧库只有 API 层那道防线）；
+- **`job_files` 仍未建表**（→ **T20-B1**，**尚未关闭**）；
+- **组包仍未接线**（`[ ] T21-B1`）→ 「素材登记 ≠ 已组包」这条缺口**依然存在**
+  → 连带 **`published` 当前不可达**（**诚实的后果**，见「裁决二」）；
+- **导出的处理器仍未实现**（`[ ] T27`）→ 撞上**明确失败**并留痕（**不谎报完成**）；
+- **发布脚本仍未写**（`[ ] T28`）→ 「复活须走显式入口并留痕」的**入口当前不存在**（**裁决一**）；
+- **`packages/material/test/schema-limits.test.ts`** 的**注释**里还写着 `{three, ajv}`（**历史注释**）
+  → 按「**不改 `packages/material/**`**」的约束**未动**（它不是**口径句**）；
+- **变更记录 / 实施记录里的「原内容」**仍写着 `{three, ajv}` → **不改写历史**（**只统一当前口径**）；
+- **审计方的复审尚未进行** → **BM1 ~ BM7 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。

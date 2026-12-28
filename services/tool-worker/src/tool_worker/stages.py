@@ -14,7 +14,9 @@
 | `export` | `reviewed` → `exported` | 渲染 / 合成 / 队形图 / 封面（**T27** · 本棒**未实现**） |
 
 ⚠️ **导出轨从 `reviewed` 起跑**（它的素材已经过人工审核）→ 导出作业**由谁创建、
-从哪一格起跑**属 **T21**（`POST /api/materials/{id}/export` 尚未实现）。
+从哪一格起跑**属 **T21** —— ⚠️ **端点已实现**（`POST /api/materials/{id}/export` · T21 落地）。
+⚠️ **但导出的「处理器」尚未实现**（属 **T27**）：`handle_export` 仍抛 `StageNotImplementedError`
+→ 撞上**明确失败并留痕**（**不谎报完成**）—— 这两件事**分开**记，别混成「导出端点还没做」。
 """
 
 from __future__ import annotations

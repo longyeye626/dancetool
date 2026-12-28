@@ -27,7 +27,7 @@ TypeScript 源码，去验证**跨层**的事实：
 - **要验的东西在 Python 侧**：断言是「**组包器**产出的包能被共享层读」→ 触发点、
   夹具、临时目录全在 pytest 里 → 用 vitest 跑就得**把产物从 Python 侧搬到 JS 侧**
   （多一道跨语言的文件搬运 = 多一个能坏的地方）。
-- **依赖不越界**：`packages/material` 的依赖集合是 `{three, ajv}`（`AGENTS.md` §4）；
+- **依赖不越界**：`packages/material` 的依赖集合是 `{three, ajv, ajv-formats}`（`AGENTS.md` §4）；
   探针需要 `node:fs` / `node:path` / `node:module` → **放进共享层包**会让它
   变成「共享层的运行时依赖」→ 违反依赖口径。
 

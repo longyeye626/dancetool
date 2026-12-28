@@ -732,7 +732,7 @@ const SHARED_LAYER_ALLOWED_PACKAGES = ['three'];
 const SHARED_LAYER_PACKAGE_DIR = 'packages/material';
 
 /**
- * 共享层运行期依赖的**登记集合**（`AGENTS.md` §4 的白名单口径：`{three, ajv}` + `ajv-formats`）。
+ * 共享层运行期依赖的**登记集合**（`AGENTS.md` §4 的白名单口径：`{three, ajv, ajv-formats}`）。
  */
 const SHARED_LAYER_REGISTERED_DEPENDENCIES = ['three', 'ajv', 'ajv-formats'];
 

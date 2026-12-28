@@ -1,0 +1,157 @@
+"""**文档口径 ↔ 代码事实**的守门（审计 **BM3 / BM4 / BM6** · P3）。
+
+⚠️ **这一组守的是什么**：三条**「说法类」**整改 ——
+
+* **BM3**：worker 的注释与事实不符（导出端点**已实现**，注释却说「尚未实现」）；
+* **BM4**：共享层依赖集合在**红线 / 方案 / 门禁**三处**写法分叉**；
+* **BM6**：文档头部**写死版本号 / 日期**（审计 **G4 / H9** 已复发四次）。
+
+⚠️ **它们都不是行为缺陷** → 行为守门（单测）**够不着** → 只能**守住「说法」**。
+⚠️ **但守的不是某一句话**：每条都锚在**可判定的形式**上 —— 措辞可以打磨，**形式**不许退让
+（这与 `test_plan_contract.py` 里「说过头不许被当结论断言」那条守门**同款**）。
+
+⚠️ **为什么不放在 `test_plan_contract.py`**：那一条守的是「**计划 ↔ 代码**的字段与取值域」；
+本文件守的是「**跨三份文档 + 门禁脚本**的口径一致性」→ **另一类** → 单独成文件。
+⚠️ **为什么落在 `tool-api` 的测试目录**：仓内的**跨文档守卫**（计划 ↔ 代码）本来就住这儿
+（见 `test_plan_contract.py`）→ 本文件是它的**同类** → 放一处，**不另起炉灶**。
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from helpers import REPO_ROOT
+
+#: **头部指针**所在的三份文档。
+DOCS: tuple[Path, ...] = (
+    REPO_ROOT / "实施方案.md",
+    REPO_ROOT / "后台工具实施计划.md",
+    REPO_ROOT / "README.md",
+)
+
+#: **头部不许写死**的三种形式（审计 **G4 / H9** 的第四次复发 → 审计 **BM6**）。
+FORBIDDEN_HEADER_FORMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("版本号", re.compile(r"版本[:：]\s*v\d")),
+    ("同步日期", re.compile(r"同步状态[（(]\s*\d{4}-\d{2}-\d{2}\s*[)）]")),
+    ("阶段号", re.compile(r"阶段\s*[①②③④⑤⑥⑦⑧⑨⑩]\s*施工中")),
+)
+
+#: 头部的**行数**（只扫开头这一段 —— 正文里的**历史记录**允许写具体版本 / 日期）。
+HEADER_LINES: int = 8
+
+
+def _section(text: str, heading: str) -> str:
+    """取某个标题**之后**、下一个同级标题**之前**的那一段。
+
+    :param text: 全文
+    :param heading: 标题（**必须逐字一致**）
+    :returns: 那一段的文本
+    """
+    start = text.find(heading)
+    assert start >= 0, f"找不到标题 {heading!r}"
+    rest = text[start + len(heading) :]
+    indexes = [rest.find(marker) for marker in ("\n## ", "\n### ") if rest.find(marker) >= 0]
+    if indexes:
+        rest = rest[: min(indexes)]
+    return rest
+
+
+def _declared_dependency_set(text: str, marker: str) -> frozenset[str]:
+    """从一段文本里抽出**依赖集合**（包名集合）。
+
+    :param text: 文本
+    :param marker: 那一行的**标记**（用它定位「口径句」）
+    :returns: 包名集合
+    """
+    for line in text.splitlines():
+        if marker not in line:
+            continue
+        braces = re.search(r"\{([^}]*)\}", line)
+        if braces is not None:
+            return frozenset(
+                item.strip().strip("`") for item in braces.group(1).split(",") if item.strip()
+            )
+        brackets = re.search(r"\[([^\]]*)\]", line)
+        if brackets is not None:
+            return frozenset(re.findall(r"'([^']+)'", brackets.group(1)))
+    raise AssertionError(f"找不到依赖集合那一行（marker = {marker!r}）")
+
+
+def test_the_document_headers_never_hardcode_a_version_or_a_date() -> None:
+    """**文档头部不许写死版本 / 日期**（审计 **BM6** · P3）。
+
+    ⚠️ **为什么承重**：审计 **G4 / H9** 的**第四次**复发 —— 同一处漂移已发生过三次
+    → 头部指针必须指向**不漂移的真相源**（如**附录 B 的勾选**）→ **不许**写死版本 / 日期。
+
+    ⚠️ **反例**：把某一版的头部改回「版本：v1.6」→ 本用例**红**。
+    """
+    for doc in DOCS:
+        header = "\n".join(doc.read_text(encoding="utf-8").splitlines()[:HEADER_LINES])
+        for label, pattern in FORBIDDEN_HEADER_FORMS:
+            match = pattern.search(header)
+            assert match is None, (
+                f"{doc.name} 的头部写死了{label}：{match.group(0)!r}"
+                "—— 审计 BM6：头部指针必须指向**不漂移的真相源**（如附录 B 的勾选）"
+            )
+
+
+def test_the_shared_layer_dependency_set_is_written_the_same_way_everywhere() -> None:
+    """**依赖集合的口径三处一致**（审计 **BM4** · P3）。
+
+    ⚠️ **为什么只钉这三处**：它们是**当前口径**的三个落点 ——
+    **红线**（`AGENTS.md` §4）· **方案**（`实施方案.md` §4.8）·
+    **门禁的登记集合**（`scripts/check.mjs`）→ 「红线写两个 / 门禁执行三个」= **口径分叉**。
+    ⚠️ **历史记录**（变更记录 / 实施记录里的「原内容」）**不改写** → 不在扫描范围内。
+
+    ⚠️ **反例**：把红线那处改回 `{three, ajv}` → 本用例**红**。
+    """
+    agents = _declared_dependency_set(
+        _section(
+            (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8"),
+            "## 4. 共享层禁止事项",
+        ),
+        "共享层的运行期依赖集合 = ",
+    )
+    scheme = _declared_dependency_set(
+        _section(
+            (REPO_ROOT / "实施方案.md").read_text(encoding="utf-8"),
+            "### 4.8 共享层禁止事项（红线）",
+        ),
+        "共享层的运行期依赖集合 = ",
+    )
+    gate = _declared_dependency_set(
+        (REPO_ROOT / "scripts" / "check.mjs").read_text(encoding="utf-8"),
+        "const SHARED_LAYER_REGISTERED_DEPENDENCIES = [",
+    )
+    assert agents == scheme, (
+        f"红线与方案的依赖集合口径不一致：{sorted(agents)} vs {sorted(scheme)}（审计 BM4）"
+    )
+    assert agents == gate, (
+        f"红线与门禁登记集合的依赖口径不一致：{sorted(agents)} vs {sorted(gate)}（审计 BM4）"
+    )
+    assert gate == frozenset({"three", "ajv", "ajv-formats"}), (
+        f"共享层依赖集合 = {sorted(gate)}，与红线写死的三个包不符（审计 BM4）"
+    )
+
+
+def test_the_worker_never_claims_the_export_endpoint_is_unimplemented() -> None:
+    """**worker 的注释不许说「导出端点尚未实现」**（审计 **BM3** · P3）。
+
+    ⚠️ **端点已实现**（`POST /api/materials/{id}/export` · T21）→ 注释再这么说
+    → 下一棒会**重新造一个端点**（重复实现 / 口径分叉）。
+    ⚠️ **判据只锚在「同一行」**：端点与「尚未实现」**不许出现在同一行** ——
+    「**处理器**尚未实现」（T27）是**另一件事**，不许被这条误伤。
+
+    ⚠️ **反例**：把那段注释改回旧说法 → 本用例**红**。
+    """
+    source = (
+        REPO_ROOT / "services" / "tool-worker" / "src" / "tool_worker" / "stages.py"
+    ).read_text(encoding="utf-8")
+    for number, line in enumerate(source.splitlines(), start=1):
+        if "POST /api/materials/{id}/export" not in line:
+            continue
+        assert "尚未实现" not in line, (
+            f"worker/stages.py 第 {number} 行说导出端点「尚未实现」—— "
+            "审计 BM3：端点**已实现**（T21），未实现的是**处理器**（T27）"
+        )
