@@ -30,6 +30,22 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+#: `source_kind` 的取值机（**来源类型**）—— **唯一真相源**（**re-export**）。
+#:
+#: ⚠️ **为什么单独登记一份**（审计 **BK1** · **P2**）：这一列的**取值域**曾经
+#: **从未被登记成口径** → `materials.source_kind` 是**自由文本** → 来源记录可落
+#: **任意字符串**（**不报错**）→ 而 `jobs.source_kind` **有** CHECK
+#: → **两列的口径不同** = 「几层各说各话」（审计 BK1 的原话）。
+#: → 现在**两列共用这一份**：库层的 CHECK 与 API 层的 `Literal` **都从它派生**
+#: → 改口径只改**这一处**（不许各写一份）。
+#:
+#: ⚠️ **为什么真相源在 `pipeline`**（审计 **BL1** · **P3**）：取值域曾经**各写一份**
+#: → `pipeline.ingest` 里**另有一份**字面量 → 改**一处**、**另一处还在**
+#: → `tool-api` 三层**全放行**、导入层**仍只认两个取值** → **两层各说各话**。
+#: → 真相源**下沉**到 `pipeline.source_kinds`（`tool-api` **依赖** `pipeline`
+#: → 依赖方向成立；反向不成立）→ 本模块**只做 re-export**（**同一个对象**）。
+from pipeline.source_kinds import SOURCE_KINDS
+
 __all__ = [
     "CANCELLABLE_JOB_STATUSES",
     "CLEAR_ERROR_SOURCES",
@@ -135,16 +151,6 @@ CONFLICT_REASON_CATEGORIES: Final[dict[str, str]] = {
 
 #: `jobs.queue` 的取值机（**两条轨**）。
 QUEUES: Final[tuple[str, ...]] = ("inference", "export")
-
-#: `source_kind` 的取值机（**来源类型** · `url` / `local`）—— **唯一真相源**。
-#:
-#: ⚠️ **为什么单独登记一份**（审计 **BK1** · **P2**）：这一列的**取值域**曾经
-#: **从未被登记成口径** → `materials.source_kind` 是**自由文本** → 来源记录可落
-#: **任意字符串**（**不报错**）→ 而 `jobs.source_kind` **有** CHECK
-#: → **两列的口径不同** = 「几层各说各话」（审计 BK1 的原话）。
-#: → 现在**两列共用这一份**：库层的 CHECK 与 API 层的 `Literal` **都从它派生**
-#: → 改口径只改**这一处**（不许各写一份）。
-SOURCE_KINDS: Final[tuple[str, ...]] = ("url", "local")
 
 #: `jobs.status` 的取值机。
 JOB_STATUSES: Final[tuple[str, ...]] = ("queued", "running", "done", "failed", "canceled")

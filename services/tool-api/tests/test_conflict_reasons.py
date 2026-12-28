@@ -122,6 +122,54 @@ def test_every_registered_reason_has_exactly_one_category() -> None:
         )
 
 
+#: **码 → 类别**的**独立写死**的期望映射（审计 **BL3** · **P3**）。
+#:
+#: ⚠️ **为什么必须「独立写死」**：端点那条用例与代码层**同源** → **恒真**；
+#: `test_every_registered_reason_has_exactly_one_category` 只比**键集合**
+#: → 改**类别**（码不动）→ **全套守门全绿** → 前端把「**别人改过**」说成
+#: 「**你写错了**」→ **无人发现**（审计方的回归变异 **R6** 实测：全绿）。
+#:
+#: ⚠️ **只写死「分类语义」，不写死文案**：中文措辞一打磨就假红
+#: → 这里钉的是**语义决策**（哪个码归哪一类），不是措辞。
+EXPECTED_REASON_CATEGORIES: dict[str, str] = {
+    # —— 「**别人改过**」（并发 / 陈旧）—— 前端提示「刷新后重试」
+    "stage_conflict": "stale",
+    "status_conflict": "stale",
+    "write_conflict": "stale",
+    "lease_generation_mismatch": "stale",
+    "missing_lease_credential": "stale",
+    # —— 「**你写错了**」（请求本身不合法）—— 前端提示「按当前状态重试」
+    "stage_transition_invalid": "invalid",
+    "status_transition_invalid": "invalid",
+    # —— 「**状态 / 内容冲突**」（换个对象或先解决前置条件）
+    "duplicate_material": "state",
+    "material_state_conflict": "state",
+    "license_unknown": "state",
+    "integrity_conflict": "state",
+}
+
+
+def test_every_reason_code_lands_in_its_expected_category() -> None:
+    """**码 → 类别**的**语义**必须与**独立写死**的期望一致（审计 **BL3** · **P3**）。
+
+    ⚠️ **为什么承重**：这条是「**语义**」的唯一守门 —— 端点那条**同源恒真**、
+    键集合那条**只比键** → 改**类别**（码不动）→ **全套守门全绿**
+    → 前端按类别分流 → 「别人改过」被说成「你写错了」→ **无人发现**。
+
+    ⚠️ **反例**：把 `stage_conflict` 的类别从 `stale` 改成 `invalid`
+    → 本用例**红**（审计 BL3）。
+    """
+    assert CONFLICT_REASON_CATEGORIES == EXPECTED_REASON_CATEGORIES, (
+        "码 → 类别的语义与**独立写死**的期望不一致："
+        f"实际 {CONFLICT_REASON_CATEGORIES} ≠ 期望 {EXPECTED_REASON_CATEGORIES}"
+        "（审计 BL3：前端按类别分流 → 改类别 = 改前端语义）"
+    )
+    assert set(EXPECTED_REASON_CATEGORIES) == set(ALL_REASONS), (
+        "期望映射必须**逐码**覆盖登记在案的拒因码"
+        f"（多一个 / 少一个都要红）：{sorted(set(EXPECTED_REASON_CATEGORIES) ^ set(ALL_REASONS))}"
+    )
+
+
 def test_the_reason_codes_are_stable_machine_readable_strings() -> None:
     """**码是稳定的机器可读串**（审计 **BK3** · P3 · 前端要拿它分流）。"""
     for reason in ALL_REASONS:

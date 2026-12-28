@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import Any
+from typing import Any, get_type_hints
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from helpers import SOURCE_DIR
 from pydantic import BaseModel
-from tool_api import Settings, db, repository
+from tool_api import Settings, create_app, db, repository
 from tool_api.models import (
     BatchTakedown,
     ImportRequest,
@@ -364,26 +365,98 @@ def test_every_field_of_the_request_model_reaches_the_repository_call(
     )
 
 
-def test_the_field_coverage_table_covers_every_route_that_takes_a_request_body() -> None:
-    """**对照表不许漏掉路由**（漏了 = 那条路由不受守）。
+def _routes_taking_a_request_body(settings: Settings) -> list[tuple[str, type[BaseModel]]]:
+    """**从应用本身**枚举「吃请求体的路由 × 请求模型」（审计 **BL2** · **P3**）。
 
-    ⚠️ **反例**：新增一个吃请求体的路由却没登记进对照表 → 本用例**红**。
+    ⚠️ **为什么必须从运行时枚举**：旧判据从**对照表**出发
+    （AST 扫 `app.py` 的注解 → 只认**已登记的模型名**）→ 新加一个吃**新模型**的路由
+    → 漏登记**不会被发现** → 那条路由的字段**既不受 AST 守门也不受运行期守门**
+    → 将来「**读了却不传**」在它身上**静默发生**（端点 **201** · 库里是空的 · **不报错**）。
+    → 现在枚举**从 `app.routes` 来** → **新路由自动纳入**守门。
+
+    ⚠️ **为什么用 `dependant.body_params` + `get_type_hints`**：FastAPI 的
+    `route.body_field` 在当前版本下**恒为 `None`** → 取不到模型类。
+
+    ⚠️ **为什么遇到「不认识形状的请求体」要报错**：请求体**不是模型**时
+    （例如 `dict[str, Any]`）→ 守门**判不了** → 「登记了 ≠ 会被验」
+    → **当场报错**，逼着守门跟着扩。
+
+    :param settings: 运行配置（临时工作区）
+    :returns: （路由函数名 · 请求模型）列表
     """
-    covered = {case[0] for case in FIELD_COVERAGE_CASES}
-    actual: set[str] = set()
-    for node in ast.walk(_app_tree()):
-        if not isinstance(node, ast.FunctionDef):
+    app = create_app(settings)
+    found: list[tuple[str, type[BaseModel]]] = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
             continue
-        for argument in node.args.args:
-            if argument.annotation is None:
-                continue
-            annotation = ast.unparse(argument.annotation)
-            if annotation.startswith("Body") or annotation in {
-                model.__name__ for _, model, _, _ in FIELD_COVERAGE_CASES
-            }:
-                actual.add(node.name)
-    missing = sorted(actual - covered)
-    assert not missing, f"这些路由吃了请求体却没登记进字段覆盖对照表：{missing}（审计 BI1）"
+        body_params = getattr(route.dependant, "body_params", None) or []
+        if not body_params:
+            continue
+        hints = get_type_hints(route.endpoint)
+        for param in body_params:
+            model = hints.get(param.name)
+            assert model is not None, (
+                f"路由 {route.endpoint.__name__} 的请求体参数 {param.name!r} 解析不出类型"
+                "（守门判不了 → 当场报错 · 审计 BL2）"
+            )
+            assert isinstance(model, type) and issubclass(model, BaseModel), (
+                f"路由 {route.endpoint.__name__} 的请求体不是模型而是 {model!r}"
+                "（守门判不了这种形状 → 当场报错 · 审计 BL2）"
+            )
+            found.append((route.endpoint.__name__, model))
+    return found
+
+
+def _nested_models(model: type[BaseModel]) -> list[type[BaseModel]]:
+    """请求模型里**嵌套着**的模型（**一层**）。
+
+    ⚠️ **为什么要算嵌套**：导入路由吃的是 `ImportRequest`，而素材那一半
+    藏在 `ImportRequest.material` 里 → 对照表里**另有一行**
+    → 枚举若不算这一层 → 会把它**误判成漏登记**。
+
+    :param model: 请求模型
+    :returns: 嵌套模型列表
+    """
+    nested: list[type[BaseModel]] = []
+    for field in model.model_fields.values():
+        annotation = field.annotation
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            nested.append(annotation)
+    return nested
+
+
+def test_the_field_coverage_table_covers_every_route_that_takes_a_request_body(
+    settings: Settings,
+) -> None:
+    """**对照表不许漏掉路由**（漏了 = 那条路由不受守）（审计 **BL2** · **P3**）。
+
+    ⚠️ **为什么承重**：旧判据从**对照表**出发 → 只认**已登记的模型名**
+    → 新加一个吃**新请求模型**的路由 → 漏登记**不会被发现**（审计方的实测：
+    加了探针路由 → 守门 **38 passed 全绿**）→ 那条路由**不受任何守门**。
+
+    ⚠️ **反例**：往 `app.py` 加一个吃**新请求模型**的路由却没登记进对照表
+    → 本用例**红**（枚举从**运行时的 `app.routes`** 来 → 新路由**自动纳入**）。
+    """
+    table_pairs = {(case[0], case[1]) for case in FIELD_COVERAGE_CASES}
+    runtime_pairs: set[tuple[str, type[BaseModel]]] = set()
+    for route_name, model in _routes_taking_a_request_body(settings):
+        runtime_pairs.add((route_name, model))
+        for nested in _nested_models(model):
+            runtime_pairs.add((route_name, nested))
+    missing = sorted(
+        f"{route_name}:{model.__name__}" for route_name, model in runtime_pairs - table_pairs
+    )
+    assert not missing, (
+        f"这些路由吃了请求体却没登记进字段覆盖对照表：{missing}"
+        "（审计 BL2：漏登记 = 那条路由的字段**既不受 AST 守门也不受运行期守门**）"
+    )
+    stale = sorted(
+        f"{route_name}:{model.__name__}" for route_name, model in table_pairs - runtime_pairs
+    )
+    assert not stale, (
+        f"对照表里这些「路由 × 模型」在应用里**不存在**：{stale}"
+        "（审计 BL2：对照表与路由表**各说各话** → 要么路由改名了，要么模型换了）"
+    )
 
 
 def _registration_body(material_payload: dict[str, str], **overrides: Any) -> dict[str, Any]:

@@ -19,11 +19,17 @@
 
 from __future__ import annotations
 
+import ast
+import warnings
 from pathlib import Path
 from typing import Any, get_args
 
+import pytest
 from fastapi.testclient import TestClient
-from tool_api import Settings, db, repository
+from helpers import REPO_ROOT
+from pipeline.ingest import SourceSpec
+from pipeline.source_kinds import SOURCE_KINDS as PIPELINE_SOURCE_KINDS
+from tool_api import Settings, db, repository, stages
 from tool_api.models import SourceKindName
 from tool_api.stages import SOURCE_KINDS
 
@@ -191,3 +197,135 @@ def test_the_source_kind_value_machine_is_shared_by_the_model_and_the_database(
             assert f"IN ({expected})" in str(row["sql"]), (
                 f"{table}.source_kind 必须**共用同一份取值机** {SOURCE_KINDS}（审计 BK1）"
             )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# **取值域的字面量只许有一份**（审计 **BL1** · **P3**）
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: 生产代码里**唯一**允许出现「来源类型取值域字面量」的文件（相对仓库根 · POSIX）。
+SOURCE_KIND_LITERAL_OWNER: str = "services/pipeline/src/pipeline/source_kinds.py"
+
+
+def _production_python_files() -> list[Path]:
+    """**生产代码**里的全部 Python 文件（**测试目录除外**）。
+
+    ⚠️ **为什么排除测试目录**：测试里**允许**写死字面量（那是**反例**本身）
+    → 守门扫的是「**生产代码**里有没有第二份」。
+
+    :returns: 文件列表（按路径排序）
+    """
+    files: list[Path] = []
+    for root in (REPO_ROOT / "services", REPO_ROOT / "scripts"):
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*.py"):
+            parts = set(path.parts)
+            if "__pycache__" in parts or "tests" in parts:
+                continue
+            if any(part.startswith(".") for part in parts):
+                continue
+            files.append(path)
+    return sorted(files)
+
+
+def _domain_literal_hits(path: Path, domain: frozenset[str]) -> list[tuple[int, str]]:
+    """某个文件里「**含 ≥2 个来源类型取值**」的**字符串集合字面量**。
+
+    ⚠️ **为什么是「≥2 个」**：单个取值（`"url"`）是**比较**（不是取值域）
+    → 不算第二份口径；**两个及以上**才是「**一份取值域**」的副本。
+
+    :param path: 源文件
+    :param domain: 取值域（来自**唯一真相源**）
+    :returns: （行号 · 字面量里的取值）列表
+    """
+    # ⚠️ **压掉解析期的告警**：被扫的模块里**有**历史遗留的非法转义（docstring 里的 ``\```）
+    # → `ast.parse` 会抛 `DeprecationWarning` → **守门不该凭空多出告警**。
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+            continue
+        values = {
+            element.value
+            for element in node.elts
+            if isinstance(element, ast.Constant) and isinstance(element.value, str)
+        }
+        if len(values) != len(node.elts):
+            continue
+        if len(values & domain) < 2:
+            continue
+        hits.append((node.lineno, "、".join(sorted(values))))
+    return hits
+
+
+def test_the_source_kind_domain_literal_lives_in_exactly_one_place() -> None:
+    """**来源类型的取值域字面量只许有一份**（审计 **BL1** · **P3**）。
+
+    ⚠️ **病灶**：取值域曾经**各写一份** —— `tool_api.stages.SOURCE_KINDS` 与
+    `pipeline.ingest` 里那个 `{"url", "local"}` → 改**一处**、**另一处还在**
+    → `tool-api` 三层**全放行**、导入层**仍只认两个取值** → **两层各说各话**
+    （**不报错** → 表现是「导入到一半被拒」· **看起来像**别的错）。
+
+    ⚠️ **反例 ①**：在 `pipeline/ingest.py` 里**另写一份** `{"url", "local"}`
+    → 本用例**红**；
+    ⚠️ **反例 ②**：把唯一那份**搬到别的文件** → 本用例**红**（真相源**只有一处**）。
+    """
+    domain = frozenset(PIPELINE_SOURCE_KINDS)
+    assert len(domain) >= 2, "取值域至少要有两个取值（否则守门判据失效）"
+    owner_hits = 0
+    offenders: list[str] = []
+    for path in _production_python_files():
+        hits = _domain_literal_hits(path, domain)
+        if not hits:
+            continue
+        relative = path.relative_to(REPO_ROOT).as_posix()
+        if relative == SOURCE_KIND_LITERAL_OWNER:
+            owner_hits += len(hits)
+            continue
+        for line, values in hits:
+            offenders.append(f"{relative}:{line} → {values}")
+    assert owner_hits == 1, (
+        f"取值域字面量必须在 {SOURCE_KIND_LITERAL_OWNER} 里**恰好出现一次**"
+        f"（实际 {owner_hits} 次）—— 真相源不许搬家，也不许写第二份（审计 BL1）"
+    )
+    assert not offenders, (
+        "生产代码里不许出现第二份来源类型取值域字面量："
+        + "；".join(offenders)
+        + "（审计 BL1：两份字面量 = 两层各说各话）"
+    )
+
+
+def test_the_api_layer_re_exports_the_pipeline_value_machine() -> None:
+    """**API 层是 re-export，不许抄一份**（审计 **BL1** · **P3**）。
+
+    ⚠️ **为什么必须是「同一个对象」**：抄一份 = 两个**各自可变**的元组
+    → 改一处、另一处还在 → **两层各说各话**（审计 BL1 的原话）。
+
+    ⚠️ **反例**：在 `tool_api/stages.py` 里**另写一份** `("url", "local")`
+    → 本用例**红**。
+    """
+    assert stages.SOURCE_KINDS is PIPELINE_SOURCE_KINDS, (
+        "`tool_api.stages.SOURCE_KINDS` 必须是 `pipeline.source_kinds.SOURCE_KINDS` "
+        "**同一个对象**（审计 BL1：re-export，不许抄一份）"
+    )
+
+
+def test_the_import_layer_accepts_exactly_the_value_machine() -> None:
+    """**导入层从同一份取值机派生**（审计 **BL1** · **P3**）。
+
+    ⚠️ **为什么这条承重**：它验的是「**导入层认的取值 = 取值机里的取值**」
+    → 取值机**增删一个取值**时，导入层若还写死旧的一份 → 本用例**红**。
+
+    ⚠️ **反例**：把 `SourceSpec` 的校验改回写死的 `{"url", "local"}`
+    → 取值机多一个取值时导入层**不认** → 本用例**红**。
+    """
+    for kind in PIPELINE_SOURCE_KINDS:
+        value = "https://example.com/clip" if kind == "url" else "/tmp/clip.mp4"
+        assert SourceSpec(kind=kind, value=value).kind == kind, (
+            f"导入层必须接受取值机里的 {kind!r}（审计 BL1：导入层与 API 层同源）"
+        )
+    with pytest.raises(ValueError):
+        SourceSpec(kind="not-a-source-kind", value="https://example.com/clip")

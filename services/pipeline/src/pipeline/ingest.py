@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from pipeline.source_kinds import SOURCE_KINDS
 from pipeline.store import (
     DisposalRecord,
     OriginalRetentionPolicy,
@@ -66,6 +67,7 @@ from pipeline.store import (
 __all__ = [
     "HIGH_FPS_TARGET",
     "HIGH_FPS_THRESHOLD",
+    "SOURCE_KINDS",
     "STAGE_ROTATION_PRESETS",
     "FfmpegNotFoundError",
     "IngestMetadata",
@@ -401,8 +403,11 @@ class SourceSpec:
     value: str
 
     def __post_init__(self) -> None:
-        if self.kind not in {"url", "local"}:
-            raise ValueError(f"来源类型只能是 'url' 或 'local'：{self.kind!r}")
+        # ⚠️ **从取值机派生**（审计 **BL1** · **P3**）：**不许**在这里另写一份字面量
+        # → 改口径只改 `pipeline.source_kinds.SOURCE_KINDS` **一处**。
+        if self.kind not in SOURCE_KINDS:
+            allowed = " / ".join(SOURCE_KINDS)
+            raise ValueError(f"来源类型只能是 {allowed}：{self.kind!r}")
         if self.kind == "url" and not self.value.startswith(("http://", "https://", "file://")):
             raise ValueError(f"只接受 http / https / file 链接：{self.value!r}")
 
