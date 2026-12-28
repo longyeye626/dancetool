@@ -16931,3 +16931,223 @@ git diff --name-status a8b13bb HEAD -- schema packages/material/src packages/mat
 - **进程级并发仍未由实施方自己用真 worker 进程验证**；
 - **`job_files` 仍未建表**（→ **T20-B1**）；
 - **审计方的复审尚未进行** → **闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。
+
+## §0.79：**第六十一轮审计**（BH1 ~ BH2 整改批 + T21 批次 · 2026-12-28）
+
+> **审计方**：`dancetool-impl-audit`（**实施审计**）· **编号段**：本轮新发现 = **BI** 段（**BI1 ~ BI6**）
+> **对象**：**BH1 / BH2 整改批**（`fd8ece2`）+ **T21 批次**（`ede4244` / `a9cb395` / `7cb2174` / `29fd842`）
+> ⚠️ **审计方原文不改**：`§0.76` / `§0.77` / `§0.78` / `附录 VV` / `附录 XX` / `附录 ZZ` / `§7AU` / `§7AV` /
+> `§7AW` / `附录 UU` / `附录 WW` / `附录 YY` / `附录 ZAA` **均未改**（本节与**附录 ZAB** 为**纯追加**）。
+
+### §0.79.1 结论（头部摘要）
+
+| 项 | 判定 |
+|---|---|
+| **总判定** | 🚧 **有条件通过** —— **BH1 / BH2 真闭环**（两条**审计方自建**变异各转红**三条**守门 · **字节级还原**）· **T21 三个功能点真落地**（A / B **真闭环** · C **部分闭环**）· **机位角真的被用上**（素材行 → worker → `ingest.json` → 舞台对齐；**因果探针**复现：改素材行 → 产物跟着变） |
+| **门禁** | **审计方自己重跑**：pytest 全量通过（**每条 skip 都打印了原因**）· 门禁脚本全绿（**跳过项均打印原因**）· ruff 格式与静态检查全过 · 前端类型检查与单测全过 · 锁文件未漂移 |
+| **契约零变化** | `git diff` **为空**（`schema` / 共享层 / 生成物 / 两份锁文件 / `AGENTS.md`）· `schema_version` 仍为 **1** · 生成物未重生成 |
+| **逐提交可二分** | 五个提交**逐个**在独立 worktree 内跑通（**导入来源逐个断言落在各自仓内源码** —— venv 的 `.pth` 指向主仓，故必须显式改 `PYTHONPATH`） |
+| **本轮新发现** | **7 条**：**BI1 = P2** · **BI2 ~ BI7 = P3** —— 见 §0.79.4 |
+| **下一棒** | **可以开 T22**（编辑台骨架）· 条件：**BI4 补挂任务号** + **认领 BI1 的期限**（**组包接线前**清） |
+
+### §0.79.2 逐条判定（BH1 / BH2 / T21）
+
+| 编号 | 判定 | 一句话依据 | 证据 |
+|---|---|---|---|
+| **BH1**（P3 · 上轮） | ✅ **真闭环** | 「只刷 `updated_at`」那条被拒路径的**诊断**现在有守门（拒因码 + 字段名 + 与另一条可区分）；审计方自建变异 **BH-M1**（把「缺凭据」分支改成 `if False:`）→ **三条守门全红** | `services/tool-api/tests/test_job_lease.py`（BG4 那条用例 · 补了诊断断言）· 审计方探针 `workspace/audit_bi/mutate.py`（**备份式还原 + sha256 校验 + 清 `__pycache__` + 锚点恰好命中 1 次**） |
+| **BH2**（P3 · 上轮） | ✅ **真闭环**（覆盖面有一处缺口 → **BI2**） | 拒因**码**已机器可读（`JobConflictError.reason` → 409 的 `detail` 带 `[<reason>]` 前缀）；守门断言打的是**码 / 字段名 / 状态码**，**中文措辞一个字都不打**；审计方自建变异 **BH-M2**（诊断改成不含字段名的通用文案）→ **三条守门全红** | `services/tool-api/src/tool_api/repository.py`（四个码常量）· `services/tool-api/src/tool_api/app.py`（409 的 `detail` 前缀）· 审计方探针 `workspace/audit_bi/mutate.py` |
+| **T21 · A 素材库视图** | ✅ **真闭环** | 列表 / 筛选 / 排序三层齐备，**筛选选项从数据派生**（不写死清单）；后端列表端点真返回行 | `tool-web/src/app/MaterialLibrary.tsx` · `tool-web/src/app/materialList.ts`（纯逻辑 · `tool-web/test/material-list.test.ts`） |
+| **T21 · B 任务队列** | ✅ **真闭环** | 凭据**原样带回**（`Job.lease_epoch` → `expected_lease_epoch`）· 重试走**显式入口** `POST /api/jobs/{id}/retry` · **人工清错走 `clear-error`**（前端**没有**任何 `PATCH` 带 `error:null`）· 409 **响亮**（不静默吞掉） | `tool-web/src/api/client.ts`（`cancelJob` / `retryJob`）· `tool-web/src/app/JobQueue.tsx` · `tool-web/src/app/App.tsx`（`catch → setError`）· 审计方探针 `workspace/audit_bi/probe_t21.py`（E1 ~ E3） |
+| **T21 · C 导入弹窗** | 🚧 **部分闭环** | 弹窗**真落地**且端到端跑通（导入 → 素材行 → 作业 → worker → `ingest.json`）；但「**必填清单一份真相源**」**只做了一半**（渲染与缺项判定数据驱动 ✓ / **请求体拼装仍是写死的字段名映射**）→ **BI3** | `tool-web/src/app/ImportDialog.tsx` · `tool-web/src/app/importForm.ts:167-185` · `tool-web/test/import-form.test.ts` · 审计方探针 `workspace/audit_bi/probe_t21.py`（C1 / C2）与 `probe_e2e.py`（G1 ~ G3 / H1） |
+
+### §0.79.3 判据核对表（红线 / 规格）
+
+| 判据 | 出处 | 审计方实测 | 判定 |
+|---|---|---|---|
+| **一次导入 = 登记素材 + 建作业 · 一个事务** | 计划 §6.3 / 实施方案 §5.4 | 审计方在**两个注入点**各失败一次（建作业失败 / 素材落库失败）→ **库里零残留**（素材行 0 · 作业行 0） | ✅ |
+| **凭证文件可能已落盘 → 回滚后文件仍在**（诚实登记项） | `repository.create_import` 的 docstring | 审计方复现：失败后 `materials/<id>/license/authorization.eml` **确实还在**（库干净 · 文件在） | ✅ **登记属实** |
+| **必填清单 = 唯一真相源** | 计划 §6.3 | `GET /api/import-fields` 逐项 == `tool_api.stages.REVIEW_FIELDS`（审计方**自己**比的）· 前端**不自带清单**（按接口返回渲染） | ✅（覆盖一半 → **BI3**） |
+| **机位四档的措辞是红线**（只许「舞者左侧 / 舞者右侧」） | `AGENTS.md` §3.1 | **全仓 grep**：生产代码与前端**无**「舞台左侧 / 舞台右侧」；四档角度 = 正面 `0` / 舞者左侧 `+π/2` / 背面 `π` / 舞者右侧 `−π/2`（与 §3.1 逐项一致） | ✅ |
+| **机位角不许被静默忽略**（8 点方位整体错位且不报错） | `AGENTS.md` §3.1 | **端到端**：导入（机位 `π/2`）→ 素材行 `π/2` → worker 阶段上下文 `π/2` → `ingest.json` 的 `stage_rotation` = `π/2`；**因果探针**：直接改素材行为 `−π/2` → `ingest.json` **跟着变** → 链路真实（不是巧合） | ✅ |
+| **舞台对齐 = 整帧**（关节 + root + facing 一起旋） | `AGENTS.md` §3.1 | 管线读 `ingest.json` 的 `stage_rotation` → `apply_stage_rotation(world_frames, roots, facings)`；审计方自算：**θ = +π/2 → `+Z` 映到 `+X`** · `facing` 同步旋转 | ✅ |
+| **导出作业：不过审核 → 409 · 不存在 → 404 · 不谎报完成** | 方案 §5.4 / 计划 §6.3 | 审计方实测：不存在的素材 → **404** · `draft` 素材 → **409** 且**不留作业** · 已审核 → **201**（`queue='export'` · `stage='reviewed'`）· 撞上未实现的处理器 → 作业**明确失败**并**留痕**（不谎报完成） | ✅ |
+| **凭据口径（BG1）** | 计划 §6.2 / §6.3 | 前端任何写回**原样带回** `lease_epoch`；**人工清错走 `clear-error`**（前端**无** `PATCH` 带 `error:null`）；已被领用的作业上不带凭据 → **409** 且界面**不静默吞掉** | ✅ |
+| **前端工程红线**（§8 禁 `any` · 零新增依赖） | `AGENTS.md` §8 | 禁 `any` 扫描（**全仓** TS/TSX）：**零命中** · `pnpm install --frozen-lockfile`：**锁文件未漂移** · 门禁基线里的 tool-web 计数与实际逐包统计**一致** | ✅ |
+| **库结构变更的守门**（`materials.artist` / `updated_at`） | 计划 §6.1 / §6.4 | 审计方自建变异：**去掉 `status` 的 CHECK** → 全量 pytest 转红（**两条**用例红）· **去掉 `stage_rotation` 的 CHECK** → 转红（**一条**用例红）→ **不是假绿** | ✅ |
+| **契约零变化** | `AGENTS.md` §3 | `git diff --name-status` 对受保护路径**为空** · `schema_version` 仍为 **1** · 生成物未重生成 · `AGENTS.md` **一行未动** | ✅ |
+| **上一轮已通过部分没被改坏**（BF / BG 守门） | 历轮 | 审计方**自建回归变异**复验（见附录 ZAB.2）：**RG1**（凭据作用域 · **BF1**）→ 🔴 红 · **RG2**（写时判定 · **BG4**）→ 🔴 红 · **RG4**（终态出边 · **BG2**）→ 🔴 红 · **导出轨明确失败** → 探针实测（作业 **failed + 留痕**）· **读-改-写** → 被 RG1 的红名单覆盖 | ✅（**RG3 存活 → BI7**） |
+
+### §0.79.4 本轮新发现（**BI** 段 · **BI1 = P2** · 其余 **P3**）
+
+#### **BI1 · P2** —— `POST /api/materials` 接受 `artist` 却**静默丢弃**（导入路径正常 · 直接登记路径丢）
+
+- **触发条件**：任何走 **`POST /api/materials`** 的素材登记（该端点仍是**生产 API 面**；实施方自报的端点表里也写了「`POST /api/materials` **改**：`MaterialRegister` **增** `artist`」）。
+- **观察 / 推断的影响**：请求体里的 `artist` **收下**、返回 **201**、但**库里那一列是空串** → 素材行没有艺人 → 组包时 `song.artist` 为空 → 素材库的「关键词（id / 歌名 / **艺人**）」搜不到这条素材 → **全程不报错**（**照着实现就会出错、且不报错** = 本项目 P2 的定义）。
+- **证据**：审计方探针 `workspace/audit_bi/probe_t21.py` 的 **B1**（提交 `PROBE_ARTIST` → 读回 `artist = ''`）· **B2 / B3**（同一素材走 `POST /api/imports` → 落库 `'PROBE_ARTIST'` ✓）→ 两条路径的差异只在**路由有没有把 `artist` 传下去**：根因 = `services/tool-api/src/tool_api/app.py:379-395`（`register_material` 路由调 `repository.register_material(...)` 时**没有** `artist=body.artist`），而导入路由 `app.py:230` **有**。
+- **落点**：`services/tool-api/src/tool_api/app.py:379` 补 `artist=body.artist` + 在 `services/tool-api/tests/test_import_api.py`（或素材登记那组）补一条**断言落库值**的用例（**不是**断言响应体）。
+- **期限**：**组包接线之前**（组包一读 `materials.artist`，这条素材的 `song.artist` 就永远是空的）。
+
+#### **BI2 · P3** —— **stage 类**的 409 **不带任何机器可读拒因码** → 与 status 类 409 **只能靠中文措辞**区分
+
+- **触发条件**：并发写者改掉了 `stage`（或调用方写了一个**跳级**的 `stage`）→ 库层抛 `StageTransitionError` → API 层转 **409**。
+- **观察 / 推断的影响**：该 409 的 `detail` **没有** `[<reason>]` 前缀（**stage 类**一个码都没有）→ 前端若按「码」分流「这是**别人改过**这条作业」与「这是**你写错了**阶段」，**分不出来** → 只能给统一的「有人改过，请刷新」提示（**不产出错误数据** → P3）。
+- **证据**：审计方探针 `workspace/audit_bi/probe_e2e.py` 的 **K1 / K2**（库层：抛 `StageTransitionError` · **该异常没有 `reason` 属性**）· **K3 / K4**（API 层：409 · `detail` 里**四个码一个都没有**）· 对照 **E1 / E3**（status / 租约两类**都带码**）。
+- **落点**：`services/tool-api/src/tool_api/repository.py`（`_raise_write_conflict` 的 stage 分支）与 `stages.StageTransitionError` → 给 stage 类冲突一个**码**（例如 `stage_conflict`）并让 API 层同样带 `[<reason>]` 前缀 + 补一条**守门断言**（码 ≠ status 类的码）。
+- ⚠️ **附一条正面结论**：实施方**没有**造 `CONFLICT_REASON_STAGE_CONFLICT` 这个**死常量**（全仓无此符号）→ **不存在「规格有 / 代码没有」的分叉**；`write_conflict` 也**不是**死码（`repository.py:576` 的兜底分支正在用它）→ **「死常量留在那里」不成立**。
+
+#### **BI3 · P3** —— 「必填清单一份真相源」**只做了一半**：渲染数据驱动 ✓ / **请求体拼装写死** ✗
+
+- **触发条件**：后端往 `REVIEW_FIELDS` **加一项**必填（这是这套设计**明写**的扩展路径）。
+- **观察 / 推断的影响**：前端**会**自动多渲染一个输入框、**也**会自动把它算进「还没填完」→ 但 `buildImportPayload` 是**逐项写死的字段名映射**（`version_type` / `source_url` / `license` / `license_evidence` / `reviewer` / `reviewed_at` / `source_captured_at`）→ 那一项**永远不进请求体** → 导入被后端**按字段名当场拒**（**422**）→ 用户「全填了还是导不进」。**好消息**：这一条**是响亮的**（后端明确点名缺哪一项），**不静默**、**不产出错误数据** → P3；但计划里「后端加一项必填 → 前端**自动**多一个输入框 → **漂移不可能**」这句**说过头了**（只覆盖了渲染那一半）。
+- **证据**：`tool-web/src/app/importForm.ts:167-185`（写死的映射）· `tool-web/src/app/ImportDialog.tsx`（渲染确实数据驱动 ✓）· `tool-web/test/import-form.test.ts`（「清单里多出一项必填 → 自动也算缺失」只守 `missingRequiredFields`，**没有**一条用例守「清单的每一项都必须在请求体里有落点」）。
+- **落点**：`tool-web/src/app/importForm.ts` 的 `buildImportPayload` → 改成「清单驱动 + 一张**显式**的字段名映射表」并加一条**守门用例**（清单每一项都必须在请求体里有落点）；`后台工具实施计划.md` §6.3 与 `实施方案.md` §5.4 的那句「漂移不可能」**收成**「**渲染与缺项判定**漂移不可能」。
+
+#### **BI4 · P3** —— `pipeline/assemble.py` **无生产调用方** → 素材登记后**没有 package**；且**没有**任何**未关闭**任务号挂着它
+
+- **触发条件**：素材登记成功（导入或直接登记）→ 作业跑到 `candidates_done` → **没有任何一格**去调 `assemble_package`。
+- **观察 / 推断的影响**：「素材库里有一条素材」**不等于**「已组包」→ 下游（导出轨 / T27）**没有 package 可渲染**。**当前不产出错误数据**（导出作业撞上未实现的处理器 → **明确失败并留痕**，审计方实测），所以**不是** P2；但它**没有前向指针** → 对比 `job_files`（**明确挂在 T20-B1** 上）→ 下一棒很容易把它当成「已完成」→ 这正是「登记漏项」的典型后果。
+- **证据**：`services/tool-worker/src/`（**无** `assemble` 的 import）· `services/tool-worker/src/tool_worker/stages.py`（两条轨的阶段计划：`inference` 四格到 `candidates_done` · `export` 一格 `reviewed → exported`，**都没有组包这一格**）· `后台工具实施计划.md` 的任务清单（**T18-A 组包 = `[x]` 已落地** · T18-B1 / B2 = `[x]` · **没有任何**未关闭任务写着「把组包接进生产路径」）· 实施方「未做 / 未验证」清单（**没有**这一条 → **未登记**）。
+- **落点**：`后台工具实施计划.md` 的「✅ T21 实施记录 → 未做 / 未验证」**补一条**（**素材登记 ≠ 已组包**）+ **挂到一个未关闭的任务号**（组包接线那一格 · 例如与 T27 的前置一并写明），并在任务清单里留**前向指针**（照 `job_files` → T20-B1 的先例）。
+
+#### **BI5 · P3** —— 界面文案 / 可用状态的两处**口径微差**（导入弹窗的 Markdown 残留 + 导出按钮比后端取值机窄）
+
+- **触发条件**：① 打开导入弹窗（提示行里 `**来源字段全部必填**` 的 `**` **原样渲染** —— JSX 文本不是 Markdown）；② 一条素材的状态是 **`exported`** 时打开素材库。
+- **观察 / 推断的影响**：① 界面出现两个多余的 `**`（**纯观感**）；② 后端 `EXPORTABLE_MATERIAL_STATUSES = ("reviewed", "exported")` **允许**给 `exported` 的素材再建导出作业，但前端的「导出」按钮**只在 `reviewed` 时可点** → **两处各说各话**（方向是**前端更严** → 不产出错误数据 → P3）。
+- **证据**：`tool-web/src/app/ImportDialog.tsx:147-148` · `tool-web/src/app/MaterialLibrary.tsx`（「导出」按钮的 `disabled` 条件 = `status !== 'reviewed'`）· `services/tool-api/src/tool_api/stages.py:142`。
+- **落点**：① 去掉提示行里的 `**`（或改用真正的强调样式）；② 把按钮的可用条件改成「**后端取值机说了算**」→ 前端不再自带一份状态清单。
+
+#### **BI6 · P3** —— 旧库**无迁移**的**失败形态**未登记（未捕获的 `OperationalError` → HTTP **500**）
+
+- **触发条件**：本机 `workspace/tool.db` 是**加列之前**的旧库 → 启动服务 → 任何写 `materials` 的请求。
+- **观察 / 推断的影响**：`CREATE TABLE IF NOT EXISTS` 对**已存在的表**是**空操作** → 旧库**永远**缺 `artist` / `updated_at` 两列 → `POST /api/materials` 抛**未捕获**的 `sqlite3.OperationalError` → **HTTP 500**，界面拿不到「**请重建库**」这条提示（实施方**登记了**「需重建 · 无迁移机制」这个**事实**，但**没登记失败形态**）。
+- **证据**：审计方探针 `workspace/audit_bi/probe_olddb.py`（旧结构库 → `POST /api/materials` → **抛错未捕获**：`table materials has no column named artist`）。
+- **落点**：`后台工具实施计划.md` 的「未做 / 未验证」**补一句失败形态**（或让 `db.init_db` 在发现列不齐时**明确报错**并提示重建 —— 那样比 500 响亮）。
+
+#### **BI7 · P3** —— 「人工清错起点白名单」的守门**只枚举了 `queued` 一项** → 白名单可被**静默放宽**
+
+- **触发条件**：有人把 `stages.CLEAR_ERROR_SOURCES` 从 `("failed",)` 放宽（例如加上 `done` / `running` / `canceled`）→ 库层那道「只许从 `failed` 出发」的防线就只剩 API 层的 `Literal["failed"]`。
+- **观察 / 推断的影响**：审计方自建变异 **RG3**（放宽白名单到含 `done`）→ **全仓仍全绿** → 这条防线**没有反例** → 将来谁把它改宽了**没有任何守门会红**；而「清错」一旦能作用在**非失败**的作业上 → 它会**擦掉失败原因**并**递增租约世代** → 正在跑的作业的持有者**下一次回写被拒** → 作业**假失败**（**界面显示与事实不符** · **不报错**）→ 与 **BF1** 揭过的「失败原因擦得掉」同族。**今天不产出错误数据**（白名单当前是对的）→ **P3**。
+- **证据**：审计方探针 `workspace/audit_bi/mutate_regress.py` 的 **RG3**（放宽 `CLEAR_ERROR_SOURCES` → 全量 pytest **仍全绿** · sha256 还原一致）· 守门用例 `services/tool-api/tests/test_job_clear_error.py` 的 `test_clearing_the_error_from_a_state_that_is_not_a_failure_is_refused`（**只**断言 `expected_status="queued"` 被拒）· 库层防线在 `services/tool-api/src/tool_api/repository.py:771`。
+- **落点**：那条拒绝型用例改成**对集合守**（照「终态出边」那条的写法：把**取值机里的每个状态**逐个断言，而不是抽一个代表）。
+
+### §0.79.5 落点表（本轮 **BI1 ~ BI7** · **实施方整改用**）
+
+| # | 编号 | 级别 | 问题 | 落点（文件 · 位置） | 期限 |
+|---|---|---|---|---|---|
+| 1 | **BI1** | **P2** | `POST /api/materials` **静默丢弃** `artist` | `services/tool-api/src/tool_api/app.py:379`（补 `artist=body.artist`）+ 一条**断言落库值**的用例 | **组包接线前**（下棒可同批清） |
+| 2 | **BI2** | P3 | stage 类 409 **无机器可读码** | `repository.py`（`_raise_write_conflict` 的 stage 分支）+ `app.py`（409 前缀）+ 一条守门断言 | 下一批整改前 |
+| 3 | **BI3** | P3 | 「一份真相源」**只做了一半**（请求体拼装写死） | `tool-web/src/app/importForm.ts:167-185` + 一条守门用例 + 收一下计划/方案里那句「漂移不可能」 | 下一批整改前 |
+| 4 | **BI4** | P3 | `assemble.py` **无生产调用方**且**未挂任务号** | `后台工具实施计划.md`（未做清单**补一条** + **挂未关闭任务号**） | **下一棒开工前**（纯登记） |
+| 5 | **BI5** | P3 | 界面两处口径微差（`**` 残留 · 导出按钮更严） | `tool-web/src/app/ImportDialog.tsx:147-148` · `tool-web/src/app/MaterialLibrary.tsx` | 下一批整改前 |
+| 6 | **BI6** | P3 | 旧库无迁移的**失败形态**未登记（未捕获 → 500） | `后台工具实施计划.md`（未做清单补一句）· 或 `db.init_db` 明确报错 | 下一批整改前 |
+| 7 | **BI7** | P3 | 「人工清错起点白名单」的守门**只枚举了 `queued` 一项** → 白名单可被**静默放宽** | `services/tool-api/tests/test_job_clear_error.py`（那条拒绝型用例改成**对集合守**） | 下一批整改前 |
+
+### §0.79.6 **下一棒** 与未验证项
+
+**下一棒能不能开工**：**可以开 T22**（tool-web 编辑台骨架）——
+
+- **条件 ①（开工前，纯登记）**：**BI4** 必须**补挂到一个未关闭的任务号**（「素材登记 ≠ 已组包」这条链**不许**没有前向指针）；
+- **条件 ②（开工前，认领期限）**：**BI1** 的期限写进计划（**组包接线前**清）——它是最便宜的一条（一个参数 + 一条断言），**下棒同批清掉即可**；
+- **条件 ③（不阻断）**：**BI2 / BI3 / BI5 / BI6 / BI7** 五条 **P3** 下一批整改前清。
+
+**未验证项（如实登记 · 与实施方登记逐条核对）**
+
+| 项 | 实施方登记 | 审计方判定 |
+|---|---|---|
+| **前端界面未在浏览器人工看过**（浏览器 MCP 不可用） | ✅ 已登记 | ✅ **诚实**（本轮同样**没有**浏览器可用 → 界面**未**人工看过）。审计方**额外**补一条：**409 → 界面文案**这条链**代码层**可查（`request` 抛错 → `App.setError` → `app__error` 渲染），但**像素级 / 布局级**仍未验 → 这就是 **BI5①** 的成因 |
+| **前端组件本身无单测**（本仓无 jsdom · 不许新增依赖） | ✅ 已登记 | ✅ **诚实**（依赖集合仍 = `{three, ajv}`，锁文件未动） |
+| **素材超过 100 条只显示前 100 条**（端点默认 limit） | ✅ 已登记 | ✅ **属实**（分页属后续） |
+| **导出的处理器仍未实现**（属 T27） | ✅ 已登记 | ✅ **属实**（审计方实测：作业**明确失败 + 留痕**，**不谎报完成**） |
+| **库结构变更 → 旧库需重建**（无迁移机制） | ✅ 已登记（**事实**） | ✅ **事实属实**，但**失败形态**未登记 → **BI6** |
+| **姿态 / 候选两格仍未用真实素材跑过**（本机无 MediaPipe 权重） | ✅ 已登记 | ✅ **属实** → 门禁 **⑫ 层 2** 与 **⑥-c** 仍未验证 |
+| **`job_files` 仍未建表**（→ T20-B1） | ✅ 已登记 | ✅ **属实**（**前向指针**的正面先例 —— **BI4** 应当照它办） |
+| **`assemble.py` 无生产调用方** | ❌ **未登记** | → **BI4**（审计方新开） |
+| **人工清错起点白名单的守门覆盖面** | ❌ **未登记** | → **BI7**（审计方自建变异 **RG3** 存活 → 白名单可被静默放宽） |
+| **进程级并发仍未用真 worker 进程验证** | ✅ 已登记 | ✅ **属实**（本轮同样未验） |
+| **前端视觉验证本机做不了** | ✅ 已登记 | ✅ **诚实** |
+
+> ⚠️ **审计方不改实现代码**：本节与附录 ZAB 列出的 **7 条**（**BI1 ~ BI7**）一律**交实施方整改**；
+> 审计方**只**改因审计动作而过期的指针（`AUDIT.md` 自身状态指针 / 计划头部一行指针）。
+
+---
+
+## 附录 ZAB：**第六十一轮 · 审计方实测台账**（BH1 ~ BH2 + T21 · 2026-12-28）
+
+> ⚠️ **纪律**：**不采信实施方自检** —— 下列全部由**审计方自己**跑 / 自己造探针复现；
+> 探针放在 `workspace/audit_bi/`（**gitignore 内** · **不复用**实施方的任何脚本与用例断言）。
+
+### ZAB.1 探针清单（自建 · 与实施方的用例**互不复用**）
+
+| 探针 | 覆盖的判据 | 关键结果 |
+|---|---|---|
+| `workspace/audit_bi/probe_t21.py` | 导入**原子性**（两个注入点）· `artist` 落库（两条路径）· 必填清单 · 导出端点（404 / 409 / 201）· 409 的**拒因码**与**可区分性**· 库 **CHECK** 是否被强制 | 原子性：两处注入后**库里零残留**（凭证文件仍在 → 实施方**已登记**）· `artist`：**直接登记路径落库 `''`（BI1）** · 导入路径正常 · 清单**逐项**等于 `REVIEW_FIELDS` · 导出 **404 / 409 / 201** 齐 · 缺凭据与陈旧世代**码不同** · `CHECK` **真被强制** |
+| `workspace/audit_bi/probe_e2e.py` | **机位角端到端**（真 ffmpeg + 真 worker）· 因果探针 · 舞台对齐向量自检 · 导出作业**不谎报** · **stage 冲突分支** | `ingest.json` 的 `stage_rotation` == `π/2`（**真跑出来的**）· **改素材行 → 产物跟着变**（因果成立）· `θ=+π/2` → `+Z` 映到 `+X` · 导出作业 → **failed + 留痕** · stage 分支 → `StageTransitionError` · **无 `reason`**（BI2） |
+| `workspace/audit_bi/probe_olddb.py` | 旧库（无迁移） | 旧结构库上 `POST /api/materials` → **未捕获**的 `OperationalError`（→ 500）→ **BI6** |
+| `workspace/audit_bi/mutate.py` | **BH1 / BH2** 的守门（**两条自建变异**） | 基线全绿 → **BH-M1**（`if False:`）→ **3 条守门全红** → **BH-M2**（诊断不含字段名）→ **3 条守门全红**；两次**还原后 sha256 与原始一致** |
+| `workspace/audit_bi/mutate_db.py` | 库 **CHECK** 有没有人守（**防假绿**） | 去 `status` 的 CHECK → **2 条**用例红 · 去 `stage_rotation` 的 CHECK → **1 条**用例红 → **不是假绿** |
+| `workspace/audit_bi/mutate_regress.py` | **上一轮已通过**的 BF / BG 守门**没被改坏**（回归变异） | **RG1**（凭据作用域）→ 🔴 红 · **RG2**（写时判定）→ 🔴 红 · **RG4**（终态出边）→ 🔴 红 · **RG3**（人工清错白名单放宽）→ 🟢 **仍全绿 = 守门可被静默收窄** → **BI7** |
+| `workspace/audit_bi/bisect_full.ps1` | **逐提交可二分**（含**导入来源断言**） | 五个提交逐个在独立 worktree 内**全量 pytest 通过**，且 `tool_api` / `pipeline` / `tool_worker` 的 `__file__` **逐个断言**落在**该 worktree 内** |
+
+### ZAB.2 自建变异台账（**备份式还原 + sha256 校验 + 清 `__pycache__` + 锚点恰好命中 1 次**）
+
+| 变异 | 做法 | 期望 | 实测 | 还原校验 |
+|---|---|---|---|---|
+| **BH-M1** | `_raise_write_conflict` 的「缺凭据」分支改成 `if False:` | 🔴 红 | **3 failed**（三条守门全红） | sha256 **一致** |
+| **BH-M2** | 缺凭据的诊断改成**不含字段名**的通用文案 | 🔴 红 | **3 failed**（三条守门全红） | sha256 **一致** |
+| **DB-M1** | 去掉 `materials.status` 的 **CHECK** | 🔴 红 | **2 failed** | sha256 **一致** |
+| **DB-M2** | 去掉 `materials.stage_rotation` 的 **CHECK** | 🔴 红 | **1 failed** | sha256 **一致** |
+| **RG1** | 把 `progress` / `error` 从**凭据作用域**里去掉（BF1） | 🔴 红 | **9 failed** | sha256 **一致** |
+| **RG2** | 去掉「一列都不写也要凭据」的 `or not written_columns`（BG4） | 🔴 红 | **1 failed** | sha256 **一致** |
+| **RG4** | 给 `done` 开一条**终态出边**（BG2） | 🔴 红 | **1 failed** | sha256 **一致** |
+| **RG3** | 把**人工清错**的起点白名单放宽到含 `done`（BG1） | 🔴 红 | 🟢 **仍全绿** → **守门只枚举了 `queued` 一项** → **BI7** | sha256 **一致** |
+
+> ⚠️ **锚点口径**：每条变异的锚点在目标文件里**命中恰好 1 次**（脚本会打印命中次数 · 不是 1 就放弃该变异）；
+> 每次变异后**清 `__pycache__`**；还原后**逐字节**比对 sha256（**绝不** `git checkout -- .`）。
+
+### ZAB.3 门禁实测（**审计方自己跑** · 只写口径）
+
+| 门禁 | 实测 |
+|---|---|
+| `uv run pytest -q -rs` | **全量通过** · **每条 skip 都打印了原因**（可选集成类：ffmpeg 集成 / 镜像守门真实素材 / MediaPipe 真实推理） |
+| `node scripts/check.mjs` | **全绿** · **跳过项均打印原因**（跨宿主 parity / 线上渲染器校验 —— 依赖**产品端**未实现） |
+| `uv run ruff format --check services scripts` | 全部已格式化 |
+| `uv run ruff check services scripts` | All checks passed! |
+| `pnpm -r typecheck` | 通过（**显式 `any` 扫描零命中**） |
+| `pnpm -r test` | 通过（**逐包统计与门禁基线一致**） |
+| `pnpm install --frozen-lockfile` | 通过（**锁文件未漂移** · 零新增依赖） |
+| **门禁 ⑫-4**（`tool-web/harness.html` 与 `tool-web/scripts/visual/*`） | 本批**未动** → 门禁 ⑫ 仍 **PASS**（层 1） |
+
+### ZAB.4 契约零变化（**实测输出**）
+
+```text
+git diff --name-status 6ca6494 HEAD -- schema packages/material/src packages/material/fixtures \
+    services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md
+（**空输出** —— 一行未动）
+```
+
+- `schema_version` 仍为 **1** · 生成物（`packages/material/src` / `services/pipeline/src/pipeline/generated`）**未重生成** · `AGENTS.md` **一行未动** · 两份锁文件**未漂移**。
+
+### ZAB.5 逐提交可二分台账
+
+| 提交 | 主题 | 导入来源断言 | 用例 |
+|---|---|---|---|
+| `fd8ece2` | 拒因码 + 诊断守门（BH1 / BH2） | ✅ 落在该 worktree 内 | ✅ 全量通过 |
+| `ede4244` | T21 规格先行 | ✅ | ✅ |
+| `a9cb395` | T21 后端（导入事务 + 清单 + 机位 + 导出） | ✅ | ✅ |
+| `7cb2174` | T21 前端 | ✅ | ✅ |
+| `29fd842` | 登记 | ✅ | ✅ |
+
+> ⚠️ **一个必须记下的坑**：本仓 venv 的 `.pth` **指向主仓**（`D:\dancetool\services\...\src`）
+> → 在 worktree 里跑用例**必须显式改 `PYTHONPATH`**，否则**导入会来自主仓**（等于白跑）。
+> 审计方**逐个提交**都打印了三个包的 `__file__` 并断言它们落在该 worktree 内。
+> ⚠️ **前端子路径的 worktree 实测**：worktree 内**没有** `tool-web/node_modules`；为它造 junction 有
+> 「顺着链接删进真实 `node_modules`」的风险 → **不做**；改用「`7cb2174` 与 HEAD 之间的 `tool-web` **零差异**」
+> + 主仓的 vitest 实测**覆盖**该提交的内容（**如实登记为一条未做的实测**）。
+
+---
+
+> 📌 **页脚**：**第六十一轮**（**BH1 ~ BH2 整改批 + T21 批次**）的结论 = 🚧 **有条件通过**；
+> **BH1 / BH2 真闭环** · **T21 三点**（A / B 真闭环 · C 部分闭环）· **机位角端到端真的被用上**；
+> 本轮新开 **7 条**（**BI1 = P2** · BI2 ~ BI7 = **P3**）—— 逐条见 **§0.79** / **附录 ZAB**。
+> ⚠️ **审计方原文一字未改**（`§0.76` / `§0.77` / `§0.78` / `附录 VV` / `附录 XX` / `附录 ZZ` /
+> `§7AU` / `§7AV` / `§7AW` / `附录 UU` / `附录 WW` / `附录 YY` / `附录 ZAA`）。
