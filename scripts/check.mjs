@@ -654,6 +654,18 @@ function ruleAppliesToFile(rule, file) {
 }
 
 /**
+ * 源码的**词法类别**（逐字符一个）—— 通用归一只许作用于代码区（审计 **BQ1 · P2**）。
+ */
+const SRC_CODE = 0; // 代码
+const SRC_STRING = 1; // 单 / 双引号字符串字面量
+const SRC_TEMPLATE = 2; // 模板字面量
+const SRC_REGEX = 3; // 正则字面量
+const SRC_COMMENT = 4; // 行 / 块注释
+
+/** 字符串键下标的形态（`['name']` / `["name"]`，键名为标识符）。 */
+const BRACKET_ACCESS_RE = /\[\s*(['"])([A-Za-z_$][\w$]*)\1\s*\]/g;
+
+/**
  * 把**字符串键下标**归一成**点号写法**（`obj['name']` → `obj.name`）。
  *
  * ⚠️ **为什么要有它**（审计 **BO2 · P3**）：下标写法里的 `'name'` **是字符串字面量**
@@ -673,11 +685,94 @@ function ruleAppliesToFile(rule, file) {
  *   → 两族（共享层 / 工具端 UI）**同一条归一**、**同一族判据**。
  * ⚠️ **行结构不变**（归一只换字符、不动换行）→ 报出的行号仍准。
  *
- * @param {string} raw 源码原文
- * @returns {string} 归一后的源码
+ * ⚠️ **只作用于代码区**（审计 **BQ1 · P2** · 2026-12-29）：归一若跑在「剥字符串」之前
+ *   且**不辨词法** → 它会**改写字符串字面量的内部**
+ *   （`"obj['host'] === 'tool'"` → `"obj.host === 'tool'"`）
+ *   → `mode: 'strings'` 的宿主取值分支判据**对一行纯数据字符串判红**（假红 · **不报错**）。
+ * → 这里先做**词法扫描**（与 `stripCommentsAndStrings()` 同一份判定）→ **只改写代码区**的
+ *   下标访问；**字符串字面量内部原样保留**。
+ *
+ * @param {string} source 源码原文
+ * @returns {{ text: string, kinds: number[] }} 归一后的源码 + **逐字符的词法类别**
+ *   （`kinds` 与 `text` **逐位对齐**；归一合成的 `.name` 片段标为 `SRC_CODE`）
  */
-function normalizeBracketAccess(raw) {
-  return raw.replace(/\[\s*(['"])([A-Za-z_$][\w$]*)\1\s*\]/g, '.$2');
+function normalizeBracketAccess(source) {
+  const kinds = new Uint8Array(source.length);
+  stripCommentsAndStrings(source, { collectKinds: kinds });
+  const outKinds = [];
+  let out = '';
+  /** 原样拷贝一段源码（词法类别逐字符跟随）。 */
+  const copySource = (from, to) => {
+    if (to <= from) return;
+    out += source.slice(from, to);
+    for (let k = from; k < to; k++) outKinds.push(kinds[k]);
+  };
+  /** 追加一段合成文本（词法类别 = 代码）。 */
+  const pushCode = (text) => {
+    out += text;
+    for (let k = 0; k < text.length; k++) outKinds.push(SRC_CODE);
+  };
+  let last = 0;
+  BRACKET_ACCESS_RE.lastIndex = 0;
+  let match;
+  while ((match = BRACKET_ACCESS_RE.exec(source)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    // ⚠️ **只有代码区才归一** —— 字符串字面量 / 模板 / 正则 / 注释里的下标写法**原样保留**。
+    if (kinds[start] === SRC_CODE) {
+      copySource(last, start);
+      pushCode('.' + match[2]);
+      last = end;
+    }
+    if (match[0].length === 0) BRACKET_ACCESS_RE.lastIndex = end + 1;
+  }
+  copySource(last, source.length);
+  return { text: out, kinds: outKinds };
+}
+
+/**
+ * 造出「**保留字符串字面量**」的扫描文本（宿主取值分支那一族需要看得见 `'tool'` 这个字面量）。
+ *
+ * ⚠️ **与原文逐位对齐**（注释 / 正则位置填空格、换行保留）→ 命中位置可直接回查**词法类别**。
+ *
+ * @param {string} text 归一后的源码
+ * @param {number[]} kinds 逐字符的词法类别（与 text 对齐）
+ * @returns {string} 保留字符串 / 模板的文本
+ */
+function buildStringsText(text, kinds) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const kind = kinds[i];
+    const ch = text[i];
+    if (kind === SRC_COMMENT || kind === SRC_REGEX) {
+      out += ch === '\n' ? '\n' : ' ';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * 判断一段区间是否**整段落在字符串 / 模板里**（= **纯数据**，不是代码）。
+ *
+ * ⚠️ **为什么需要它**（审计 **BQ1 · P2**）：`mode: 'strings'` 的判据要**看得见**字符串字面量
+ *   （`'tool'` 是判据的一部分）→ 但**纯数据字符串**里的同形文本**必须放行**
+ *   （`const doc = "host === 'tool'";` 是**数据**，不是宿主分支）。
+ * → 命中若**整段**在字符串 / 模板里 → 放行；只要**有一段是代码** → 判红。
+ *
+ * @param {number[]} kinds 逐字符的词法类别
+ * @param {number} start 区间起点（含）
+ * @param {number} end 区间终点（不含）
+ * @returns {boolean} 是否整段都是数据
+ */
+function isDataOnlyRegion(kinds, start, end) {
+  if (end <= start) return false;
+  for (let i = start; i < end; i++) {
+    const kind = kinds[i];
+    if (kind !== SRC_STRING && kind !== SRC_TEMPLATE) return false;
+  }
+  return true;
 }
 
 /**
@@ -688,20 +783,49 @@ function normalizeBracketAccess(raw) {
  *
  * @param {string} raw 源码原文
  * @param {string} file 相对仓库根的文件路径（判定规则的适用范围）
- * @param {{ startLine?: number }} [options] `startLine` = 源码第一行的**绝对行号**（1 起）
+ * @param {{ startLine?: number, wholeText?: boolean }} [options]
+ *   `startLine` = 源码第一行的**绝对行号**（1 起）· `wholeText` = **整段匹配**（模板插值沿用）
  * @returns {{ line: number, label: string, rule: string, group?: string }[]} 命中
  */
 function findForbiddenHits(raw, file, options = {}) {
   const startLine = options.startLine ?? 1;
-  const code = stripCommentsAndStrings(normalizeBracketAccess(raw));
-  const codeWithStrings = stripCommentsAndStrings(normalizeBracketAccess(raw), {
-    keepStrings: true,
-  });
+  const wholeText = options.wholeText === true;
+  // ⚠️ **归一只作用于代码区**（审计 **BQ1 · P2**）→ 归一后**逐字符**的词法类别仍与文本对齐。
+  const normalized = normalizeBracketAccess(raw);
+  // mode:'code' —— **剥掉**字符串 / 模板 / 正则 / 注释（写在字符串里的 API 名是**数据**，不是调用）。
+  const code = stripCommentsAndStrings(normalized.text);
+  // mode:'strings' —— **保留**字符串字面量（宿主取值分支的判据需要看得见 `'tool'` 这个字面量）
+  //   → 但**纯数据字符串**里的同形文本**必须放行**（审计 **BQ1 · P2**）→ 命中整段落在字符串里 → 不算命中。
+  const stringsText = buildStringsText(normalized.text, normalized.kinds);
   const hits = [];
   for (const rule of SHARED_LAYER_FORBIDDEN) {
     if (!ruleAppliesToFile(rule, file)) continue;
-    const text = rule.mode === 'strings' ? codeWithStrings : code;
-    const lines = text.split(/\r?\n/);
+    if (rule.mode === 'strings') {
+      const flags = rule.re.flags.includes('g') ? rule.re.flags : rule.re.flags + 'g';
+      const re = new RegExp(rule.re.source, flags);
+      let match;
+      while ((match = re.exec(stringsText)) !== null) {
+        const absStart = match.index;
+        // ⚠️ **纯数据字符串放行**（审计 **BQ1 · P2**）—— 只有「整段都在字符串 / 模板里」才算数据。
+        if (isDataOnlyRegion(normalized.kinds, absStart, absStart + match[0].length)) continue;
+        hits.push({
+          line: startLine + lineNumberAt(stringsText, absStart) - 1,
+          label: rule.label,
+          rule: rule.rule,
+          group: rule.group,
+        });
+        if (match[0].length === 0) re.lastIndex += 1;
+      }
+      continue;
+    }
+    if (wholeText) {
+      // 模板插值沿用**整段匹配**（历史口径）：命中行号 = 源码第一行。
+      if (rule.re.test(code)) {
+        hits.push({ line: startLine, label: rule.label, rule: rule.rule, group: rule.group });
+      }
+      continue;
+    }
+    const lines = code.split(/\r?\n/);
     lines.forEach((line, index) => {
       if (!rule.re.test(line)) return;
       hits.push({
@@ -1131,7 +1255,7 @@ function lineNumberAt(code, index) {
  * @returns {{ line: number, label: string, rule: string }[]} 命中
  */
 function findHostUiForbiddenHits(raw) {
-  const code = stripCommentsAndStrings(normalizeBracketAccess(raw));
+  const code = stripCommentsAndStrings(normalizeBracketAccess(raw).text);
   return matchHostUiRules(code).map((hit) => ({
     line: lineNumberAt(code, hit.index),
     label: hit.label,
@@ -1331,6 +1455,11 @@ const HOST_UI_PROBES = [
   {
     label: '负控制：state.position ??= 0（**已知留白** —— 审计 BO3 登记）',
     source: 'state.position ??= 0;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：字符串里的下标形态时钟写法（"Date[\'now\']()" —— 审计 BQ1：归一不许改写字符串内部）',
+    source: "const tip = \"Date['now']()\";\n",
     expectBlocked: false,
   },
 ];
@@ -1542,6 +1671,24 @@ const SHARED_LAYER_API_PROBES = [
     label: '负控制：普通数据键下标（obj[\'version_type\']）',
     file: 'packages/material/src/core/runtime.ts',
     source: "const v = obj['version_type'];\n",
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：纯数据字符串里的下标形态（"obj[\'localStorage\']" —— 审计 BQ1：归一不许改写字符串内部）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const doc = \"obj['localStorage']\";\n",
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：纯数据字符串里的下标形态（"[\'localStorage\']" —— 审计 BQ1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const doc = \"['localStorage']\";\n",
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：纯数据字符串里的 fetch（"globalThis[\'fetch\']" —— 审计 BQ1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const doc = \"globalThis['fetch']\";\n",
     expectBlocked: false,
   },
 ];
@@ -2124,11 +2271,17 @@ function findRegexEnd(source, start) {
  * @param {{ collectTemplates?: Array<{ index: number, text: string }> }} [options]
  *   `collectTemplates` = 把遇到的**模板字面量**（含位置）收集到这个数组里 ——
  *   门禁 ⑬ 要单独扫模板插值（审计 N4：模板整段被替换为空 → 插值里的违规看不见）。
+ * @param {{ collectKinds?: Uint8Array }} [options]
+ *   `collectKinds` = 把**每个字符的词法类别**回填到这个数组里（与 source **逐位对齐**）——
+ *   通用归一只许作用于代码区（审计 **BQ1 · P2**）→ 必须先知道每个字符属于哪一类区域。
  * @returns {string} 处理后的源码（行结构不变）
  */
 function stripCommentsAndStrings(source, options = {}) {
   const keepStrings = options.keepStrings === true;
   const templates = options.collectTemplates ?? null;
+  // ⚠️ **词法类别回填**（审计 **BQ1 · P2**）：通用归一只许作用于**代码区** → 必须知道
+  //    每个字符属于哪一类区域（代码 / 字符串 / 模板 / 正则 / 注释）。
+  const kinds = options.collectKinds ?? null;
   let out = '';
   let i = 0;
   const n = source.length;
@@ -2142,13 +2295,27 @@ function stripCommentsAndStrings(source, options = {}) {
     }
   };
 
+  /**
+   * 标出 [from, to) 区间的**词法类别**（审计 **BQ1 · P2**）。
+   *
+   * @param {number} from 起点（含）
+   * @param {number} to 终点（不含）
+   * @param {number} kind 类别常量（SRC_*）
+   */
+  const markKind = (from, to, kind) => {
+    if (kinds === null) return;
+    for (let k = from; k < to && k < n; k++) kinds[k] = kind;
+  };
+
   while (i < n) {
     const c = source[i];
     const c2 = i + 1 < n ? source[i + 1] : '';
 
     // 行注释
     if (c === '/' && c2 === '/') {
+      const start = i;
       while (i < n && source[i] !== '\n') i++;
+      markKind(start, i, SRC_COMMENT);
       continue;
     }
     // 块注释
@@ -2157,6 +2324,7 @@ function stripCommentsAndStrings(source, options = {}) {
       i += 2;
       while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i++;
       i = Math.min(i + 2, n);
+      markKind(start, i, SRC_COMMENT);
       keepNewlines(start, i);
       continue;
     }
@@ -2196,6 +2364,7 @@ function stripCommentsAndStrings(source, options = {}) {
       //    （多行字符串之后的每一行都会数错 → 命中指向错误的行）。
       if (!keepStrings) keepNewlines(i, end + 1);
       out += keepStrings ? source.slice(i, end + 1) : ' ';
+      markKind(i, end + 1, SRC_STRING);
       lastSig = '"';
       lastWord = '';
       i = end + 1;
@@ -2213,6 +2382,7 @@ function stripCommentsAndStrings(source, options = {}) {
       }
       if (!keepStrings) keepNewlines(i, end + 1);
       out += keepStrings ? source.slice(i, end + 1) : ' ';
+      markKind(i, end + 1, SRC_TEMPLATE);
       if (templates) templates.push({ index: i, text: source.slice(i, end + 1) });
       lastSig = '`';
       lastWord = '';
@@ -2225,6 +2395,7 @@ function stripCommentsAndStrings(source, options = {}) {
       if (end > 0) {
         keepNewlines(i, end + 1);
         out += ' ';
+        markKind(i, end + 1, SRC_REGEX);
         lastSig = '/';
         lastWord = '';
         i = end + 1;
@@ -3164,7 +3335,62 @@ const HOST_DISCRIMINATION_PROBES = [
     expectBlocked: true,
     expectLabel: '宿主取值分支（host === "tool" 之类）',
   },
+  {
+    label: '③ 宿主取值分支 · **纯数据字符串**（"obj[\'host\'] === \'tool\'" —— 审计 BQ1）',
+    file: 'packages/material/src/core/model.ts',
+    source: "const doc = \"obj['host'] === 'tool'\";\n",
+    expectBlocked: false,
+  },
+  {
+    label: '③ 宿主取值分支 · **纯数据字符串**（"host === \'tool\'" —— 审计 BQ1）',
+    file: 'packages/material/src/core/model.ts',
+    source: "const doc = \"host === 'tool'\";\n",
+    expectBlocked: false,
+  },
+  {
+    label: '③ 宿主取值分支 · **下标形态真代码**（flags[\'env\'] === \'tool\' —— 审计 BQ1：归一只作用于代码区）',
+    file: 'packages/material/src/player/player.ts',
+    source: "const label = flags['env'] === 'tool' ? 'tool' : 'product';\n",
+    expectBlocked: true,
+    expectLabel: '宿主取值分支（host === "tool" 之类）',
+  },
+  {
+    label: '② 宿主判定标识符 · **纯数据字符串**（"obj[\'isTool\']" —— 审计 BQ1）',
+    file: 'packages/material/src/core/model.ts',
+    source: "const doc = \"obj['isTool']\";\n",
+    expectBlocked: false,
+  },
 ];
+
+/**
+ * 校验三张**反例表自身**（审计 **BQ2 · P3**）。
+ *
+ * ⚠️ **为什么必须断言**（审计 **BQ2 · P3**）：旧实现只把三张表的 **条数打印**进 detail →
+ *   **整表清空** → 门禁 ⑬ **仍然全绿** → 守门被**无声拆掉**（且**不报错**）。
+ * → 现在每张表都必须：**非空** + **至少一条正例**（`expectBlocked: true`）
+ *   + **至少一条负控制**（`expectBlocked: false`）。
+ * ⚠️ **不写死绝对条数**（红线「不写死计数」· 审计 G4 / H9）→ 只断言**结构性质**；
+ *   用例**增删**不判红（增删是常态）→ 守住的是「有没有反例」，不是「有多少条」。
+ *
+ * @param {Array<{ name: string, probes: Array<{ expectBlocked?: boolean }> }>} tables 反例表清单
+ * @returns {string[]} 不合格项（空数组 = 合格）
+ */
+function validateProbeTables(tables) {
+  const problems = [];
+  for (const { name, probes } of tables) {
+    if (!Array.isArray(probes) || probes.length === 0) {
+      problems.push(`${name} 是空表`);
+      continue;
+    }
+    if (!probes.some((probe) => probe.expectBlocked === true)) {
+      problems.push(`${name} 里没有一条 expectBlocked:true 的正例`);
+    }
+    if (!probes.some((probe) => probe.expectBlocked === false)) {
+      problems.push(`${name} 里没有一条 expectBlocked:false 的负控制`);
+    }
+  }
+  return problems;
+}
 
 /**
  * 门禁 ⑬ 共享层红线 grep（`AGENTS.md` §4）。
@@ -3181,6 +3407,22 @@ const HOST_DISCRIMINATION_PROBES = [
  * @returns {StepResult}
  */
 function stepSharedLayerRedLines() {
+  // ⚠️ **反例表自身必须先验**（审计 **BQ2 · P3**）：条数只被打印、不被断言 →
+  //   整表清空 → 门禁 ⑬ **仍然全绿** → 守门被无声拆掉。
+  const probeTableProblems = validateProbeTables([
+    { name: 'SHARED_LAYER_API_PROBES（共享层禁止项反例表）', probes: SHARED_LAYER_API_PROBES },
+    { name: 'HOST_UI_PROBES（工具端 UI 反例表）', probes: HOST_UI_PROBES },
+    { name: 'HOST_DISCRIMINATION_PROBES（宿主判定反例表）', probes: HOST_DISCRIMINATION_PROBES },
+  ]);
+  if (probeTableProblems.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**反例表自身不合法**（门禁 ⑬ 的守门被拆掉了）：' + probeTableProblems.join('；') + ' —— ' +
+        '每张反例表必须**非空** + **至少一条正例**（expectBlocked:true）+ **至少一条负控制**（expectBlocked:false）' +
+        '（审计 **BQ2 · P3**：条数只被打印、不被断言 → 整表清空门禁照样全绿）。',
+    };
+  }
   // ⚠️ **豁免登记表先校验**（审计 AE1 / AE3）：缺字段 / 空理由 → **判红**。
   //    （旧实现：`scopeMarker` 缺省 = 整文件豁免；`reason` 完全不被校验。）
   //    两张表（色值 / 宿主判定）**同一套口径**（审计 BM9）。
@@ -3289,18 +3531,16 @@ function stepSharedLayerRedLines() {
         // ⚠️ 审计 O3：行号取**插值自己所在的那一行**，不是模板起始行
         //    （多行模板时，模板起始行会把人指到错误的地方）。
         const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
-        const exprCode = stripCommentsAndStrings(normalizeBracketAccess(expr.text));
-        const exprWithStrings = stripCommentsAndStrings(normalizeBracketAccess(expr.text), {
+        // ⚠️ **模板插值走同一条判据**（审计 **BQ1 · P2**）：归一只作用于**代码区** +
+        //   **纯数据字符串放行** → 与真实文件**同一口径**。
+        const exprWithStrings = stripCommentsAndStrings(normalizeBracketAccess(expr.text).text, {
           keepStrings: true,
         });
-        for (const rule of SHARED_LAYER_FORBIDDEN) {
-          if (!ruleAppliesToFile(rule, file)) continue;
-          const text = rule.mode === 'strings' ? exprWithStrings : exprCode;
-          if (!rule.re.test(text)) continue;
-          if (rule.group === 'host') {
-            if (hostExemptionScope !== undefined && isExemptLine(hostExemptionScope, line)) continue;
+        for (const hit of findForbiddenHits(expr.text, file, { startLine: line, wholeText: true })) {
+          if (hit.group === 'host') {
+            if (hostExemptionScope !== undefined && isExemptLine(hostExemptionScope, hit.line)) continue;
           }
-          addHit(file, line, rule, `模板插值：${rule.rule}`);
+          addHit(file, hit.line, { label: hit.label }, `模板插值：${hit.rule}`);
         }
         if (colorFiles.includes(file)) {
           // ⚠️ 模板插值里的色值**一律不豁免**（审计 AD4 · P2）：豁免只覆盖调色板声明块内的字面量。
@@ -3363,7 +3603,7 @@ function stepSharedLayerRedLines() {
       const templateStartLine = raw.slice(0, template.index).split('\n').length;
       for (const expr of extractTemplateInterpolations(template.text)) {
         const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
-        const exprCode = stripCommentsAndStrings(normalizeBracketAccess(expr.text));
+        const exprCode = stripCommentsAndStrings(normalizeBracketAccess(expr.text).text);
         for (const hit of matchHostUiRules(exprCode)) {
           if (scope !== undefined && isExemptLine(scope, line)) continue;
           addHostUiHit(file, line, { label: hit.label }, `模板插值：${hit.rule}`);
