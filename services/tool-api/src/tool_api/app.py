@@ -25,6 +25,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pipeline.ingest import STAGE_ROTATION_PRESETS
 from pipeline.store import InvalidIdentifierError, NonAsciiFilenameError, Workspace
 
@@ -42,6 +43,7 @@ from .models import (
     JobOut,
     JobProgressUpdate,
     JobRetryRequest,
+    JobStatusRulesOut,
     MaterialOut,
     MaterialRegister,
     MaterialStatusUpdate,
@@ -54,7 +56,16 @@ from .models import (
     TakedownResult,
 )
 from .stages import (
+    CANCELLABLE_JOB_STATUSES,
+    CONFLICT_REASON_CATEGORIES,
+    CONFLICT_REASON_DUPLICATE_MATERIAL,
+    CONFLICT_REASON_INTEGRITY_CONFLICT,
+    CONFLICT_REASON_LICENSE_UNKNOWN,
+    CONFLICT_REASON_MATERIAL_STATE_CONFLICT,
     EXPORTABLE_MATERIAL_STATUSES,
+    JOB_STATUS_CANCELLED,
+    JOB_STATUSES,
+    REQUEUE_SOURCES,
     REVIEW_FIELD_KINDS,
     REVIEW_FIELD_LABELS,
     REVIEW_FIELDS,
@@ -68,6 +79,28 @@ __all__ = ["API_VERSION", "create_app", "run"]
 
 #: **API 版本**（工具端自己的版本号；**与素材包的 `schema_version` 无关**）。
 API_VERSION: str = "0.1.0"
+
+
+class ConflictError(HTTPException):
+    """**409**（**带机器可读的拒因码** · 审计 **BK3** · P3）。
+
+    ⚠️ **为什么要有它**：以前 409 的响应体只有 `{"detail": "[<码>] …"}`
+    → 码只是**字符串前缀**（**半结构化**）→ 前端要**解析字符串**才能分流
+    → 任何改文案 / 改格式的改动都会**静默打断**分流。
+    → 现在响应体 = `{"detail": …, "reason": "<码>"}` → **前端读字段**。
+
+    ⚠️ **`detail` 里的前缀保留**（审计 **BI2** 的守门**打的就是它**）
+    → **不破坏**既有契约 → 但**前端不再依赖它**。
+    """
+
+    def __init__(self, detail: str, *, reason: str) -> None:
+        """建一条带拒因码的冲突。
+
+        :param detail: 诊断正文（**给人看** · 措辞可以改）
+        :param reason: **拒因码**（**给机器看** · 前端按它分流）
+        """
+        super().__init__(status_code=status.HTTP_409_CONFLICT, detail=detail)
+        self.reason = reason
 
 
 def _settings(request: Request) -> Settings:
@@ -106,43 +139,36 @@ def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, repository.JobNotFoundError | repository.MaterialNotFoundError):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, repository.DuplicateMaterialError):
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        # ⚠️ **冲突一律带结构化的拒因码**（审计 **BK3** · P3）→ 前端**读字段**。
+        return ConflictError(str(exc), reason=CONFLICT_REASON_DUPLICATE_MATERIAL)
     if isinstance(exc, repository.MaterialStateConflictError):
         # ⚠️ **素材的状态位不允许做这件事**（如：没审核过就导出）→ **409**。
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        return ConflictError(str(exc), reason=CONFLICT_REASON_MATERIAL_STATE_CONFLICT)
     if isinstance(exc, repository.ReviewFieldMissingError):
         return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     if isinstance(exc, UnknownLicenseError):
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        return ConflictError(str(exc), reason=CONFLICT_REASON_LICENSE_UNKNOWN)
     if isinstance(exc, StageTransitionError):
         # ⚠️ **stage 类冲突也要带机器可读的拒因码**（审计 **BI2** · P3）：
         # 以前 stage 类 409 **一个码都没有** → 前端只能按**中文措辞**分流
         # （「别人改过」与「你写错了阶段」分不开）→ 现在打**码**（**不锁措辞**）。
-        return HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"[{exc.reason}] {exc}",
-        )
+        # ⚠️ **响应体是结构化的**（审计 **BK3** · P3）→ `reason` **单独成字段**。
+        return ConflictError(f"[{exc.reason}] {exc}", reason=exc.reason)
     if isinstance(exc, JobStatusTransitionError):
         # ⚠️ **status 迁移不合法也要有语义**（审计 **BD1** · P2）：
         # 「把终态（done / failed / canceled）覆盖成别的状态」被拒
         # → **409**（**不是** 500 · **不是**静默覆盖）。
         # ⚠️ **也带机器可读的拒因码**（审计 **BI2** · P3 · 与 stage 族**分开**）。
-        return HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"[{exc.reason}] {exc}",
-        )
+        return ConflictError(f"[{exc.reason}] {exc}", reason=exc.reason)
     if isinstance(exc, repository.JobConflictError):
         # ⚠️ **并发冲突也要有语义**（审计 **BC1** / **BD1** · P2）：「拿陈旧 status 回写」被拒
         # → **409**（**不是** 500 · **不是**静默覆盖）。
         # ⚠️ **detail 带上机器可读的拒因码**（审计 **BH2** · P3）：`[<reason>]` 前缀
         # → 守门断言打**码**（**不锁中文措辞**）→ 措辞打磨不该让守门变红。
-        return HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"[{exc.reason}] {exc}",
-        )
+        return ConflictError(f"[{exc.reason}] {exc}", reason=exc.reason)
     if isinstance(exc, sqlite3.IntegrityError):
         # ⚠️ **同类冲突要有语义**（审计 **BA3**）：id 撞了 → **409**，**不是** 500。
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        return ConflictError(str(exc), reason=CONFLICT_REASON_INTEGRITY_CONFLICT)
     if isinstance(exc, sqlite3.OperationalError):
         # ⚠️ **库结构过旧 → 给一句**人话**（审计 **BI6** · P3）：
         # 旧写法让 `sqlite3.OperationalError` **未捕获** → HTTP **500** + 一句
@@ -192,6 +218,21 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.clock = resolved_clock
+
+    # ⚠️ **409 的响应体 = 结构化**（审计 **BK3** · P3）：
+    # `{"detail": "…", "reason": "<码>"}` → 前端**读字段**、**不解析字符串**。
+    @app.exception_handler(ConflictError)
+    async def _handle_conflict(_request: Request, exc: ConflictError) -> JSONResponse:
+        """把一条带拒因码的冲突渲染成**结构化**的响应体。
+
+        :param _request: 请求（**不用**）
+        :param exc: 带拒因码的冲突
+        :returns: 响应
+        """
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "reason": exc.reason},
+        )
 
     # ── 健康 ────────────────────────────────────────────────────────────
     @app.get("/api/health", response_model=Health)
@@ -296,6 +337,35 @@ def create_app(
             }
             for name in REVIEW_FIELDS
         ]
+
+    @app.get("/api/job-statuses", response_model=JobStatusRulesOut)
+    def list_job_statuses() -> dict[str, Any]:
+        """**作业状态的取值机 + 两个派生集合**（唯一真相源 = `stages` · 审计 **BK4** · P3）。
+
+        ⚠️ **为什么前端不许自带一份**：`JobQueue.tsx` 与 `App.tsx` 曾经**各写一份**
+        作业状态字面量（`'failed'` / `'canceled'` / `'done'`）→ **各说各话**
+        → 现在**从这一端点取** → **一份真相源**（与导出状态**同款做法**）。
+
+        :returns: 状态集合 + 可重试 / 可取消 + 「取消」的目标状态
+        """
+        return {
+            "statuses": list(JOB_STATUSES),
+            "retryable": list(REQUEUE_SOURCES),
+            "cancellable": list(CANCELLABLE_JOB_STATUSES),
+            "cancel_status": JOB_STATUS_CANCELLED,
+        }
+
+    @app.get("/api/conflict-reasons", response_model=dict[str, str])
+    def list_conflict_reasons() -> dict[str, str]:
+        """**拒因码 → 类别**（唯一真相源 = `stages.CONFLICT_REASON_CATEGORIES`）。
+
+        ⚠️ **为什么前端要这个端点**（审计 **BK3** · P3）：前端要**分流**
+        「**别人改过**（请刷新）」与「**你写错了**（改请求）」与「**状态冲突**」
+        → 它**不许自带一份码表**（自带 = 两处各说各话）→ **从后端取**。
+
+        :returns: 拒因码 → 类别
+        """
+        return dict(CONFLICT_REASON_CATEGORIES)
 
     @app.get("/api/material-exportable-statuses", response_model=list[str])
     def list_exportable_material_statuses() -> list[str]:
@@ -621,5 +691,13 @@ def run(settings: Settings | None = None) -> None:
         # ⚠️ **旧库 → 启动即拒**（审计 **BI6** · P3）：不是「跑起来之后每个写操作
         # 报一句 sqlite 原文」→ 而是**启动时**就说清「库过旧 · 请重建」。
         raise SystemExit(f"启动失败：{exc}") from exc
+    except sqlite3.OperationalError as exc:
+        # ⚠️ **兜底**（审计 **BK5** · P3）：万一建库阶段还是漏出 sqlite 原文
+        # → **接住**它 → 给**同样**的中文提示 + 出路 → **不许**裸 traceback。
+        raise SystemExit(
+            f"启动失败：库结构与当前版本不符（{exc}）"
+            "→ 本项目**没有迁移机制** → 请**重建库**"
+            f"（删掉 {resolved.db_path} 后重启服务；旧库里的素材**需要重新登记**）"
+        ) from exc
 
     uvicorn.run(app, host=resolved.host, port=resolved.port)

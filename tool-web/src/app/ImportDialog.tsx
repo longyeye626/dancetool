@@ -10,6 +10,8 @@
 
 import { useEffect, useState } from 'react';
 
+import { describeApiError } from './conflictNotice';
+
 import {
   importMaterial,
   listImportFields,
@@ -29,6 +31,8 @@ import {
 } from './importForm';
 
 interface Props {
+  /** **后端给的**拒因码 → 类别（冲突提示据此分流 · 审计 **BK3** · P3）。 */
+  readonly conflictReasons: Readonly<Record<string, string>>;
   readonly onClose: () => void;
   readonly onImported: () => void;
 }
@@ -36,11 +40,15 @@ interface Props {
 /**
  * 把任意异常变成一句话（给界面看）。
  *
+ * ⚠️ **冲突走分流**（审计 **BK3** · P3）→ 「素材已存在」与「请求写错了」
+ * 是**两种**提示 → **按拒因码分流**。
+ *
  * @param cause 异常
+ * @param conflictReasons **后端给的**拒因码 → 类别
  * @returns 文案
  */
-function messageOf(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
+function messageOf(cause: unknown, conflictReasons: Readonly<Record<string, string>>): string {
+  return describeApiError(cause, conflictReasons);
 }
 
 /**
@@ -49,7 +57,7 @@ function messageOf(cause: unknown): string {
  * @param props 组件属性
  * @returns 组件
  */
-export function ImportDialog({ onClose, onImported }: Props) {
+export function ImportDialog({ conflictReasons, onClose, onImported }: Props) {
   const [fields, setFields] = useState<readonly ImportField[]>([]);
   const [presets, setPresets] = useState<readonly StageRotationPreset[]>([]);
   const [sourceKind, setSourceKind] = useState<SourceKind>('url');
@@ -80,7 +88,7 @@ export function ImportDialog({ onClose, onImported }: Props) {
         setPresetKey(loadedPresets[0]?.key ?? '');
       } catch (cause) {
         if (!cancelled) {
-          setError(messageOf(cause));
+          setError(messageOf(cause, conflictReasons));
         }
       }
     };
@@ -131,7 +139,7 @@ export function ImportDialog({ onClose, onImported }: Props) {
       await importMaterial(buildImportPayload(state, fields));
       onImported();
     } catch (cause) {
-      setError(messageOf(cause));
+      setError(messageOf(cause, conflictReasons));
     } finally {
       setBusy(false);
     }

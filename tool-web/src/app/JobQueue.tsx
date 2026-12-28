@@ -5,11 +5,14 @@
  * → 凭据 = 作业行里的 `lease_epoch`（**原样带回** · 实施计划 §6.2）。
  */
 
-import type { Job } from '../api/client';
+import type { Job, JobStatusRules } from '../api/client';
+import { canCancel, canRetry } from './jobStatus';
 
 interface Props {
   readonly jobs: readonly Job[];
   readonly collapsed: boolean;
+  /** **后端给的**状态规则（唯一真相源 = 后端 · 审计 **BK4** · P3）。 */
+  readonly rules: JobStatusRules;
   readonly onToggle: () => void;
   readonly onRetry: (job: Job) => void;
   readonly onCancel: (job: Job) => void;
@@ -21,7 +24,7 @@ interface Props {
  * @param props 组件属性
  * @returns 组件
  */
-export function JobQueue({ jobs, collapsed, onToggle, onRetry, onCancel }: Props) {
+export function JobQueue({ jobs, collapsed, rules, onToggle, onRetry, onCancel }: Props) {
   return (
     <section className="section">
       <button type="button" className="section__head" onClick={onToggle}>
@@ -32,7 +35,9 @@ export function JobQueue({ jobs, collapsed, onToggle, onRetry, onCancel }: Props
         <div className="section__body">
           {jobs.map((job) => {
             const percent = Math.round(Math.max(0, Math.min(1, job.progress)) * 100);
-            const retryable = job.status === 'failed' || job.status === 'canceled';
+            // ⚠️ **「可重试 / 可取消」由后端给的集合决定**（审计 **BK4** · P3）：
+            // 前端**不许**自带作业状态字面量（自带 = 界面比后端宽 / 窄 = 各说各话）。
+            const retryable = canRetry(job.status, rules);
             return (
               <article className="job" key={job.id}>
                 <div className="job__head">
@@ -61,7 +66,7 @@ export function JobQueue({ jobs, collapsed, onToggle, onRetry, onCancel }: Props
                   <button
                     type="button"
                     className="button"
-                    disabled={job.status === 'done' || job.status === 'canceled'}
+                    disabled={!canCancel(job.status, rules)}
                     onClick={() => onCancel(job)}
                   >
                     取消

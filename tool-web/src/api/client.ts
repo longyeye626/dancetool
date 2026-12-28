@@ -75,6 +75,66 @@ export interface ImportResult {
 export type SourceKind = 'url' | 'local';
 
 /**
+ * **作业状态的规则**（= 后端 `GET /api/job-statuses` 的响应形状）。
+ *
+ * ⚠️ **前端不许自带这些集合**（审计 **BK4** · P3）→ **全部从后端取**。
+ */
+export interface JobStatusRules {
+  /** `jobs.status` 的取值机。 */
+  readonly statuses: readonly string[];
+  /** **可以重试**的起点。 */
+  readonly retryable: readonly string[];
+  /** **可以取消**的状态。 */
+  readonly cancellable: readonly string[];
+  /** **「取消」写入的目标状态**。 */
+  readonly cancelStatus: string;
+}
+
+/**
+ * **API 调用失败**（**带拒因码** · 审计 **BK3** · P3）。
+ *
+ * ⚠️ **为什么要有 `reason`**：409 的拒因码以前只是 `detail` 的**字符串前缀**
+ * → 前端要**解析字符串**才能分流 → 改文案就**静默打断**分流
+ * → 现在后端把码**单独放一个字段** → 前端**读字段**。
+ */
+export class ApiError extends Error {
+  /** HTTP 状态码。 */
+  readonly status: number;
+  /** **拒因码**（409 时有；其余状态为 `null`）。 */
+  readonly reason: string | null;
+
+  constructor(status: number, path: string, detail: string, reason: string | null) {
+    super(`${status} ${path}：${detail}`);
+    this.name = 'ApiError';
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+/**
+ * 从**错误响应体**里读出**拒因码**（**按字段读** · 不解析字符串）。
+ *
+ * ⚠️ **为什么这样读**：后端把码**单独放一个字段**（`reason`）→ 前端**按字段读**
+ * → 不依赖 `[<码>]` 前缀、不依赖中文措辞 → **改文案不会静默打断分流**。
+ *
+ * @param body 错误响应体（**原始文本**）
+ * @returns 拒因码（读不到时为 `null`）
+ */
+function extractReason(body: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || !('reason' in parsed)) {
+    return null;
+  }
+  const reason = (parsed as { reason: unknown }).reason;
+  return typeof reason === 'string' ? reason : null;
+}
+
+/**
  * 发一次请求并把响应体解成 `T`。
  *
  * ⚠️ **失败不许静默**：非 2xx → 抛错（带状态码与响应体）→ 界面显示给用户。
@@ -87,7 +147,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init);
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(`${response.status} ${path}：${body}`);
+    throw new ApiError(response.status, path, body, extractReason(body));
   }
   return (await response.json()) as T;
 }
@@ -99,6 +159,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  */
 export function listJobs(): Promise<Job[]> {
   return request<Job[]>('/api/jobs');
+}
+
+/**
+ * 取**拒因码 → 类别**（唯一真相源 = 后端 · 审计 **BK3** · P3）。
+ *
+ * ⚠️ **为什么前端不许自带码表**：自带一份 = **两处各说各话**
+ * → 后端加了新码 → 前端**分不开** → 静默走错分支。
+ *
+ * @returns 拒因码 → 类别
+ */
+export function listConflictReasons(): Promise<Record<string, string>> {
+  return request<Record<string, string>>('/api/conflict-reasons');
+}
+
+/**
+ * 取**作业状态的取值机 + 两个派生集合**（唯一真相源 = 后端 · 审计 **BK4** · P3）。
+ *
+ * ⚠️ **为什么前端不许自带一份**：`JobQueue.tsx` 与 `App.tsx` 曾经**各写一份**
+ * 作业状态字面量 → **界面比后端宽 / 窄** → **各说各话**。
+ *
+ * @returns 状态规则
+ */
+export function listJobStatuses(): Promise<JobStatusRules> {
+  return request<JobStatusRules>('/api/job-statuses');
 }
 
 /**
@@ -158,11 +242,15 @@ export function importMaterial(body: unknown): Promise<ImportResult> {
 /**
  * 重试一条**失败 / 已取消**的作业（**显式入口** · 实施计划 §6.2）。
  *
+ * ⚠️ **为什么 `expectedStatus` 不再写成字面量联合**（审计 **BK4** · P3）：
+ * 前端自带一份状态集合 = **各说各话** → 现在**原样回传**作业当前的状态
+ * → **由后端**判它合不合法（**不合法 → 409**）。
+ *
  * @param jobId 作业 id
- * @param expectedStatus 调用方读到的旧状态
+ * @param expectedStatus 调用方读到的旧状态（**原样回传**）
  * @returns 更新后的作业
  */
-export function retryJob(jobId: string, expectedStatus: 'failed' | 'canceled'): Promise<Job> {
+export function retryJob(jobId: string, expectedStatus: string): Promise<Job> {
   return request<Job>(`/api/jobs/${jobId}/retry`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -171,20 +259,23 @@ export function retryJob(jobId: string, expectedStatus: 'failed' | 'canceled'): 
 }
 
 /**
- * 取消一条作业（**走普通回写**：`status='canceled'` + 期望旧值 + 租约凭据）。
+ * 取消一条作业（**走普通回写**：写「取消」状态 + 期望旧值 + 租约凭据）。
  *
  * ⚠️ **凭据从哪来**：`Job.lease_epoch`（**原样带回** · 实施计划 §6.2）
  * → 已被领用的作业上**缺它就是 409**（不许静默失败）。
  *
+ * ⚠️ **「取消」写哪个状态 = 后端给**（审计 **BK4** · P3）→ 前端**不自带字面量**。
+ *
  * @param job 作业行（**调用方读到的旧值**）
+ * @param cancelStatus **「取消」的目标状态**（后端给的那一份）
  * @returns 更新后的作业
  */
-export function cancelJob(job: Job): Promise<Job> {
+export function cancelJob(job: Job, cancelStatus: string): Promise<Job> {
   return request<Job>(`/api/jobs/${job.id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      status: 'canceled',
+      status: cancelStatus,
       expected_status: job.status,
       expected_lease_epoch: job.lease_epoch,
     }),

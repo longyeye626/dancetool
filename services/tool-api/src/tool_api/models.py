@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .stages import SOURCE_KINDS
+from .stages import JOB_STATUSES, SOURCE_KINDS
 
 #: 一整圈（弧度）—— `stage_rotation` 的取值域是 ±2π。
 TWO_PI: float = 6.283185307179586
@@ -28,6 +28,7 @@ __all__ = [
     "JobOut",
     "JobProgressUpdate",
     "JobRetryRequest",
+    "JobStatusRulesOut",
     "MaterialOut",
     "MaterialRegister",
     "MaterialStatusUpdate",
@@ -43,8 +44,11 @@ __all__ = [
 #: `jobs.queue` 的取值机（**两条轨**）。
 QueueName = Literal["inference", "export"]
 
-#: `jobs.status` 的取值机。
-JobStatusName = Literal["queued", "running", "done", "failed", "canceled"]
+#: `jobs.status` 的取值机（**从 `stages.JOB_STATUSES` 派生** · 审计 **BK4** · P3）。
+#:
+#: ⚠️ **为什么不另抄一份**：前端要按状态**分流**（可重试 / 可取消）→ 状态集合**只有一份**
+#: → 库层 CHECK / API 层 `Literal` / 前端拿到的端点**都从它派生**。
+JobStatusName = Literal[tuple(JOB_STATUSES)]
 
 #: `jobs.stage` 的取值机（**有序**）。
 StageName = Literal[
@@ -187,6 +191,23 @@ class MaterialRegister(BaseModel):
     # ⚠️ **艺人**（素材包 `song.artist` · **可选**）：导入弹窗采集它 → 落这一列
     # → 组包时进 `song.artist`（**不许**只在浏览器里待着 · 方案 §5.4）。
     artist: str = ""
+
+
+class JobStatusRulesOut(BaseModel):
+    """**作业状态的取值机 + 两个派生集合**（唯一真相源 = `stages` · 审计 **BK4** · P3）。
+
+    ⚠️ **为什么前端不许自带一份**：作业的「可重试 / 可取消」是**状态机**的事
+    → 前端写死一份 = **界面比后端宽 / 窄**（审计 **BI5** 的同一族病灶）→ **从后端取**。
+    """
+
+    #: `jobs.status` 的取值机。
+    statuses: list[str]
+    #: **可以重试**的起点（= `stages.REQUEUE_SOURCES`）。
+    retryable: list[str]
+    #: **可以取消**的状态（= `stages.CANCELLABLE_JOB_STATUSES`）。
+    cancellable: list[str]
+    #: **「取消」写入的目标状态**（= `stages.JOB_STATUS_CANCELLED`）。
+    cancel_status: str
 
 
 class MaterialOut(BaseModel):

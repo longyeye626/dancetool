@@ -462,6 +462,98 @@ def test_the_publish_time_check_covers_the_same_review_fields() -> None:
     )
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# **「漂移不可能」那句说过头的话**（审计 **BK6** · P3）
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# ⚠️ **病灶**：\`BI3\` 已经把规格层与 §6.3 / §6.4 的说法**订正**成准确表述
+# → 但 T21 的**实施记录那张表**里**还留着旧说法**
+# → **同一份文档里两个说法** = 「几层各说各话」（审计 BK6 的原话）。
+#
+# ⚠️ **抗漂移的写法**：断言里**不写死整句** ——
+# 那句**准确表述从 \`实施方案.md\` 里现取** → 规格改了 → 守门**跟着改**
+# → 计划与规格**不可能**各说各话（**除非两边都改** → 那时守门**立刻红**）。
+
+#: **「说过头」的标志词**（那句「漂移不可能」的**标记**）。
+#:
+#: ⚠️ **为什么是标记而不是整句**：整句会随措辞打磨而漂 → 守门变脆
+#: → 这里只认「**这句话被订正过**」的**标记词**。
+CORRECTION_MARKERS: tuple[str, ...] = (
+    "订正",
+    "说过头",
+    "准确说法",
+    "准确表述",
+    "原句",
+    "不成立",
+)
+
+
+def _canonical_no_drift_claim() -> str:
+    """从**规格层**（\`实施方案.md\`）读出那句**准确表述**（**不写死整句**）。
+
+    ⚠️ **为什么取「最长的那个」**：规格层里既有那句准确表述，
+    也有「准确说法是『…三者不会漂』」这种**转述** → 取最长的 = 取**原句**。
+
+    :returns: 那句准确表述
+    """
+    text = SCHEME_PATH.read_text(encoding="utf-8")
+    matches = re.findall(r"[一-鿿]+不会漂", text)
+    assert matches, "实施方案.md §5.4 里找不到「不会漂」那句准确表述（规格层被改坏了）"
+    return max(matches, key=len)
+
+
+def test_the_plan_quotes_the_canonical_no_drift_claim() -> None:
+    """**计划里必须逐字引用规格层那句准确表述**（审计 **BK6** · P3）。
+
+    ⚠️ **为什么抗漂移**：期望值**从规格层现取** → 规格改了 → 守门**跟着改**
+    → 计划与规格**不会**各说各话。
+
+    ⚠️ **反例**：把计划里那句**改回**「漂移不可能」→ 本用例**红**。
+    """
+    claim = _canonical_no_drift_claim()
+    assert claim in _plan_text(), (
+        f"计划里必须逐字引用规格层那句准确表述：{claim!r}"
+        "（审计 BK6：同一份文档里两个说法 = 几层各说各话）"
+    )
+
+
+def test_the_plan_never_asserts_the_overclaim() -> None:
+    """**说过头的那句**不许被当成结论**断言**（审计 **BK6** · P3）。
+
+    ⚠️ **怎么区分「断言」与「引用」**：**引用**（讲「那句被订正过」）**允许**
+    （它是**整改记录的一部分**）→ 判据 = 那一行**附近**有没有**订正标记**。
+
+    ⚠️ **反例**：把 T21 实施记录那一格**改回**「漂移不可能」→
+    附近**没有**订正标记 → 本用例**红**。
+    """
+    lines = _plan_text().splitlines()
+    offenders: list[str] = []
+    for index, line in enumerate(lines):
+        if "漂移不可能" not in line.replace("*", ""):
+            continue
+        window = "".join(lines[max(0, index - 3) : index + 4])
+        if any(marker in window for marker in CORRECTION_MARKERS):
+            continue
+        offenders.append(f"第 {index + 1} 行：{line.strip()[:60]}")
+    assert not offenders, "计划里不许把「漂移不可能」当结论断言（审计 BK6）：" + "；".join(
+        offenders
+    )
+
+
+def test_the_t21_decision_row_quotes_the_canonical_claim() -> None:
+    """**T21 实施记录那张表**必须引用那句准确表述（审计 **BK6** · P3）。
+
+    ⚠️ **为什么单开一条**：上一条守的是「**全文**不许断言过头的话」
+    → 但「**具体那一格**订正了没有」是**另一条**判据 → 两条都要守。
+    """
+    claim = _canonical_no_drift_claim()
+    rows = [line for line in _plan_text().splitlines() if "必填清单一份真相源" in line]
+    assert len(rows) == 1, f"找不到 T21 的「必填清单一份真相源」那一行（{len(rows)} 行）"
+    assert claim in rows[0], (
+        f"T21 实施记录那一格必须逐字引用规格层那句准确表述：{claim!r}（审计 BK6）"
+    )
+
+
 def test_the_stage_rotation_stays_within_one_turn(
     client: TestClient, material_payload: dict[str, str]
 ) -> None:

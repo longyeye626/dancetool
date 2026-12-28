@@ -122,6 +122,10 @@ def _assert_columns_are_current(connection: sqlite3.Connection, db_path: Path) -
     """
     for table, expected in _EXPECTED_COLUMNS.items():
         rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+        if not rows:
+            # ⚠️ **表还不存在** → 这是**新库**（或旧库**少了一整张表**）
+            # → 建表脚本会把它建出来 → **不算「过旧」**（缺一列才是）。
+            continue
         actual = {str(row["name"]) for row in rows}
         missing = [column for column in expected if column not in actual]
         if missing:
@@ -289,7 +293,23 @@ def init_db(db_path: Path) -> None:
     """
     connection = connect(db_path)
     try:
-        connection.executescript(SCHEMA)
+        # ⚠️ **列核对必须在建表脚本**之前**（审计 **BK5** · P3）：
+        # 旧次序（旧写法：先 `executescript`）→ 旧库缺「**被索引引用的列**」
+        # （如 `materials.status` / `jobs.queue`）→ 建表脚本里的 `CREATE INDEX`
+        # **先炸 sqlite 原文**（`no such column: status`）
+        # → 那**不是** `OutdatedDatabaseError` → `run()` **接不住** → **裸 traceback**
+        # （没有中文提示、没有出路）。
         _assert_columns_are_current(connection, db_path)
+        try:
+            connection.executescript(SCHEMA)
+        except sqlite3.OperationalError as exc:
+            # ⚠️ **兜底**：万一建表脚本还是撞上 sqlite 原文 → **重抛成同一个可读的错误**
+            # → 启动路径**只有一种**失败形态（中文提示 + 出路）。
+            raise OutdatedDatabaseError(
+                f"库结构过旧：{db_path}（{exc}）"
+                "（本项目**没有迁移机制** → 改结构即要求重建）"
+                f"→ 请**重建库**：删掉 {db_path} 后重启服务"
+                "（旧库里的素材**需要重新登记**）"
+            ) from exc
     finally:
         connection.close()

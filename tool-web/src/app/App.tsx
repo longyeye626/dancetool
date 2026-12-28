@@ -10,13 +10,17 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   cancelJob,
   createExportJob,
+  listConflictReasons,
   listExportableMaterialStatuses,
+  listJobStatuses,
   listJobs,
   listMaterials,
   retryJob,
   type Job,
+  type JobStatusRules,
   type Material,
 } from '../api/client';
+import { describeApiError } from './conflictNotice';
 import { ImportDialog } from './ImportDialog';
 import { JobQueue } from './JobQueue';
 import { MaterialLibrary } from './MaterialLibrary';
@@ -28,11 +32,15 @@ const POLL_INTERVAL_MS = 2000;
 /**
  * 把任意异常变成一句话（给界面看）。
  *
+ * ⚠️ **冲突走分流**（审计 **BK3** · P3）：「别人改过」与「你写错了阶段」
+ * 是**两种**提示 → **按拒因码分流**，**不解析中文措辞**。
+ *
  * @param cause 异常
+ * @param conflictReasons **后端给的**拒因码 → 类别
  * @returns 文案
  */
-function messageOf(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
+function messageOf(cause: unknown, conflictReasons: Readonly<Record<string, string>>): string {
+  return describeApiError(cause, conflictReasons);
 }
 
 /**
@@ -45,22 +53,36 @@ export function App() {
   const [materials, setMaterials] = useState<readonly Material[]>([]);
   // ⚠️ **可导出状态集合 = 后端那一份**（审计 **BI5** · P3）：前端**不许**自带一份。
   const [exportableStatuses, setExportableStatuses] = useState<readonly string[]>([]);
+  // ⚠️ **作业状态规则 = 后端那一份**（审计 **BK4** · P3）：前端**不许**自带状态字面量。
+  const [jobStatusRules, setJobStatusRules] = useState<JobStatusRules>({
+    statuses: [],
+    retryable: [],
+    cancellable: [],
+    cancelStatus: '',
+  });
+  // ⚠️ **拒因码 → 类别 = 后端那一份**（审计 **BK3** · P3）：前端**不许**自带码表。
+  const [conflictReasons, setConflictReasons] = useState<Readonly<Record<string, string>>>({});
   const [collapsed, setCollapsed] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
-      const [nextJobs, nextMaterials, nextExportable] = await Promise.all([
-        listJobs(),
-        listMaterials(),
-        listExportableMaterialStatuses(),
-      ]);
+      const [nextJobs, nextMaterials, nextExportable, nextRules, nextReasons] =
+        await Promise.all([
+          listJobs(),
+          listMaterials(),
+          listExportableMaterialStatuses(),
+          listJobStatuses(),
+          listConflictReasons(),
+        ]);
       setJobs(nextJobs);
       setMaterials(nextMaterials);
       setExportableStatuses(nextExportable);
+      setJobStatusRules(nextRules);
+      setConflictReasons(nextReasons);
     } catch (cause) {
-      setError(messageOf(cause));
+      setError(messageOf(cause, conflictReasons));
     }
   }, []);
 
@@ -74,19 +96,21 @@ export function App() {
 
   const onRetry = async (job: Job): Promise<void> => {
     try {
-      await retryJob(job.id, job.status === 'failed' ? 'failed' : 'canceled');
+      // ⚠️ **原样回传当前状态**（审计 **BK4** · P3）：前端**不自带**状态字面量
+      // → 由**后端**判它合不合法（不合法 → 409）。
+      await retryJob(job.id, job.status);
       await refresh();
     } catch (cause) {
-      setError(messageOf(cause));
+      setError(messageOf(cause, conflictReasons));
     }
   };
 
   const onCancel = async (job: Job): Promise<void> => {
     try {
-      await cancelJob(job);
+      await cancelJob(job, jobStatusRules.cancelStatus);
       await refresh();
     } catch (cause) {
-      setError(messageOf(cause));
+      setError(messageOf(cause, conflictReasons));
     }
   };
 
@@ -95,7 +119,7 @@ export function App() {
       await createExportJob(material.id);
       await refresh();
     } catch (cause) {
-      setError(messageOf(cause));
+      setError(messageOf(cause, conflictReasons));
     }
   };
 
@@ -113,6 +137,7 @@ export function App() {
       <JobQueue
         jobs={jobs}
         collapsed={collapsed}
+        rules={jobStatusRules}
         onToggle={() => setCollapsed((previous) => !previous)}
         onRetry={(job) => {
           void onRetry(job);
@@ -132,6 +157,7 @@ export function App() {
 
       {importOpen ? (
         <ImportDialog
+          conflictReasons={conflictReasons}
           onClose={() => setImportOpen(false)}
           onImported={() => {
             setImportOpen(false);

@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from helpers import SOURCE_DIR
+from pydantic import BaseModel
 from tool_api import Settings, db, repository
 from tool_api.models import (
     BatchTakedown,
@@ -166,6 +167,200 @@ def test_every_field_of_the_request_model_is_read_by_its_route(
     assert not missing, (
         f"路由 {route} 没有读请求模型 {model.__name__} 的字段：{missing}"
         "（收下了但不落库 = 静默丢弃 = 本项目最贵的那类洞 · 审计 BI1）"
+    )
+
+
+#: **「传下去」的判据**（审计 **BK2** · P3 —— 本文件的新增部分）。
+#:
+#: ⚠️ **为什么旧判据不够**：旧判据只验「字段**被读到**」→ 路由里
+#: `title = body.title` 却把 `title=""` 传给仓储层 → **守门全绿**
+#: （审计方的 **M-A** 变异实测：16 条全过、全量套件与基线**逐条相同** → **无人抓**）。
+#: → 新判据验「字段**真的进了仓储调用的实参**」→ **M-A 必须转红**。
+
+#: **仓储层**的调用前缀（判据只看**这一族**的调用）。
+REPOSITORY_PREFIX: str = "repository"
+
+
+def _assignments(node: ast.AST) -> dict[str, list[ast.expr]]:
+    """路由函数里「局部变量 → 被赋的值」的对照。
+
+    ⚠️ **为什么需要它**：请求体里的**嵌套模型**（`ImportRequest.material`）在路由里
+    先被绑成局部变量（`material = body.material`）→ 判据要能**追一层**。
+
+    :param node: 路由函数节点
+    :returns: 变量名 → 被赋的值（一个变量可能被赋多次 → 全部记下）
+    """
+    result: dict[str, list[ast.expr]] = {}
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Assign):
+            continue
+        for target in child.targets:
+            if isinstance(target, ast.Name):
+                result.setdefault(target.id, []).append(child.value)
+    return result
+
+
+def _repository_calls(node: ast.AST) -> list[ast.Call]:
+    """路由函数里**全部** `repository.*(...)` 调用。
+
+    :param node: 路由函数节点
+    :returns: 调用节点列表
+    """
+    calls: list[ast.Call] = []
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Call):
+            continue
+        func = child.func
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id == REPOSITORY_PREFIX
+        ):
+            calls.append(child)
+    return calls
+
+
+def _reads_of(
+    node: ast.AST,
+    root: str,
+    assignments: dict[str, list[ast.expr]],
+    seen: frozenset[str] = frozenset(),
+) -> set[str]:
+    """一个表达式里**读到**的 `root.<字段>` 集合（**追一层局部变量**）。
+
+    ⚠️ **为什么追一层**：路由常先把字段**算一下**再传
+    （`resolved_source_kind = resolve_source_kind(body.source_kind, ...)`
+    → 然后 `source_kind=resolved_source_kind`）→ 不追这一层就会**误报**。
+
+    :param node: 表达式节点
+    :param root: 载体名
+    :param assignments: 局部变量对照
+    :param seen: 已追过的变量（防环）
+    :returns: 被读到的字段名集合
+    """
+    found: set[str] = set()
+    for child in ast.walk(node):
+        if (
+            isinstance(child, ast.Attribute)
+            and isinstance(child.value, ast.Name)
+            and child.value.id == root
+        ):
+            found.add(child.attr)
+        elif isinstance(child, ast.Name) and child.id in assignments and child.id not in seen:
+            for value in assignments[child.id]:
+                found |= _reads_of(value, root, assignments, seen | {child.id})
+    return found
+
+
+def _direct_reads_in_repository_arguments(
+    function: ast.AST,
+    root: str,
+    assignments: dict[str, list[ast.expr]],
+) -> set[str]:
+    """仓储调用的实参里**读到**的 `root.<字段>` 集合。
+
+    ⚠️ **为什么只看「实参里读到的」**：判据要能区分「**这一列的值被交出去了**」
+    与「**恰好在别处读到了**」→ 只认**出现在仓储调用实参里**的读。
+
+    :param function: 路由函数节点
+    :param root: 载体名
+    :param assignments: 局部变量对照
+    :returns: 被读到的字段名集合
+    """
+    found: set[str] = set()
+    for call in _repository_calls(function):
+        arguments = [*call.args, *(keyword.value for keyword in call.keywords)]
+        for argument in arguments:
+            found |= _reads_of(argument, root, assignments)
+    return found
+
+
+def _local_names_used_in_repository_arguments(function: ast.AST) -> set[str]:
+    """仓储调用的实参里**用到**的局部变量名。
+
+    :param function: 路由函数节点
+    :returns: 变量名集合
+    """
+    used: set[str] = set()
+    for call in _repository_calls(function):
+        arguments = [*call.args, *(keyword.value for keyword in call.keywords)]
+        for argument in arguments:
+            for child in ast.walk(argument):
+                if isinstance(child, ast.Name):
+                    used.add(child.id)
+    return used
+
+
+def _is_sub_model_field(model: type[Any], field: str) -> bool:
+    """某个字段的值**本身是不是一个模型**（请求体里的「嵌套的那一半」）。
+
+    :param model: 请求模型
+    :param field: 字段名
+    :returns: 是不是嵌套模型
+    """
+    annotation = model.model_fields[field].annotation
+    return isinstance(annotation, type) and issubclass(annotation, BaseModel)
+
+
+def _sub_model_local(route: str, root: str) -> str | None:
+    """**嵌套模型**在路由里绑成的局部变量名（**从对照表里查** → 不写死）。
+
+    ⚠️ **为什么从对照表查**：对照表里已经有「`root = <source>.<字段>`」这一行
+    → 嵌套模型的载体名 = **那张表的 `root`** → 不必再抄一份。
+
+    :param route: 路由函数名
+    :param root: 载体名
+    :returns: 局部变量名（查不到时为 `None`）
+    """
+    for case_route, _case_model, case_root, case_source in FIELD_COVERAGE_CASES:
+        if case_route == route and case_source == root:
+            return case_root
+    return None
+
+
+@pytest.mark.parametrize(
+    ("route", "model", "root", "source"),
+    FIELD_COVERAGE_CASES,
+    ids=[f"{case[0]}:{case[1].__name__}" for case in FIELD_COVERAGE_CASES],
+)
+def test_every_field_of_the_request_model_reaches_the_repository_call(
+    route: str,
+    model: type[Any],
+    root: str,
+    source: str | None,
+) -> None:
+    """**请求模型的每一个字段**都**真的传给了仓储层**（审计 **BK2** · P3）。
+
+    ⚠️ **为什么这条承重**：旧守门只验「**被读到**」→ 「**读到了却没往下传**」
+    （= `source_kind` 那个 bug 的**真正形态**）**抓不住** → 端点 **201** · 库里是空的
+    → **不报错** → 照着实现就会出错。
+
+    ⚠️ **反例（审计方的 M-A）**：路由里**读** `body.title` 却把 `title=""` 传给仓储层
+    → 本用例**红**（旧守门**全绿**）。
+
+    ⚠️ **反例 ②**：把导入路由里的 `material=repository.ImportMaterial(...)` 删掉
+    → 素材那一半**根本没传下去** → 本用例**红**。
+    """
+    function = _route_function(route)
+    assignments = _assignments(function)
+    direct = _direct_reads_in_repository_arguments(function, root, assignments)
+    used = _local_names_used_in_repository_arguments(function)
+    missing: list[str] = []
+    for field in model.model_fields:
+        if field in direct:
+            continue
+        # ⚠️ **嵌套模型**（`ImportRequest.material`）：它不是一个标量 →
+        # 判据是「那个局部变量**真的被用进**了仓储调用」→
+        # ⚠️ **诚实记账**：这一条**比标量那条弱**（局部变量在别的实参里出现也算）
+        # → **承重的那条**是同一文件里的**运行期落库断言**（逐字段从库里读回）。
+        if _is_sub_model_field(model, field):
+            local = _sub_model_local(route, root)
+            if local is not None and local in used:
+                continue
+        missing.append(field)
+    assert not missing, (
+        f"路由 {route} 没有把请求模型 {model.__name__} 的字段传下去：{sorted(missing)}"
+        "（读到了却不传 = 端点 201、库里是空的 = 不报错 · 审计 BK2）"
     )
 
 
@@ -347,3 +542,309 @@ def test_the_two_registration_paths_store_the_same_fields(
         assert direct_row[column] == import_row[column], (
             f"两条登记路径的 {column} 不一致（审计 BI1：静默丢弃就是这种形态）"
         )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# **运行期落库断言**（审计 **BK2** · P3 —— 「每条路由 × 每个字段」真的落库）
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# ⚠️ **为什么还要这一层**：AST 守门守的是「**代码形状**」→ 它对「**嵌套模型**」那一层
+# （`ImportRequest.material`）**判据较弱**（局部变量在别的实参里出现也算）
+# → **承重的那条**是这里：**每个路由 × 每个字段**都送**特征值** → **从库里读回**比对
+# （**不是**看响应体 —— 响应体只说明「请求合法」，**不说明**那一列进了库）。
+
+
+def _read_job_row(settings: Settings, job_id: str) -> dict[str, Any]:
+    """**从库里**读回一条作业行（不是看响应体）。
+
+    :param settings: 运行配置
+    :param job_id: 作业 id
+    :returns: 作业行
+    """
+    with db.session(settings.db_path) as conn:
+        row = repository.get_job(conn, job_id)
+    assert row is not None, f"作业没有落库：{job_id}"
+    return row
+
+
+def _api_job(client: TestClient, **overrides: Any) -> str:
+    """在 API 层建一条作业（**从未被领用** → `lease_epoch = 0`）。
+
+    :param client: 测试客户端
+    :param overrides: 请求体覆盖项
+    :returns: 作业 id
+    """
+    body: dict[str, Any] = {
+        "source_kind": "url",
+        "source": "https://example.com/clip",
+        "queue": "inference",
+        "title": "样例作业",
+    }
+    body.update(overrides)
+    response = client.post("/api/jobs", json=body)
+    assert response.status_code == 201, response.text
+    return str(response.json()["id"])
+
+
+def test_the_create_job_route_stores_every_accepted_field(
+    client: TestClient,
+    settings: Settings,
+) -> None:
+    """**`POST /api/jobs`**：每一个被收下的字段都**真的入库**（审计 **BK2** · P3）。"""
+    response = client.post(
+        "/api/jobs",
+        json={
+            "source_kind": "local",
+            "source": "/tmp/clip.mp4",
+            "queue": "export",
+            "title": "特征标题",
+        },
+    )
+    assert response.status_code == 201, response.text
+    row = _read_job_row(settings, str(response.json()["id"]))
+    assert row["title"] == "特征标题"
+    assert row["source_kind"] == "local"
+    assert row["source"] == "/tmp/clip.mp4"
+    assert row["queue"] == "export"
+
+
+def test_the_create_import_route_stores_every_accepted_field(
+    client: TestClient,
+    settings: Settings,
+    material_payload: dict[str, str],
+) -> None:
+    """**`POST /api/imports`**：作业那一半与素材那一半**都真的入库**（审计 **BK2** · P3）。"""
+    material = _registration_body(
+        material_payload,
+        artist="特征艺人",
+        source_kind="url",
+        stage_rotation=0.25,
+    )
+    response = client.post(
+        "/api/imports",
+        json={
+            "source_kind": "url",
+            "source": "https://example.com/clip",
+            "queue": "export",
+            "title": "特征标题",
+            "material": material,
+        },
+    )
+    assert response.status_code == 201, response.text
+    job = _read_job_row(settings, str(response.json()["job"]["id"]))
+    assert job["title"] == "特征标题"
+    assert job["source_kind"] == "url"
+    assert job["source"] == "https://example.com/clip"
+    assert job["queue"] == "export"
+    assert job["material_id"] == material["id"]
+
+    row = _read_material_row(settings, str(material["id"]))
+    assert row["song"] == material["song"]
+    assert row["artist"] == "特征艺人"
+    assert row["version_type"] == material["version_type"]
+    assert row["source_url"] == material["source_url"]
+    assert row["license"] == material["license"]
+    assert row["license_evidence"] == f"license/{material['license_evidence_filename']}"
+    assert row["reviewer"] == material["reviewer"]
+    assert row["reviewed_at"] == material["reviewed_at"]
+    assert row["source_captured_at"] == material["source_captured_at"]
+    assert row["source_kind"] == "url"
+    assert float(row["stage_rotation"]) == 0.25
+
+
+def test_the_update_job_route_stores_every_accepted_field(
+    client: TestClient,
+    settings: Settings,
+) -> None:
+    """**`PATCH /api/jobs/{id}`**：每一个被收下的字段都**真的入库**（审计 **BK2** · P3）。
+
+    ⚠️ **比较基准那两个字段**（`expected_status` / `expected_lease_epoch`）**不是列**
+    → 它们**可观察的效果**是「**基准不对 → 当场拒**」→ 这里断言 **409**。
+    """
+    job_id = _api_job(client)
+
+    staged = client.patch(f"/api/jobs/{job_id}", json={"stage": "decoded"})
+    assert staged.status_code == 200, staged.text
+    progressed = client.patch(f"/api/jobs/{job_id}", json={"progress": 0.42})
+    assert progressed.status_code == 200, progressed.text
+    errored = client.patch(f"/api/jobs/{job_id}", json={"error": "特征报错"})
+    assert errored.status_code == 200, errored.text
+    running = client.patch(
+        f"/api/jobs/{job_id}",
+        json={"status": "running", "expected_status": "queued"},
+    )
+    assert running.status_code == 200, running.text
+
+    row = _read_job_row(settings, job_id)
+    assert row["stage"] == "decoded"
+    assert float(row["progress"]) == 0.42
+    assert row["error"] == "特征报错"
+    assert row["status"] == "running"
+
+    stale_status = client.patch(
+        f"/api/jobs/{job_id}",
+        json={"status": "done", "expected_status": "queued"},
+    )
+    assert stale_status.status_code == 409, stale_status.text
+    stale_lease = client.patch(
+        f"/api/jobs/{job_id}",
+        json={"status": "done", "expected_status": "running", "expected_lease_epoch": 99},
+    )
+    assert stale_lease.status_code == 409, stale_lease.text
+
+
+def test_the_retry_job_route_stores_the_accepted_field(
+    client: TestClient,
+    settings: Settings,
+) -> None:
+    """**`POST /api/jobs/{id}/retry`**：`expected_status` **当成了比较基准**。
+
+    （审计 **BK2** · P3）
+    """
+    job_id = _api_job(client)
+    failed = client.patch(
+        f"/api/jobs/{job_id}",
+        json={"status": "failed", "expected_status": "queued", "error": "boom"},
+    )
+    assert failed.status_code == 200, failed.text
+
+    wrong = client.post(f"/api/jobs/{job_id}/retry", json={"expected_status": "canceled"})
+    assert wrong.status_code == 409, wrong.text
+
+    retried = client.post(f"/api/jobs/{job_id}/retry", json={"expected_status": "failed"})
+    assert retried.status_code == 200, retried.text
+    row = _read_job_row(settings, job_id)
+    assert row["status"] == "queued"
+    assert row["error"] is None
+
+
+def test_the_clear_job_error_route_stores_the_accepted_field(
+    client: TestClient,
+    settings: Settings,
+) -> None:
+    """**`POST /api/jobs/{id}/clear-error`**：`expected_status` **当成了比较基准**。
+
+    （审计 **BK2** · P3）
+    """
+    job_id = _api_job(client)
+    failed = client.patch(
+        f"/api/jobs/{job_id}",
+        json={"status": "failed", "expected_status": "queued", "error": "boom"},
+    )
+    assert failed.status_code == 200, failed.text
+
+    wrong = client.post(f"/api/jobs/{job_id}/clear-error", json={"expected_status": "canceled"})
+    assert wrong.status_code == 422, wrong.text
+
+    cleared = client.post(f"/api/jobs/{job_id}/clear-error", json={"expected_status": "failed"})
+    assert cleared.status_code == 200, cleared.text
+    row = _read_job_row(settings, job_id)
+    assert row["error"] is None
+    assert row["status"] == "failed"
+
+
+def test_the_set_material_status_route_stores_the_accepted_field(
+    client: TestClient,
+    settings: Settings,
+    material_payload: dict[str, str],
+) -> None:
+    """**`PATCH /api/materials/{id}/status`**：状态位**真的入库**（审计 **BK2** · P3）。"""
+    registered = client.post("/api/materials", json=material_payload)
+    assert registered.status_code == 201, registered.text
+
+    changed = client.patch(
+        f"/api/materials/{material_payload['id']}/status",
+        json={"status": "reviewed"},
+    )
+    assert changed.status_code == 200, changed.text
+    row = _read_material_row(settings, material_payload["id"])
+    assert row["status"] == "reviewed"
+
+
+def test_the_create_request_route_stores_every_accepted_field(
+    client: TestClient,
+    settings: Settings,
+) -> None:
+    """**`POST /api/requests`**：每一个被收下的字段都**真的入库**（审计 **BK2** · P3）。"""
+    response = client.post(
+        "/api/requests",
+        json={
+            "song": "特征歌曲",
+            "requester": "特征需求方",
+            "source_channel": "wechat",
+            "status": "planned",
+            "material_id": "m1__song__edit01",
+        },
+    )
+    assert response.status_code == 201, response.text
+    with db.session(settings.db_path) as conn:
+        rows = repository.list_requests(conn)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["song"] == "特征歌曲"
+    assert row["requester"] == "特征需求方"
+    assert row["source_channel"] == "wechat"
+    assert row["status"] == "planned"
+    assert row["material_id"] == "m1__song__edit01"
+
+
+def test_the_update_request_route_stores_every_accepted_field(
+    client: TestClient,
+    settings: Settings,
+) -> None:
+    """**`PATCH /api/requests/{id}`**：每一个被收下的字段都**真的入库**（审计 **BK2** · P3）。"""
+    created = client.post(
+        "/api/requests",
+        json={
+            "song": "特征歌曲",
+            "requester": "特征需求方",
+            "source_channel": "wechat",
+        },
+    )
+    assert created.status_code == 201, created.text
+    request_id = int(created.json()["id"])
+
+    updated = client.patch(
+        f"/api/requests/{request_id}",
+        json={
+            "status": "fulfilled",
+            "material_id": "m2__song__edit02",
+            "notified_at": "2026-12-28T09:00:00+00:00",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    with db.session(settings.db_path) as conn:
+        rows = repository.list_requests(conn)
+    row = rows[0]
+    assert row["status"] == "fulfilled"
+    assert row["material_id"] == "m2__song__edit02"
+    assert row["notified_at"] == "2026-12-28T09:00:00+00:00"
+
+
+def test_the_takedown_materials_route_stores_the_accepted_field(
+    client: TestClient,
+    settings: Settings,
+    material_payload: dict[str, str],
+) -> None:
+    """**`POST /api/materials/takedown`**：`ids` **真的落库**（审计 **BK2** · P3）。"""
+    first = {**material_payload, "id": "first__song__edit01"}
+    second = {**material_payload, "id": "second__song__edit02"}
+    for payload in (first, second):
+        assert client.post("/api/materials", json=payload).status_code == 201
+
+    taken = client.post("/api/materials/takedown", json={"ids": [first["id"], second["id"]]})
+    assert taken.status_code == 200, taken.text
+    for material_id in (str(first["id"]), str(second["id"])):
+        row = _read_material_row(settings, material_id)
+        assert row["status"] == "taken_down"
+
+
+def test_the_put_setting_route_stores_the_accepted_field(
+    client: TestClient,
+    settings: Settings,
+) -> None:
+    """**`PUT /api/settings/{key}`**：`value` **真的落库**（审计 **BK2** · P3）。"""
+    response = client.put("/api/settings/probe_key", json={"value": "特征值"})
+    assert response.status_code == 200, response.text
+    with db.session(settings.db_path) as conn:
+        assert repository.get_setting(conn, "probe_key") == "特征值"

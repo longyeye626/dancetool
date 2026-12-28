@@ -44,9 +44,15 @@ from pipeline.store import (
 
 from .stages import (
     CLEAR_ERROR_SOURCES,
+    CONFLICT_REASON_DUPLICATE_MATERIAL,
+    CONFLICT_REASON_LEASE_GENERATION_MISMATCH,
+    CONFLICT_REASON_MATERIAL_STATE_CONFLICT,
+    CONFLICT_REASON_MISSING_CREDENTIAL,
     CONFLICT_REASON_STAGE_CONFLICT,
     CONFLICT_REASON_STAGE_TRANSITION_INVALID,
+    CONFLICT_REASON_STATUS_CONFLICT,
     CONFLICT_REASON_STATUS_TRANSITION_INVALID,
+    CONFLICT_REASON_WRITE_CONFLICT,
     EXPORTABLE_MATERIAL_STATUSES,
     JOB_LOG_LEVELS,
     JOB_STATUSES,
@@ -159,14 +165,9 @@ class JobNotFoundError(RuntimeError):
 #: → 后者就是「**守门被静默收窄**」那条路的入口（审计 **BG2 / BG5** 同族）。
 #: → 所以拒因必须有**机器可读的一份**（`reason`）→ 断言打**它**，**不打措辞**。
 #:
-#: ⚠️ **改这一份 = 改口径** → 必须**同批**改守门断言（`tests/test_job_lease.py` 的诊断用例）。
-CONFLICT_REASON_WRITE_CONFLICT: Final[str] = "write_conflict"
-#: **租约世代已变**（调用方带了凭据，但那个号已经作废）。
-CONFLICT_REASON_LEASE_GENERATION_MISMATCH: Final[str] = "lease_generation_mismatch"
-#: **缺凭据**（这条作业已被领用，调用方**没带** `expected_lease_epoch`）。
-CONFLICT_REASON_MISSING_CREDENTIAL: Final[str] = "missing_lease_credential"
-#: **status 已被别的写者改动**。
-CONFLICT_REASON_STATUS_CONFLICT: Final[str] = "status_conflict"
+#: ⚠️ **这些码的**定义**已经搬到 `stages`**（审计 **BK3** · P3）——
+#: 「码 → 类别」的映射要**唯一真相源** → 本模块**直接 import**（调用方的
+#: `repository.CONFLICT_REASON_*` 访问路径**不变** → 既有调用方与守门**不用改**）。
 
 
 class JobConflictError(RuntimeError):
@@ -195,11 +196,24 @@ class MaterialNotFoundError(RuntimeError):
 
 
 class DuplicateMaterialError(RuntimeError):
-    """素材 id 已存在（登记不允许覆盖既有记录）。"""
+    """素材 id 已存在（登记不允许覆盖既有记录）。
+
+    ⚠️ **拒因码 = `CONFLICT_REASON_DUPLICATE_MATERIAL`**（审计 **BK3** · P3）→
+    409 的响应体里**带结构化的 `reason`** → 前端**读字段**、**不解析字符串**。
+    """
+
+    #: **拒因码**（409 的结构化字段）。
+    reason: str = CONFLICT_REASON_DUPLICATE_MATERIAL
 
 
 class MaterialStateConflictError(RuntimeError):
-    """**素材的状态位**不允许做这件事（如：没审核过就导出）。"""
+    """**素材的状态位**不允许做这件事（如：没审核过就导出）。
+
+    ⚠️ **拒因码 = `CONFLICT_REASON_MATERIAL_STATE_CONFLICT`**（审计 **BK3** · P3）。
+    """
+
+    #: **拒因码**（409 的结构化字段）。
+    reason: str = CONFLICT_REASON_MATERIAL_STATE_CONFLICT
 
 
 class ReviewFieldMissingError(ValueError):

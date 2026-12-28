@@ -31,13 +31,27 @@ from __future__ import annotations
 from typing import Any, Final
 
 __all__ = [
+    "CANCELLABLE_JOB_STATUSES",
     "CLEAR_ERROR_SOURCES",
+    "CONFLICT_CATEGORY_INVALID",
+    "CONFLICT_CATEGORY_STALE",
+    "CONFLICT_CATEGORY_STATE",
+    "CONFLICT_REASON_CATEGORIES",
+    "CONFLICT_REASON_DUPLICATE_MATERIAL",
+    "CONFLICT_REASON_INTEGRITY_CONFLICT",
+    "CONFLICT_REASON_LEASE_GENERATION_MISMATCH",
+    "CONFLICT_REASON_LICENSE_UNKNOWN",
+    "CONFLICT_REASON_MATERIAL_STATE_CONFLICT",
+    "CONFLICT_REASON_MISSING_CREDENTIAL",
     "CONFLICT_REASON_STAGE_CONFLICT",
     "CONFLICT_REASON_STAGE_TRANSITION_INVALID",
+    "CONFLICT_REASON_STATUS_CONFLICT",
     "CONFLICT_REASON_STATUS_TRANSITION_INVALID",
+    "CONFLICT_REASON_WRITE_CONFLICT",
     "EXPORTABLE_MATERIAL_STATUSES",
     "JOB_LOG_LEVELS",
     "JOB_STATUSES",
+    "JOB_STATUS_CANCELLED",
     "JOB_STATUS_TRANSITIONS",
     "MATERIAL_STATUSES",
     "QUEUES",
@@ -74,6 +88,51 @@ CONFLICT_REASON_STAGE_TRANSITION_INVALID: Final[str] = "stage_transition_invalid
 #: **`jobs.status` 的迁移不合法**（把终态覆盖成别的状态）—— 与 stage 族**分开**。
 CONFLICT_REASON_STATUS_TRANSITION_INVALID: Final[str] = "status_transition_invalid"
 
+#: **status 族**的拒因码（审计 **BH2** · **守门断言的锚点**）。
+#:
+#: ⚠️ **为什么搬到本模块**（审计 **BK3** · P3）：**全部**拒因码要**一处**登记
+#: → 「码 → 类别」的映射才能是**唯一真相源**（前端从端点取 → 前端**不自带一份**）。
+#: ⚠️ **改这一份 = 改口径** → 必须**同批**改守门断言（`tests/test_conflict_codes.py`）。
+CONFLICT_REASON_WRITE_CONFLICT: Final[str] = "write_conflict"
+#: **租约世代已变**（调用方带了凭据，但那个号已经作废）。
+CONFLICT_REASON_LEASE_GENERATION_MISMATCH: Final[str] = "lease_generation_mismatch"
+#: **缺凭据**（这条作业已被领用，调用方**没带** `expected_lease_epoch`）。
+CONFLICT_REASON_MISSING_CREDENTIAL: Final[str] = "missing_lease_credential"
+#: **status 已被别的写者改动**。
+CONFLICT_REASON_STATUS_CONFLICT: Final[str] = "status_conflict"
+#: **素材 id 已存在**（登记不允许覆盖既有记录）。
+CONFLICT_REASON_DUPLICATE_MATERIAL: Final[str] = "duplicate_material"
+#: **素材的状态位**不允许做这件事（如：没审核过就导出）。
+CONFLICT_REASON_MATERIAL_STATE_CONFLICT: Final[str] = "material_state_conflict"
+#: **许可未知** → 不许进入可发布状态（`AGENTS.md` §5 规则 4）。
+CONFLICT_REASON_LICENSE_UNKNOWN: Final[str] = "license_unknown"
+#: **库里的唯一性约束撞了**（id 撞了）—— 同类冲突要有语义。
+CONFLICT_REASON_INTEGRITY_CONFLICT: Final[str] = "integrity_conflict"
+
+#: **冲突的三种类别**（前端据此**分流** · 审计 **BK3** · P3）。
+#:
+#: ⚠️ **为什么要有类别**：前端要区分「**别人改过**（请刷新）」与「**你写错了**（改请求）」
+#: 与「**状态 / 内容冲突**（换个对象或先解决前置条件）」—— 三种**处理方式不同**
+#: → 前端**不许**去**解析中文措辞**（措辞一打磨就静默打断分流）。
+CONFLICT_CATEGORY_STALE: Final[str] = "stale"
+CONFLICT_CATEGORY_INVALID: Final[str] = "invalid"
+CONFLICT_CATEGORY_STATE: Final[str] = "state"
+
+#: **拒因码 → 类别**（**唯一真相源** · 前端从 `GET /api/conflict-reasons` 取 → 不自带一份）。
+CONFLICT_REASON_CATEGORIES: Final[dict[str, str]] = {
+    CONFLICT_REASON_STAGE_CONFLICT: CONFLICT_CATEGORY_STALE,
+    CONFLICT_REASON_STATUS_CONFLICT: CONFLICT_CATEGORY_STALE,
+    CONFLICT_REASON_WRITE_CONFLICT: CONFLICT_CATEGORY_STALE,
+    CONFLICT_REASON_LEASE_GENERATION_MISMATCH: CONFLICT_CATEGORY_STALE,
+    CONFLICT_REASON_MISSING_CREDENTIAL: CONFLICT_CATEGORY_STALE,
+    CONFLICT_REASON_STAGE_TRANSITION_INVALID: CONFLICT_CATEGORY_INVALID,
+    CONFLICT_REASON_STATUS_TRANSITION_INVALID: CONFLICT_CATEGORY_INVALID,
+    CONFLICT_REASON_DUPLICATE_MATERIAL: CONFLICT_CATEGORY_STATE,
+    CONFLICT_REASON_MATERIAL_STATE_CONFLICT: CONFLICT_CATEGORY_STATE,
+    CONFLICT_REASON_LICENSE_UNKNOWN: CONFLICT_CATEGORY_STATE,
+    CONFLICT_REASON_INTEGRITY_CONFLICT: CONFLICT_CATEGORY_STATE,
+}
+
 #: `jobs.queue` 的取值机（**两条轨**）。
 QUEUES: Final[tuple[str, ...]] = ("inference", "export")
 
@@ -90,6 +149,12 @@ SOURCE_KINDS: Final[tuple[str, ...]] = ("url", "local")
 #: `jobs.status` 的取值机。
 JOB_STATUSES: Final[tuple[str, ...]] = ("queued", "running", "done", "failed", "canceled")
 
+#: **「取消」写入的目标状态**（**唯一出处** · 审计 **BK4** · P3）。
+#:
+#: ⚠️ **为什么单独登记**：前端要发「取消」→ 就得知道**写哪个状态**
+#: → 前端**不许**自带一份状态字面量（自带 = 各说各话）→ **后端给**。
+JOB_STATUS_CANCELLED: Final[str] = "canceled"
+
 #: `jobs.status` 的**合法迁移**（**单调状态机** · 审计 **BD1** · P2）。
 #:
 #: 📌 **为什么要有这一层**：`status` 的「比较并交换」若只用**函数自己现读的旧值**当基准
@@ -100,12 +165,22 @@ JOB_STATUSES: Final[tuple[str, ...]] = ("queued", "running", "done", "failed", "
 #: ⚠️ **`running → queued` 不在这里**：它是**崩溃恢复**（计划 §6.2）合法要的迁移
 #: → **只许**走**显式的独立入口**（`repository.recover_stale_jobs`）。
 JOB_STATUS_TRANSITIONS: Final[dict[str, tuple[str, ...]]] = {
-    "queued": ("running", "failed", "canceled"),
-    "running": ("done", "failed", "canceled"),
+    "queued": ("running", "failed", JOB_STATUS_CANCELLED),
+    "running": ("done", "failed", JOB_STATUS_CANCELLED),
     "done": (),
     "failed": (),
-    "canceled": (),
+    JOB_STATUS_CANCELLED: (),
 }
+
+#: **可被「取消」的状态**（**派生自状态机** · 审计 **BK4** · P3）。
+#:
+#: ⚠️ **为什么派生而不写死**：「能不能取消」= 「能不能迁到取消」→ 那是**状态机**的事
+#: → 写死一份 = **第二份口径**（状态机改了、这份还在）→ **几层各说各话**。
+#: ⚠️ **顺带修掉一个界面比后端宽的地方**：`failed` 是**终态**（出边为空）
+#: → 以前前端的「取消」按钮在**失败**作业上**可点** → 点了必得 **409**。
+CANCELLABLE_JOB_STATUSES: Final[tuple[str, ...]] = tuple(
+    status for status in JOB_STATUSES if JOB_STATUS_CANCELLED in JOB_STATUS_TRANSITIONS[status]
+)
 
 #: **「人工清错」的合法起点**（清空 `error` 的**显式入口** · 审计 **BG1** · P3）。
 #:
@@ -279,7 +354,14 @@ class JobStatusTransitionError(RuntimeError):
 
 
 class UnknownLicenseError(ValueError):
-    """许可**未知**（`unknown`）→ **不许**进入可发布状态（`AGENTS.md` §5.4）。"""
+    """许可**未知**（`unknown`）→ **不许**进入可发布状态（`AGENTS.md` §5.4）。
+
+    ⚠️ **拒因码 = `CONFLICT_REASON_LICENSE_UNKNOWN`**（审计 **BK3** · P3）
+    → 409 的响应体里**带结构化的 `reason`** → 前端**读字段**、**不解析字符串**。
+    """
+
+    #: **拒因码**（409 的结构化字段）。
+    reason: str = CONFLICT_REASON_LICENSE_UNKNOWN
 
 
 def stage_index(stage: str) -> int:
