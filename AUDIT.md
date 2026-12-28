@@ -18023,3 +18023,212 @@ schema_version：仍为 1（schema/material.schema.json 的 $defs 只有 v1）
 - **组包仍未接线**（**BI4** / `[ ] T21-B1`）→ 「素材登记 ≠ 已组包」这条缺口**依然存在**；
 - **导出的处理器仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕（**不谎报完成**）；
 - **审计方的复审尚未进行** → **BL1 ~ BL5 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。
+
+## 0.76 项目全局审计（2026-12-28 · 编号段 `BM` · 跨任务 / 跨文档 / 跨阶段）
+
+> **启动依据**：项目负责人明确要求「这轮做完让全局项目审计过来做一次全局审计」。
+> **审计对象**：整个仓库（不只看最近改动）· 分支 `feat/t16-formation` · 工作树干净 · 只 commit、未 push。
+> **本轮不改任何实现代码**（全局审计只出结论与整改清单）。
+
+### 0.76.1 一句话结论 + **施工指令**
+
+**全局健康度：良好，可以继续推进** —— 契约面零漂移（schema ↔ 两个生成物 ↔ 解析器 / 读包路径 ↔ 单测四层一致、`schema_version` 未递增）、R1 ~ R21 未见违反、门禁全链我**自己重跑**通过、附录 B 的勾选与代码事实**逐条属实**、未关闭项（T18-B3 / T20-B1 / T21-B1 / T22 ~ T30）在四份文档里**如实登记**。
+
+**但有两条 P2 必须先清**（都是「照做会出错且不报错」，且**触发条件已经排上日程**）：
+
+· **BM1〔P2〕`materials.status` 完全没有状态机** —— 一条**刚登记（`draft`）**的素材可以直接 `PATCH` 成 `published` 并落 `published_at`；`taken_down` 之后也能一条 `PATCH` 复活，**无守卫、无留痕**；而组包未接线 + 导出未实现 → **任何 `published` 素材在 `workspace/` 里都没有 package**。**现有测试还把「draft → published 返回 200」固化成了期望行为**，整改时必须同批改它。
+· **BM2〔P2〕门禁 ⑬ 的「API 禁止项」扫描范围不含 `packages/material/src/tool`**（只有色值 / 线宽扫描含它）→ 共享层第三个子路径上的 `fetch` / `localStorage` / `Math.random` / `performance.now` / 读时钟 **无人守**；而 **T24（`@material/tool`）正是下一批功能**。这一条是第三十四轮 **AG2** 的**同族另一半**，且 AG2 至今未清。
+
+另 **5 条 P3**（BM3 ~ BM7）：worker 注释与事实不符（导出端点「尚未实现」）、共享层依赖集合两种写法、附录 B 的**功能类**任务号勾选无守门、三份文档头部状态指针过期、`derived.*` 不校验文件存在。
+
+→ **施工指令**：**先清 BM1 / BM2**（都是小改动、互不相干），再进 T22；**BM3 ~ BM7 随下一批功能同批清**。
+
+### 0.76.2 七个审计面 · 逐面结论
+
+| 审计面 | 结论 | 关键证据 |
+|---|---|---|
+| ① 红线合规 | **通过**（1 处**门禁覆盖缺口** = BM2） | R1 / R2：全仓 `SMPL` / 扩散模型只命中红线文档自身（`AGENTS.md:36,39`、`实施方案.md:3397`）；R16：`services/tool-api/src/tool_api/config.py:30,36` + `tests/test_bind_address.py`；§4 共享层禁止项：core / player 逐文件扫描 0 命中；R8：`schema/` 与 4 个 fixture 里 `presentation` / 线宽 / 字号 / DPR **0 命中**；R7：fixture 目录**不放音频 / 原始视频**（`packages/material/fixtures/README.md:55`） |
+| ② 跨文档漂移 | **有 2 处**（BM4 / BM6），必填清单 / stride / 19 关节 / 12 条硬校验 / 机位档位名**一致** | 必填清单三份副本（`AGENTS.md:233` · `实施方案.md:808` · `后台工具实施计划.md:4000`）**同一份**；stride = 77 / 3 与 19 关节在 `AGENTS.md:182,188,193` · `实施方案.md:352,356` · `后台工具实施计划.md:4092,4094` · `schema/material.schema.json:267` · `packages/material/src/core/read.ts:628` **一致**；机位档位名全仓只出现「舞者左侧 / 舞者右侧」，「舞台左侧」只出现在**禁止它的注释与反例**里 |
+| ③ 台账真实性 | **通过**（1 处**守门缺口** = BM5） | 附录 B 勾选逐条核对：`T18-A` 组包 `[x]` **属实**（`assemble.py` 有实现 + 单测）但**无生产调用方** → `T21-B1` 正确保持 `[ ]`；`T20-B1` `[~]` **属实**（`job_logs` 已建、`job_files` 未建，`services/tool-api/tests/test_schema_contract.py:22` 与计划 §6.1 双向核对）；`T22 ~ T30` 全 `[ ]` **属实**（`packages/material/src/tool/index.ts` 仍是空壳、`export` 处理器抛 `StageNotImplementedError`） |
+| ④ 门禁整体有效性 | **通过**（1 处**范围缺口** = BM2） | 门禁自检**实读**计划 §12.1（清单 + 机器可读计数行）；登记表与实现一致；两条 skip（② parity / ③ 线上渲染器）**各自打印原因**且依赖确实未就位（`web/` 不存在）；⑫ 层 2 显式跳过并写明「层 1 绿 ≠ 已用真实视频验证过手性」；TS 单测**逐包 + 基线比对**（`scripts/gate-baseline.json` 与实测一致）；无「恒真断言」新增迹象（近十轮已清） |
+| ⑤ 契约 vs 实现 | **通过** | `schema/material.schema.json` 未动（`git status` 干净 + 门禁「生成物与仓库一致」通过）；生成物由门禁重新生成后**与仓库逐字节一致**；`read.ts` 里 ① ~ ⑫ **每一条都有落点**且判据分型注释与方案 §3.2 一致（`packages/material/src/core/read.ts:203-205,213-333`）；`schema_version` 仍为 1、字段集未动 |
+| ⑥ 实施顺序与依赖 | **通过** | 阶段 ① → ② → ③ 顺序与 `AGENTS.md` §7.1 一致（T01 ~ T10 → T11 ~ T18 → T19 ~ T21）；**无倒置**；未落地的任务在文档里**没有被当成已落地**（`T18-B3` / `T21-B1` / `T20-B1` / `T22 ~ T30` 均如实标注） |
+| ⑦ 潜伏风险 | **2 条 P2 + 1 条 P3** | BM1（状态位与事实不符）、BM2（红线在 tool 子路径无牙）、BM7（`derived.*` 不校验文件存在）；坐标系手性 / 8 点方位 / 左右语义 / `stage_rotation` 整帧旋转**本轮未发现新问题**（历轮已清，且门禁 ⑪ ⑫ 层 1 在跑） |
+
+### 0.76.3 门禁 —— **审计方自己重跑**（不采信自报）
+
+| 命令 | 结果 |
+|---|---|
+| `node scripts/check.mjs` | **退出码 0**：全部常开步骤通过 / 条件启用的两道按预期 skip 并打印原因 / **0 失败**；跳过项：跨宿主 parity（`web/package.json` 不存在）、线上渲染器校验（产品端未实现） |
+| `uv run pytest -q -rs`（门禁内） | **全绿**；少量 skip（MediaPipe 权重 / 真实素材相关），warnings 为第三方弃用告警 |
+| `uv run ruff format --check services scripts` / `ruff check` | 均通过（门禁内） |
+| `pnpm -r typecheck` / `pnpm -r test`（门禁内） | 均通过；TS 单测**逐包**与 `scripts/gate-baseline.json` 一致（门禁 ③ 会因少一个包 / 少一个文件 / 少一个用例变红） |
+| `pnpm install --frozen-lockfile`（门禁内「锁文件未漂移」） | 通过；`uv.lock` / `pnpm-lock.yaml` 未被检查过程改写 |
+
+⚠️ **我未做的事**：**未做任何变异探针**（本轮 0 条）—— BM2 的门禁漏洞是**源码级核对 + 门禁输出逐字印证**（「API 禁止项扫描 … core、player；色值 / 线宽扫描 … core、player、tool」），验证方法写在 BM2 里，**未实测**。
+
+### 0.76.4 契约 vs 实现（四层）
+
+· **schema ↔ 生成物**：门禁重新生成后 `git diff` 为空 → 一致。
+· **生成物 ↔ 运行时解析器**：导入路径（`parseMaterial`）与读包路径（`readMaterial`）**共用 `read.ts` 的同一份实现**（`packages/material/src/core/read.ts`）→ 不会分叉成两份真相源。
+· **解析器 ↔ 单测**：① ~ ⑫ 每条至少一个反例（拒绝型 / 降级型 / 许可型 / 警告型 / 公式型分型已在 `read.ts:203-205` 写死）。
+· **字段集冻结（§3.4 规则 2）**：v1 未发布，`schema_version` 仍 1，本轮**未发现任何字段新增 / 删除 / 语义变更** → 红线顺序不触发。
+
+### 0.76.5 跨文档漂移核对表（同一事实 · 五份文档）
+
+| 事实 | `AGENTS.md` | `实施方案.md` | `后台工具实施计划.md` | `README.md` | `AUDIT.md` | 结论 |
+|---|---|---|---|---|---|---|
+| 必填字段清单 | §3.5 | §3.2 表 | §4.3 第 1 条 | 引用 | 引用 | ✅ 一致 |
+| stride = 77 / 3 · 19 关节 | §3.2 / §3.3 | §3.1 ② / §3.2 | §4.4 | — | — | ✅ 一致 |
+| 12 条硬校验 | §3.2 分层注 | §3.2 ① ~ ⑫ | §4.4 ① ~ ⑫ | 引用 | 引用 | ✅ 一致（`read.ts` 逐条有落点） |
+| 共享层依赖集合 | §4 白名单（写两个） | §4.8（写两个） | 头部 / §12.1（**两种写法**） | **两种写法**（第 165 / 173 行相邻两段自相矛盾） | — | ⚠️ **BM4** |
+| 机位档位名 | §3.1 | §3.1 / §3.2 / §5.6 | §6.3 | — | — | ✅ 一致（只许「舞者左侧 / 舞者右侧」） |
+| 轮次与状态指针 | 顶部「不写死版本号」 | 头部写死 v1.6 + 「阶段 ① 施工中」 | 头部写死 v1.6 | 顶部「同步状态（2026-12-16）」 | 文件标题停在第四十七轮 | ⚠️ **BM6** |
+| 门禁道数 | — | §9.2.2 | §12.1 **机器可读计数行**（门禁 ⑲ 实读） | — | — | ✅ 一致（不写死，靠实读） |
+
+### 0.76.6 台账真实性（附录 B 勾选 vs 代码事实）
+
+| 任务 | 勾选 | 代码事实 | 结论 |
+|---|---|---|---|
+| T18-A 组包 | `[x]` | `services/pipeline/src/pipeline/assemble.py` 有实现 + 单测 + 门禁 ⑫ 层 1 用它的真实产物 | ✅ 属实 |
+| T21-B1 组包接线 | `[ ]` | 全仓 `assemble` **只有自身与 tests 命中** → 无生产调用方 | ✅ 属实（「素材登记 ≠ 已组包」在 4 处文档如实登记） |
+| T20-B1 `job_logs` / `job_files` | `[~]` | `job_files` 未建表（`test_schema_contract.py:22` 登记为「尚未建表」） | ✅ 属实 |
+| T18-B3 | `[ ]` | ⑥-c 俯视队形图镜像叠加 / point part 候选未做 | ✅ 属实 |
+| T22 ~ T30 | `[ ]` | `packages/material/src/tool/index.ts` 空壳；`handle_export` 抛 `StageNotImplementedError` | ✅ 属实 |
+
+⚠️ **但**：`test_plan_contract.py:236-268` 的前向指针守卫**只覆盖「表」这一类**（`job_logs` / `job_files`）→ **功能类任务号的勾选与事实之间没有任何守门** = **BM5**。
+
+### 0.76.7 发现清单（编号段 `BM`）
+
+#### BM1 〔P2〕`materials.status` 没有状态机 —— 未审核 / 未导出 / 未组包的素材可以直接 `published`；下架后可无留痕复活
+
+· **证据**：`services/tool-api/src/tool_api/repository.py:1197-1228`（`set_material_status`：**只有** `status == "published"` 时调 `assert_publishable`，**无任何迁移校验**）· `services/tool-api/src/tool_api/stages.py:450-476`（`assert_publishable` 只查 `REVIEW_FIELDS` + `license`，**不查产物是否存在**）· `services/tool-api/src/tool_api/stages.py:267-274`（**只有取值机**，**没有** `MATERIAL_STATUS_TRANSITIONS` —— 对比 `jobs.status` 的 `JOB_STATUS_TRANSITIONS` + `assert_status_transition`（`stages.py:186-192` / `:398-427`）与 `jobs.stage` 的 `assert_stage_transition`）· `services/tool-api/tests/test_materials_api.py:107-118`（**现有测试把「刚登记的 `draft` → `published` 返回 200」固化为期望行为**）· `services/tool-api/tests/test_import_api.py:59`（登记后 `status == "draft"`）· `services/tool-api/src/tool_api/repository.py:1103-1140`（`create_export_job` 要求 `status ∈ EXPORTABLE_MATERIAL_STATUSES` → 「未审核不许导出」这条守卫**存在**，**发布侧没有对应守卫**）。
+· **后果（全部不报错）**：① `draft → published` 一步跳；② `taken_down → published` 一条 `PATCH` 复活（`AGENTS.md` §5 规则 5 的下架能力可被绕过，且**无留痕**）；③ `published → draft` 回退；④ 由于组包未接线（`后台工具实施计划.md:6305` 的 `[ ] T21-B1`）+ 导出未实现（T27），**任何 `published` 素材在 `workspace/` 里都没有 package** → 状态位与事实不符；将来 T28 的 manifest 按 status 收录 → **收录一个不存在的包**。
+· **分级理由**：P2 = 照做会出错且不报错（状态标签与事实不符 + 法务状态位可绕过）。不是 P1：目前没有对外发布链路（T28 未开工），且 `license == unknown` 那条守卫仍在。
+· **复现方法**：`TestClient` 登记一条素材（`status=draft`）→ `PATCH /api/materials/{id}/status {"status":"published"}` → **200** 且 `published_at` 非空（现有测试即证据）；再 `PATCH {"status":"taken_down"}` → `PATCH {"status":"published"}` → 仍 **200**。
+· **整改**：给 `materials.status` 补**合法迁移表**（`draft → reviewed → exported → published`、`published → taken_down`；`taken_down → published` 是否允许**必须写死**并留痕），`set_material_status` 调它；`assert_publishable` 补「产物存在」判据（**T21-B1 接线前必须显式登记为「未接线 → 不许 `published`」**）。⚠️ **必须同批改** `test_materials_api.py:107` 那条把跳级固化的用例，否则整改会被自己的测试挡住。
+
+#### BM2 〔P2〕门禁 ⑬ 的「API 禁止项」扫描范围不含 `packages/material/src/tool`（色值 / 线宽才含）
+
+· **证据**：`scripts/check.mjs:482`（`SHARED_LAYER_DIRS = ['packages/material/src/core', 'packages/material/src/player']`）· `scripts/check.mjs:543`（`COLOR_SCAN_DIRS = [...SHARED_LAYER_DIRS, 'packages/material/src/tool']`）· `scripts/check.mjs:2047`（API 扫描 `files = SHARED_LAYER_DIRS.flatMap(...)`）· 门禁实测输出逐字印证（「API 禁止项扫描 … core、player；色值 / 线宽扫描 … core、player、tool」）· `AGENTS.md` §4 的标题即「共享层禁止事项（`@material/core` / `@material/player` / `@material/tool`）」· `后台工具实施计划.md:5583-5585`（第 13 条**只**把「色值与线宽」写成共享层全量）。
+· **交叉**：第三十四轮 **AG2** 已登记「`@material/tool` 不在任何依赖门禁的扫描范围内 → 必须在阶段 ⑨ / T24 之前清」→ **至今未清**；本条是它的**同族另一半**（依赖门禁那一半 + 红线 grep 这一半）。
+· **后果**：T24（`@material/tool`：JointHandleOverlay / 左右对调 / 批量翻转 / 8 点覆盖）落地时，写进 `src/tool` 的 `Math.random()` / `performance.now()` / `fetch` **门禁全绿** → §4 红线与 R9（`renderAt` 纯函数）在工具端子路径上**无牙**。
+· **分级理由**：P2 —— 照做会出错且不报错（红线违规静默通过），且**触发条件已排上日程**（T24 是下一批功能）。与 AD4（色值扫描范围被稀释 · P2）同类。
+· **复现方法（我未实测 · 推断）**：往 `packages/material/src/tool/index.ts` 加一行 `const t = performance.now();` → `node scripts/check.mjs` → 门禁 ⑬ 仍通过。
+· **整改**：`scripts/check.mjs` 的 API 扫描范围补上 `src/tool`（或新增 `API_SCAN_DIRS`）；计划 §12.1 第 13 条改成「API 禁止项 **与** 色值 / 线宽的扫描范围都是共享层全量」；同时清 AG2 的依赖门禁那一半。
+
+#### BM3 〔P3〕worker 的阶段计划注释写「`POST /api/materials/{id}/export` 尚未实现」，而该端点已实现
+
+· **证据**：`services/tool-worker/src/tool_worker/stages.py:17`；实现见 `services/tool-api/src/tool_api/app.py:519-546` + `services/tool-api/src/tool_api/repository.py:1103-1140`；计划 `后台工具实施计划.md:5126` 已写「✅ 已实现（T21）」。
+· **后果**：T27 的实施者照这条注释会**重新造一个端点**或以为要新建 → 重复实现 / 口径分叉。**分级**：P3（措辞 / 留痕）。
+
+#### BM4 〔P3〕共享层运行期依赖集合在文档里有两种写法（两个 / 三个），红线写两个、门禁 ⑯ 执行三个
+
+· **证据**：写两个：`AGENTS.md:285` · `实施方案.md:1730` · `README.md:165` · `后台工具实施计划.md:124`；写三个：`README.md:173` · `后台工具实施计划.md:512` / `:5600` · `scripts/check.mjs:712`（`SHARED_LAYER_REGISTERED_DEPENDENCIES = ['three', 'ajv', 'ajv-formats']`）。**README 内部相邻两段自相矛盾**。
+· **说明**：`AGENTS.md` §4 的括注「`ajv-formats` 随 `ajv` 一并引入」在语义上覆盖第三个 → **不是红线违规**；但「红线写两个 / 门禁执行三个」= 口径分叉。**分级**：P3。
+· **整改**：统一措辞（成本最低的路径 = 只统一 `README.md` 与计划两处，不动红线）；若要动红线则按 §11 走 方案 → `AGENTS.md` → `scripts/check.mjs`。
+
+#### BM5 〔P3〕附录 B 的**功能类**任务号勾选与事实之间没有任何守门
+
+· **证据**：`services/tool-api/tests/test_plan_contract.py:236-268` 的前向指针守卫**只覆盖 §6.1 的表**（能核对「指向的任务号未关闭」）；功能类任务号（`后台工具实施计划.md:6305` 的 `T21-B1` · `:6211` 的 `T18-B3` · `:6335` 的 `T27`）**无守门**。
+· **后果**：把 `T21-B1` 勾成 `[x]` 而没接线 → **门禁全绿**，「素材登记 ≠ 已组包」这条缺口会从台账上消失（今天它在 4 处文档里被如实登记，**全靠人工维持**）。**分级**：P3（台账层「登记了 ≠ 会被验」）。
+· **整改**：给功能类任务号补一条与「表」同款的守门（例：`assemble_package` 无生产调用方 → 附录 B 的 `T21-B1` 不许 `[x]`），或在计划附录 B 顶部加一行**机器可读**的「未关闭任务号」清单并由门禁 ⑲ 一并实读。
+
+#### BM6 〔P3〕三份文档头部的「版本 / 状态」指针已过期（会让人按头部得出错误的阶段判断）
+
+· **证据**：`实施方案.md:3-4`（「版本：v1.6（2026-12-09…）」+「状态：…**阶段 ① 施工中**（T01 ~ T05 已落地）」，而实际已到**阶段 ③**，T19 ~ T21 已落地）· `README.md:4`（「同步状态（2026-12-16）」）· `后台工具实施计划.md:3`（「版本：v1.6（2026-12-17…）」）· `AGENTS.md:5-7` 自己写着「⚠️ **不写死版本号**（审计 G4 / H9）：同一处漂移已经发生过三次」。
+· **交叉**：这是 G4 / H9 的**第四次**复发。**分级**：P3。
+· **整改**：三份头部改成**不写死版本号**的指针（例：「当前状态以 `后台工具实施计划.md` 附录 B 的勾选为准」），或至少把「阶段 ① 施工中」改成当前阶段。
+
+#### BM7 〔P3〕`derived.*` 只校验「是包内相对路径」，不校验文件存在 —— 与 BM1 叠加会让「已发布素材的分享物料全部 404」
+
+· **证据**：`packages/material/src/core/read.ts:716-724` + `:441`（只校验是包内相对路径）；fixture 侧已如实登记「不落地这些文件」（`packages/material/fixtures/README.md:59-62`）。
+· **后果**：包可以声明 `derived/landscape.mp4` 而文件不存在 → 播放端 / 发布清单取路径 → 404，**不报错**；叠加 BM1（未组包就能 `published`）→ 已发布素材的分享物料**全部** 404。**分级**：P3。
+· **整改**：**必须落在写入侧**（读侧无 IO 权限，`AGENTS.md` §4 禁 fetch / 持久化）→ 组包（T21-B1）与发布（T28）补存在性校验，规格里写死「读侧不校验存在性，由写入侧保证」。
+
+### 0.76.8 落点表（问题 → 改哪个文件 / 哪一节 / §11 三步顺序）
+
+| # | 级别 | 落点 | §11 顺序 |
+|---|---|---|---|
+| BM1 | P2 | `实施方案.md` §5.4（补 `materials.status` 的合法迁移口径）→ `后台工具实施计划.md` §6.1 → `services/tool-api/src/tool_api/stages.py`（迁移表）+ `repository.py:1197`（调它）+ `tests/test_materials_api.py:107`（去掉把跳级固化的用例） | 规格缺口 → 方案 → 计划 → 代码（**不动 `AGENTS.md`**：§5 规则 5 只要求「必须支持下架」） |
+| BM2 | P2 | `scripts/check.mjs:482/543/2047`（API 扫描范围补 `src/tool`）+ `后台工具实施计划.md` §12.1 第 13 条（口径改成全量）+ 清 AG2 的依赖门禁那一半 | 计划 §12.1 → 代码（`AGENTS.md` §4 已要求全量，**无需改红线**） |
+| BM3 | P3 | `services/tool-worker/src/tool_worker/stages.py:17`（docstring） | 纯注释 |
+| BM4 | P3 | `README.md:165 / :173` + `后台工具实施计划.md:124 / :512 / :5600`（统一措辞）；若动红线则 方案 §4.8 → `AGENTS.md` §4 → `scripts/check.mjs:712` | 建议只统一措辞 |
+| BM5 | P3 | `services/tool-api/tests/test_plan_contract.py`（补功能类任务号守门）或 `后台工具实施计划.md` 附录 B 顶部（机器可读未关闭清单）+ 门禁 ⑲ | 计划 → 代码 |
+| BM6 | P3 | `实施方案.md:3-4` · `README.md:4` · `后台工具实施计划.md:3` | 纯文档头部 |
+| BM7 | P3 | `实施方案.md` §3.2 / §4.2（写死「读侧不校验存在性，写入侧保证」）→ `services/pipeline/src/pipeline/assemble.py`（T21-B1）+ T28 发布脚本 | 方案 → 代码 |
+
+### 0.76.9 本轮**未验证项**（如实登记）
+
+· **未做任何变异探针**（本轮 0 条）→ BM2 是源码级核对 + 门禁输出印证，**未实测**。
+· **前端界面未在浏览器人工看过**（沿用历轮；本轮未新增证据）。
+· **未用真实素材 / MediaPipe 权重**跑过姿态与候选（沿用）→ 门禁 ⑫ 层 2 与 ⑥-c 仍未验证。
+· **未复验进程级并发**（两个真 `tool-worker` 进程）；**未重建**本机真实旧 `workspace/tool.db`。
+· **未逐提交 worktree 比对**（本轮无需要；且按铁律不在主工作树做 detached 切换）。
+· **12 条硬校验**：只核对了「① ~ ⑫ 在 `read.ts` 中逐条有落点 + 判据分型注释与方案一致」，**未逐条**核对两份清单与实现的**措辞级**对应。
+· **AUDIT.md 历史轮次的台账**：只核对了最新一轮（§0.65）自报与本轮实测的一致性 + 附录 B 勾选与代码事实，**未逐轮**复核历史台账。
+
+### 0.76.10 「P3 守门强度」是否已到**边际收益递减** —— 明确判断
+
+**是，已到。** 依据：
+
+· 近十轮的发现**全部**落在「守卫强度 / 措辞 / 留痕」层（AT1 ~ AT6、AU1 ~ AU5、AX / AY / AZ / BA ~ BL 各轮基本同族），**没有一条**是「照做会产出错误数据」；
+· 而本轮**换视角**（跨任务、跨文档、跨阶段）后，在**单棒审计看不到的角落**（`materials.status` 的状态机、`src/tool` 子路径、`derived.*` 的存在性）挖出 **2 条 P2 + 1 条与发布链直接相关的 P3** —— 这些都不是「把已有守卫加硬」，而是「**从没被要求存在的守卫**」；
+· 单棒实施审计的审计对象是「本棒改了什么」，因此**天然看不到**「从没被要求存在的东西」（BM1 的病灶在 T19 落地后没人再动它）→ 这正是全局审计的分工价值，也是「继续逐轮清 P3 守门」收益变低的原因。
+
+→ **建议**：**停止逐轮清 P3 守门强度**；改为「**每批功能开工前做一次定向守卫核对**（只查这批会碰的边界）+ **每若干批做一次全局审计**」。本轮的 BM3 ~ BM7 **不单独开轮**，随下一批功能同批清。
+
+---
+
+## 7BB 给实施方的**最小动作清单**（项目全局审计 · 编号段 `BM`）
+
+1. **先清 BM1**（P2）：给 `materials.status` 补合法迁移表 + `set_material_status` 调它 + `assert_publishable` 补「产物存在」判据（接线前显式登记「未接线 → 不许 `published`」）；**同批改** `test_materials_api.py:107` 那条把 `draft → published` 固化的用例。
+2. **再清 BM2**（P2）：`scripts/check.mjs` 的 API 禁止项扫描范围补 `packages/material/src/tool`；计划 §12.1 第 13 条口径改成「API 禁止项与色值 / 线宽都是共享层全量」；顺带清 AG2 的依赖门禁那一半。
+3. **BM3 ~ BM7 随下一批功能同批清**（不单独开轮）。
+4. **下一批功能建议 = T22 / T24**（编辑台骨架 / `@material/tool`）—— **BM2 必须在 T24 开工前清完**，否则 tool 子路径上的红线无牙。
+
+---
+
+## 附录 ZAH：全局审计实测台账（2026-12-28）
+
+### ZAH.1 环境与范围
+
+· 分支 `feat/t16-formation`；审计开始与结束时 `git status --short` **均为空**；只 commit、未 push。
+· 取证方式：`grep` / `glob` 扫全仓（`packages/` · `services/` · `scripts/` · `schema/` · `tool-web/` · 五份文档），**不只看最近改动**。
+· **未修改任何实现代码 / schema / 生成物 / fixture / 锁文件 / `scripts/check.mjs`**；本轮只写 `AUDIT.md`（纯追加）与计划头部一行指针。
+
+### ZAH.2 门禁实测（审计方自己跑 · 命令与结论）
+
+· `node scripts/check.mjs` → **退出码 0**；常开步骤全部通过；条件启用的两道 skip 并打印原因；**0 失败**。
+· 门禁 ⑬ 的输出逐字记录了扫描范围差异（API：core + player；色值 / 线宽：core + player + tool）→ **BM2 的证据**。
+· 门禁 ⑫ 层 1 通过，且输出里写明「层 1 是机制验证，**不是**已用真实视频验证过手性；层 2 未启用」→ 与文档口径一致。
+· 门禁 ⑲ 实读计划 §12.1（清单 + 机器可读计数行）→ 一致；「待落地 / 无实现步骤的门禁」清单为「（无）」。
+
+### ZAH.3 红线取证（逐条）
+
+| 红线 | 取证 | 结论 |
+|---|---|---|
+| R1 / R2（无 SMPL / 无研究许可权重） | 全仓 `SMPL` / 扩散模型 只命中红线文档与计划的自述（`AGENTS.md:36,39,726,740` · `实施方案.md:86,3397` · `后台工具实施计划.md:826,6067`） | ✅ |
+| R7（包内无音频 / 原始视频） | `packages/material/fixtures/README.md:55` 明写不放；fixture 目录只有 `package.json` / `fixture-meta.json` / `motion/*.bin` | ✅ |
+| R8（包内无渲染参数） | `schema/` 与 4 个 fixture 的 `package.json` 里 `presentation` / 线宽 / 字号 / DPR **0 命中** | ✅ |
+| R9 / R10（纯函数 · 共享渲染器） | `packages/material/src/player/transport.ts:8`（无 `performance.now()` / `Date.now()`）；core / player 的 API 禁止项扫描 0 命中 | ✅（tool 子路径见 BM2） |
+| R16（只监听回环） | `services/tool-api/src/tool_api/config.py:30,36,58` + `tests/test_bind_address.py` | ✅ |
+| §4 共享层禁止事项 | 门禁 ⑬ 逐文件扫描 + 显式豁免 1 条（`core/presentation.ts`，范围由登记表明写） | ✅（范围缺口 = BM2） |
+| §5 许可与法务 | 审核字段必填 + 凭证落 `materials/<id>/license/` + 批量下架原子性 + `license == unknown` 不许发布 | ✅（状态位缺口 = BM1） |
+
+### ZAH.4 与 `AUDIT.md` 既有结论的交叉
+
+| 本轮 | 与既有结论的关系 | 「上一轮为什么没挡住」 |
+|---|---|---|
+| BM1 | **新发现** | 病灶在 T19 落地后**没人再动它**；单棒实施审计的审计对象是「本棒改了什么」→ 天然看不到「从没被要求存在的守卫」 |
+| BM2 | **AG2 未闭环 + 同族另一半**（第三十四轮已登记「`@material/tool` 不在任何依赖门禁的扫描范围内」，当时结论是「阶段 ⑨ / T24 之前清」） | 登记成了**期限型**前置而不是**门禁型**前置 → 没有执行者，拖到 T24 即将开工 |
+| BM3 | **新发现**（措辞与事实不符） | 同 BM1：不在任何一棒的改动范围里 |
+| BM4 | **新发现**（口径分叉） | 「红线写两个 / 门禁执行三个」需要**同时**读红线与门禁源码才能发现 |
+| BM5 | **新发现**（台账层） | 已有守卫只覆盖「表」，**功能类任务号**没人守 |
+| BM6 | **G4 / H9 第四次复发** | 头部指针不在任何门禁的核对范围里（门禁 ⑲ 只实读 §12.1） |
+| BM7 | **新发现**（潜伏风险） | 与 BM1 叠加才显形；单看任一条都像「已登记的边界」 |
+
+### ZAH.5 本轮未做的事（如实）
+
+· 0 条变异探针；未在浏览器看前端；未用真实素材 / MediaPipe 权重；未复验进程级并发；未重建旧库；未逐提交 worktree 比对；未逐轮复核历史台账。
+· 未 push。
