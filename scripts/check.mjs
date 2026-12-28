@@ -327,7 +327,18 @@ const GATE_REGISTRY = [
       '审计 **AF1 · P2**：此前**没有任何门禁读 `dependencies`**（⑮ 只读 `exports`）→' +
       '「共享层只允许依赖 three + @material/core」这条红线在门禁层**没有牙**。' +
       '本门禁核对：① 共享层包的 `dependencies` ⊆ 登记集合 {three, ajv, ajv-formats}（AGENTS.md §4 的白名单口径）；' +
+      '⚠️ **可达图覆盖三个子路径**（审计 **BM2**）：`src/tool` 也进可达图 → 它 import 的第三方包**同样被守**。' +
       '② 共享层源码里**实际 import 的**外部包 ⊆ 已声明的 `dependencies`（漏声明 → 运行时才炸）。',
+  },
+  {
+    no: '⑳',
+    id: 'doc-section-numbers',
+    title: '审计报告段号占用自检（AUDIT.md 的编号不许重名）',
+    state: '常开',
+    steps: ['gate-audit-section-numbers'],
+    note:
+      '审计 **BM5 · P3**：段号是**人工分配**的 → 两轮审计撞号 → 读者按编号找结论会**找到错的那一条**（**不报错**）。' +
+      '本门禁**实读** `AUDIT.md` 的**二级标题** → 按**完整标识**分组核对（`0.70` 与 `0.70.1` **不算撞号**）。',
   },
   {
     no: '⑮',
@@ -366,6 +377,7 @@ const EXPECTED_GATE_IDS = [
   'shared-layer-import-boundary',
   'package-exports-map',
   'shared-layer-dependencies',
+  'doc-section-numbers',
 ];
 
 /**
@@ -473,13 +485,23 @@ function stripJsonComments(text) {
 }
 
 /**
- * 共享层红线扫描的范围。
+ * 共享层的**子路径**（core + player）—— **依赖门禁**的可达图入口用它。
  *
- * ⚠️ **只含 `@material/core` 与 `@material/player`** —— `AGENTS.md` §4 的标题写明
- *    「共享层禁止事项（`@material/core` / `@material/player`）」；`@material/tool` 只在工具端运行
- *    （§4 的「只有工具端才用的分支」放这里），不在这条扫描范围内。
+ * ⚠️ **它不是「红线扫描范围」**：红线扫描的范围见 `API_SCAN_DIRS` / `COLOR_SCAN_DIRS`
+ *    （**共享层全量** · 含 `src/tool` · 审计 BM2）。
  */
 const SHARED_LAYER_DIRS = ['packages/material/src/core', 'packages/material/src/player'];
+
+/**
+ * **API 禁止项**的扫描范围 = **共享层全量**（core + player + **tool**）—— 审计 **BM2** · P2。
+ *
+ * ⚠️ **为什么必须含 `src/tool`**：`AGENTS.md` §4 的标题就是「共享层禁止事项
+ *    （`@material/core` / `@material/player` / **`@material/tool`**）」→ **清单的适用范围 = 三个子路径**；
+ *    `fetch` / `localStorage` / `Math.random` / `performance.now` / 读时钟这一组
+ *    **对 tool 同样成立**（工具端 UI 的颜色与数据**都由宿主注入**）。
+ * → 门禁 ⑬ 的**两组扫描**（API 禁止项 + 色值 / 线宽）现在**范围一致**。
+ */
+const API_SCAN_DIRS = [...SHARED_LAYER_DIRS, 'packages/material/src/tool'];
 
 /**
  * 共享层禁止项（`AGENTS.md` §4 的清单；计划 §12.1 第 13 条的落地）。
@@ -536,11 +558,11 @@ const HARDCODED_LINE_WIDTH_RULES = [
  * → 扫描范围改为**共享层全量**（core + player + **tool**）；
  *   唯一允许含色值的地方是**登记在案**的调色板文件（见 `COLOR_EXEMPTIONS`）。
  *
- * ⚠️ **与 API 禁止项的扫描范围不同**：`fetch` / `localStorage` 那组只扫 core + player ——
- *   `@material/tool` 是**工具端编辑器**（它本来就要跟本地 API 说话），
- *   而 `AGENTS.md` §4 的标题也只写了 `@material/core` / `@material/player`。
+ * ⚠️ **与 API 禁止项的扫描范围一致**（审计 **BM2** · P2 · 2026-12-28）：
+ *   原先那句「`fetch` / `localStorage` 那组只扫 core + player」**与 `AGENTS.md` §4 不符**
+ *   —— §4 的标题与清单都覆盖 `@material/tool` → **两组扫描现在范围相同**。
  */
-const COLOR_SCAN_DIRS = [...SHARED_LAYER_DIRS, 'packages/material/src/tool'];
+const COLOR_SCAN_DIRS = API_SCAN_DIRS;
 
 /**
  * **硬编码色值 / 线宽的显式豁免登记表**（审计 AD4 · P2 · 落点方案 1「共享层全量 + 登记制豁免」）。
@@ -674,6 +696,9 @@ const TEST_BASELINE_PATH = join(ROOT, 'scripts', 'gate-baseline.json');
  * ⚠️ 原先那句「与计划 §12.1 一致」是**硬编码的字面量** → 自检不读计划 → 改了计划它照旧说「一致」。
  */
 const PLAN_DOC_PATH = join(ROOT, '后台工具实施计划.md');
+
+/** 审计报告（**段号自检**要实读它 · 审计 BM5）。 */
+const AUDIT_DOC_PATH = join(ROOT, 'AUDIT.md');
 
 /** 无 ajv 的 core 入口（产品端 / player 唯一准许 import 的那个）。 */
 const CORE_MODEL_ENTRY = 'packages/material/src/core/model.ts';
@@ -2044,7 +2069,7 @@ function stepSharedLayerRedLines() {
     exemptionScopes.set(exemption.file, scope);
   }
 
-  const files = SHARED_LAYER_DIRS.flatMap((dir) => collectTsFiles(dir));
+  const files = API_SCAN_DIRS.flatMap((dir) => collectTsFiles(dir));
   // ⚠️ **色值 / 线宽的扫描范围是共享层全量**（审计 AD4 · P2）—— 含 `@material/tool`。
   const colorFiles = COLOR_SCAN_DIRS.filter((dir) => existsSync(join(ROOT, dir))).flatMap((dir) =>
     collectTsFiles(dir),
@@ -2144,7 +2169,7 @@ function stepSharedLayerRedLines() {
   return {
     status: 'pass',
     detail:
-      `共享层未出现红线禁止项（API 禁止项扫描 ${files.length} 个文件：${SHARED_LAYER_DIRS.join('、')}；` +
+      `共享层未出现红线禁止项（API 禁止项扫描 ${files.length} 个文件：${API_SCAN_DIRS.join('、')}；` +
       `色值 / 线宽扫描 ${colorFiles.length} 个文件：${COLOR_SCAN_DIRS.join('、')}；` +
       `显式豁免 ${COLOR_EXEMPTIONS.length} 条（范围由登记表明写）：` +
       `${COLOR_EXEMPTIONS.map((item) => item.file).join('、') || '（无）'}）。`,
@@ -2880,7 +2905,13 @@ function stepSharedLayerDependencies() {
 
   const workspacePackages = loadWorkspacePackages();
   const workspacePackageNames = new Set(workspacePackages.map((pkg) => pkg.name));
-  const entries = [CORE_INDEX_ENTRY, 'packages/material/src/player/index.ts'];
+  // ⚠️ **三个子路径都要进可达图**（审计 **BM2** · AG2 的另一半）：
+  //   `src/tool` 原先**不在**扫描范围内 → 它 import 的第三方包**无人守**。
+  const entries = [
+    CORE_INDEX_ENTRY,
+    'packages/material/src/player/index.ts',
+    'packages/material/src/tool/index.ts',
+  ];
   const imported = new Set();
   for (const entry of entries) {
     if (!existsSync(join(ROOT, entry))) continue;
@@ -3136,6 +3167,74 @@ function readPlanGateSection() {
     },
   };
 }
+/**
+ * 从一个标题里抽出它的**段号标识**（抽不出 → `null`）。
+ *
+ * 📌 **三族**（与 `AUDIT.md` 实际的编号写法一致）：
+ *   · `§0.82` / `0.70.1` / `4.0T` —— 「轮次号 + 子编号」族；
+ *   · `7BB` / `6X` —— 「单字母族」（台账 / 实施记录）；
+ *   · `附录 ZAH` / `附录 W.1` —— 「附录族」。
+ *
+ * ⚠️ **按「完整标识」分组**（审计 BM5）：`0.70` 与 `0.70.1`、`附录 W` 与 `附录 W.1`
+ *   是**不同的标识** → **不算撞号**（否则这道门禁会误报历史内容）。
+ *
+ * @param {string} heading 标题正文（**不含** `## ` 前缀）
+ * @returns {string | null} 标识（没有编号 → `null`）
+ */
+function auditSectionIdentifier(heading) {
+  const match =
+    /^(?:§\s*)?((?:\d+\.\d+(?:\.\d+)*[A-Z]*)|(?:\d[A-Z]+)|(?:附录\s+[A-Z]+\d*(?:\.\d+)*))/.exec(
+      heading,
+    );
+  if (match === null) return null;
+  return match[1].replace(/\s+/g, '');
+}
+
+/**
+ * **审计报告的段号 / 编号占用自检**（审计 **BM5** · P3 · 门禁 ⑳）。
+ *
+ * ⚠️ **为什么要有这道门禁**：`AUDIT.md` 的段号（`§0.x` / `7xx` / `附录 XX`）是**人工分配**的
+ *   → 两轮审计撞号 → 读者按编号找结论会**找到错的那一条**（**不报错**）。
+ *   → 本门禁**实读** `AUDIT.md` 的**二级标题** → **标识不许重名**。
+ *
+ * ⚠️ **只认二级标题**（`## `）：三级标题是**子标题**（`### 0.70.1`）→ 由父标题的标识统领。
+ *
+ * @returns {StepResult}
+ */
+function stepAuditSectionNumbers() {
+  let raw;
+  try {
+    raw = readFileSync(AUDIT_DOC_PATH, 'utf8');
+  } catch (error) {
+    return {
+      status: 'fail',
+      detail: '读不到 ' + AUDIT_DOC_PATH + ' —— 无法核对段号占用：' + String(error),
+    };
+  }
+  const lines = raw.split(/\r?\n/);
+  const seen = new Map();
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = /^##\s+(.*)$/.exec(lines[index]);
+    if (match === null) continue;
+    const identifier = auditSectionIdentifier(match[1]);
+    if (identifier === null) continue;
+    const previous = seen.get(identifier);
+    if (previous !== undefined) {
+      return {
+        status: 'fail',
+        detail:
+          `AUDIT.md 的段号「${identifier}」重名（第 ${previous} 行与第 ${index + 1} 行）—— ` +
+          '**编号不许重名**（审计 BM5）：读者按编号找结论会**找到错的那一条**，且**不报错**。',
+      };
+    }
+    seen.set(identifier, index + 1);
+  }
+  return {
+    status: 'pass',
+    detail:
+      `AUDIT.md 的段号占用无重名（核对 ${seen.size} 个带编号的二级标题；按**完整标识**分组）。`,
+  };
+}
 /** @type {{ id: string, title: string, run: () => StepResult }} */
 const STEPS = [
   { id: 'env', title: '环境准备（uv sync --all-packages --locked）', run: stepEnvSync },
@@ -3160,6 +3259,11 @@ const STEPS = [
   { id: 'gate-exports-map', title: '门禁 ⑮ 包 exports 映射完整性', run: stepExportsMap },
   { id: 'gate-dependencies', title: '门禁 ⑯ 共享层运行期依赖清单', run: stepSharedLayerDependencies },
   { id: 'gate-registry', title: '门禁清单完整性自检（实读计划 §12.1）', run: stepGateRegistry },
+  {
+    id: 'gate-audit-section-numbers',
+    title: '门禁 ⑳ 审计报告段号占用自检（AUDIT.md 的编号不许重名）',
+    run: stepAuditSectionNumbers,
+  },
 ];
 
 const ICONS = { pass: '[通过]', skip: '[跳过]', fail: '[失败]' };

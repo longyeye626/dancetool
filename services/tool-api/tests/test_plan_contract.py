@@ -19,8 +19,10 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import sqlite3
+import tempfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -645,3 +647,145 @@ def test_the_stage_rotation_defaults_to_zero(
     response = client.post("/api/materials", json=material_payload)
     assert response.status_code == 201, response.text
     assert response.json()["stage_rotation"] == 0.0
+
+
+# ── 附录 B 的**功能类任务号**守卫（审计 **BM5** · P3）────────────────────────────
+
+#: **功能类任务号**（**没有代码事实就不许勾成 `[x]`**）。
+#:
+#: ⚠️ **为什么单独登记**：前向指针守卫只覆盖「**表**」这一类 → **功能类**的勾选与事实之间
+#: → **没有任何守门** → 勾成 `[x]` 而没实现 → **门禁全绿**、台账却写着「已完成」
+#: → 「素材登记 ≠ 已组包」这类缺口会**从台账上消失**（审计 **BM5** 的原话）。
+FUNCTIONAL_TASK_IDS: tuple[str, ...] = ("T18-B3", "T20-B1", "T21-B1", "T24", "T27")
+
+
+def _appendix_b_marks() -> tuple[set[str], set[str]]:
+    """附录 B 的**已关闭**（`[x]`）与**未关闭**（`[ ]` / `[~]`）任务号。
+
+    :returns: (已关闭集合, 未关闭集合)
+    """
+    text = _plan_text()
+    finished = {m.group(1) for m in re.finditer(r"^\[x\] (T[0-9A-Za-z-]+)", text, re.M)}
+    unfinished = {m.group(1) for m in re.finditer(r"^\[(?: |~)\] (T[0-9A-Za-z-]+)", text, re.M)}
+    return finished, unfinished
+
+
+def _declared_unfinished_tasks() -> set[str]:
+    """计划里**机器可读**的「未关闭任务号」清单（审计 **BM5**）。
+
+    :returns: 声明的未关闭任务号集合
+    """
+    match = re.search(r"<!--\s*未关闭任务号（机器可读[^>]*?：([^>]*?)-->", _plan_text())
+    assert match is not None, (
+        "计划附录 B 顶部必须有「未关闭任务号（机器可读 …）：… -->」那一行（审计 BM5）"
+    )
+    return {item.strip() for item in match.group(1).split(",") if item.strip()}
+
+
+def _candidates_emit_point_part_and_sections() -> bool:
+    """`candidates.py` 的**运行期代码**里有没有 `point_part` / `sections` 这两个键。
+
+    ⚠️ **只认属性名 / 关键字名**（AST）→ **注释与文档字符串不算**（它们提到过这两个词）。
+    """
+    source = (REPO_ROOT / "services" / "pipeline" / "src" / "pipeline" / "candidates.py").read_text(
+        encoding="utf-8"
+    )
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.keyword) and node.arg is not None:
+            names.add(node.arg)
+    return {"point_part", "sections"} <= names
+
+
+def _job_files_table_exists() -> bool:
+    """`job_files` 表建了没有（`T20-B1` 的另一半）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "tool.db"
+        db.init_db(db_path)
+        with db.session(db_path) as connection:
+            rows = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'job_files'"
+            ).fetchall()
+    return len(rows) == 1
+
+
+def _has_production_caller_of_assemble_package() -> bool:
+    """**`assemble_package` 在生产代码里有没有调用方**（组包有没有接线）。"""
+    for path in sorted((REPO_ROOT / "services").rglob("*.py")):
+        if "tests" in path.parts or path.name == "assemble.py":
+            continue
+        if "assemble_package" in path.read_text(encoding="utf-8"):
+            return True
+    return False
+
+
+def _tool_layer_is_not_a_shell() -> bool:
+    """`@material/tool` 的入口是不是**空壳**（只有 `export {};`）。"""
+    source = (REPO_ROOT / "packages" / "material" / "src" / "tool" / "index.ts").read_text(
+        encoding="utf-8"
+    )
+    code = re.sub(r"/\*[\s\S]*?\*/", "", source)
+    code = re.sub(r"//[^\n]*", "", code)
+    lines = [line.strip() for line in code.splitlines() if line.strip()]
+    return any(line != "export {};" for line in lines)
+
+
+def _export_handler_is_implemented() -> bool:
+    """导出的**处理器**是不是还抛 `StageNotImplementedError`（`T27`）。"""
+    source = (
+        REPO_ROOT / "services" / "tool-worker" / "src" / "tool_worker" / "handlers.py"
+    ).read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.FunctionDef) and node.name == "handle_export":
+            segment = ast.get_source_segment(source, node) or ""
+            return "StageNotImplementedError" not in segment
+    return False
+
+
+def _code_fact_holds(task_id: str) -> bool:
+    """某个功能类任务号的**代码事实**是不是成立。
+
+    :param task_id: 任务号
+    :returns: 事实成立 → `True`
+    """
+    facts: dict[str, bool] = {
+        "T18-B3": _candidates_emit_point_part_and_sections(),
+        "T20-B1": _job_files_table_exists(),
+        "T21-B1": _has_production_caller_of_assemble_package(),
+        "T24": _tool_layer_is_not_a_shell(),
+        "T27": _export_handler_is_implemented(),
+    }
+    return facts[task_id]
+
+
+def test_a_functional_task_cannot_be_checked_off_without_the_code_fact() -> None:
+    """**功能类任务号**勾成 `[x]` → **必须**有代码事实支撑（审计 **BM5** · P3）。
+
+    ⚠️ **反例**：把附录 B 的 `T21-B1` 勾成 `[x]` 而**不接线**
+    → 台账说「已组包」、代码里**没有生产调用方** → 本用例**红**。
+    """
+    finished, _ = _appendix_b_marks()
+    for task_id in FUNCTIONAL_TASK_IDS:
+        if task_id not in finished:
+            continue
+        assert _code_fact_holds(task_id), (
+            f"附录 B 把 {task_id} 勾成 `[x]`，但**代码事实不成立**"
+            "（审计 BM5：台账的勾选必须与代码事实一致 —— 否则门禁全绿而台账说谎）"
+        )
+
+
+def test_the_machine_readable_unfinished_task_list_matches_the_appendix_b_marks() -> None:
+    """**机器可读的「未关闭任务号清单」** ↔ 附录 B 的实际标记**必须一致**（审计 **BM5**）。
+
+    ⚠️ **为什么要有这一份清单**：未关闭的任务号**散落在**附录 B 的正文里
+    → 「还欠什么」只有人能读出来 → 机器读不出来 → 缺口会**静默**留在台账上。
+    → 现在它是**一行机器可读**的登记 → 与实际标记**双向**核对。
+    """
+    declared = _declared_unfinished_tasks()
+    _, unfinished = _appendix_b_marks()
+    assert declared == unfinished, (
+        "计划附录 B 顶部的「未关闭任务号（机器可读 …）」清单与附录 B 的实际标记不一致："
+        f"声明 {sorted(declared)} vs 实际 {sorted(unfinished)}（审计 BM5）"
+    )
