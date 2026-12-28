@@ -294,14 +294,19 @@ const GATE_REGISTRY = [
     no: '⑬',
     id: 'shared-layer-redlines',
     title:
-      '共享层红线 grep（fetch / localStorage / Math.random / performance.now / Date.now / 硬编码色值 / 硬编码线宽）',
+      '共享层红线 grep（fetch / localStorage / Math.random / performance.now / Date.now / 硬编码色值 / 硬编码线宽 / 宿主判定）',
     state: '常开',
     steps: ['gate-redlines'],
     note:
       '必须**先剥注释再匹配**，否则会误报共享层自己的红线注释（审计 J4）—— 复用 stripCommentsAndStrings().' +
       '⚠️ **色值 / 线宽的扫描范围 = 共享层全量**（core + player + tool；审计 AD4 · P2 ——' +
       '调色板搬进 core 之后，只扫 player 会让红线的**唯一数据源**失去守门）；' +
-      '豁免走**显式登记表**（默认不豁免；豁免范围限定到声明块内，登记在 scripts/check.mjs 的 COLOR_EXEMPTIONS）。',
+      '豁免走**显式登记表**（默认不豁免；豁免范围限定到声明块内，登记在 scripts/check.mjs 的 COLOR_EXEMPTIONS）。' +
+      '⚠️ **宿主判定禁令**（审计 **BM9 · P2** —— `AGENTS.md` §4「判断当前是工具端还是产品端」' +
+      '此前**无守门**）：三类形态（宿主标志位 / 宿主环境 / 标识符层面的判定 / 宿主取值分支）' +
+      '+ 工具端专属分支（JointHandle 之类）；**读宿主的通道三个子路径都不许有**，' +
+      '**工具端专属分支只在 core / player 判**（`@material/tool` 本身就是工具端专用代码 → 那儿合法）；' +
+      '**自带反例用例**（含负控制）→ 判据被改弱当场红。',
   },
   {
     no: '⑭',
@@ -504,10 +509,30 @@ const SHARED_LAYER_DIRS = ['packages/material/src/core', 'packages/material/src/
 const API_SCAN_DIRS = [...SHARED_LAYER_DIRS, 'packages/material/src/tool'];
 
 /**
+ * 共享层的**工具端子路径**（`@material/tool`）—— 「工具端专属」规则的**适用范围**判定用。
+ */
+const TOOL_SUBDIR = 'packages/material/src/tool/';
+
+/**
  * 共享层禁止项（`AGENTS.md` §4 的清单；计划 §12.1 第 13 条的落地）。
  *
  * ⚠️ 每条都**先剥注释与字符串**再匹配 —— 否则共享层自己的红线注释会被当成违规
  *    （审计 J4：naive grep 必然在红线注释上误报）。
+ *
+ * ⚠️ **`scope`（审计 `**BM9` · P2 · 2026-12-28**）** —— 「共享层按宿主分叉」与
+ *    「`@material/tool` 自身的工具端专用代码」**不是一回事** → 规则分**两档**：
+ *   · `'all'`（缺省）—— **三个子路径都适用**（core + player + tool）；
+ *   · `'shared-only'` —— **只对 core / player 适用**；`src/tool` **不适用**
+ *     （`@material/tool` **本身就是工具端专用代码** → 它里面出现工具端专属分支**合法**）。
+ *   → 判据的落点：**共享层不许「按宿主分叉」**（core / player 里不许有）；
+ *     而**读宿主的通道**（宿主标志位 / 宿主环境）**三个子路径都不许有**
+ *     （连 `src/tool` 也不许问「我是不是工具端」—— 它**就是**工具端）。
+ *
+ * ⚠️ **`mode`（审计 `**BM9`**）** —— 判据里带**字符串字面量**的规则（宿主取值分支）
+ *    必须在**保留字符串**的模式下扫（`mode: 'strings'`）；其余规则在**剥掉字符串**的
+ *    模式下扫（写在字符串里的 `'fetch'` 是**数据**，不是调用）。
+ *
+ * ⚠️ **`group: 'host'`** = 属「宿主判定」这一族 → 可被 `SHARED_LAYER_HOST_EXEMPTIONS` 豁免。
  */
 const SHARED_LAYER_FORBIDDEN = [
   { re: /\bfetch\s*\(/, label: 'fetch(...)', rule: '数据由宿主注入' },
@@ -521,7 +546,130 @@ const SHARED_LAYER_FORBIDDEN = [
   { re: /\bperformance\s*\.\s*now\b/, label: 'performance.now()', rule: '时钟由宿主注入' },
   { re: /\bDate\s*\.\s*now\b/, label: 'Date.now()', rule: '禁止读系统时间' },
   { re: /\bnew\s+Date\s*\(\s*\)/, label: 'new Date()（无参）', rule: '禁止读系统时间' },
+
+  // —— 「判断当前是工具端还是产品端」（审计 **BM9 · P2**）——
+  {
+    re: /\b__[A-Z0-9_]*(?:TOOL|PRODUCT|HOST|EDITOR|PLAYER|WEB)[A-Z0-9_]*\b/,
+    label: '宿主标志位（__IS_TOOL__ / __IS_PRODUCT__ 之类）',
+    rule: '共享层不许判断当前是工具端还是产品端（AGENTS.md §4 / R10）',
+    group: 'host',
+  },
+  {
+    re: /\b(?:HOST|RUNTIME|APP|IMPL|ENV)_(?:KIND|TYPE|MODE)\w*/,
+    label: '宿主种类标志位（HOST_KIND / RUNTIME_MODE 之类）',
+    rule: '共享层不许判断当前是工具端还是产品端（AGENTS.md §4 / R10）',
+    group: 'host',
+  },
+  {
+    re: /\bimport\s*\.\s*meta\s*\.\s*env\b/,
+    label: 'import.meta.env（构建期宿主环境）',
+    rule: '共享层不许读宿主环境（构建期分叉 = 静默分叉）',
+    group: 'host',
+  },
+  {
+    re: /\bprocess\s*\.\s*env\b/,
+    label: 'process.env（宿主环境变量）',
+    rule: '共享层不许读宿主环境（构建期分叉 = 静默分叉）',
+    group: 'host',
+  },
+  {
+    re: /\b(?:is|has)(?:Tool|Product)(?:Host|Mode)?\b/,
+    label: '宿主判定标识符（isTool / isProduct 之类）',
+    rule: '共享层不许判断当前是工具端还是产品端（AGENTS.md §4 / R10）',
+    scope: 'shared-only',
+    group: 'host',
+  },
+  {
+    re: /\b(?:host|runtime|impl)(?:Kind|Type|Mode)\b/,
+    label: '宿主种类标识符（hostKind / runtimeKind 之类）',
+    rule: '共享层不许判断当前是工具端还是产品端（AGENTS.md §4 / R10）',
+    scope: 'shared-only',
+    group: 'host',
+  },
+  {
+    re: /\b(?:joint|marker)handle\w*/i,
+    label: '工具端专属 handle（JointHandle / MarkerHandle 之类）',
+    rule: '只有工具端才用的分支一律放 @material/tool（AGENTS.md §4）',
+    scope: 'shared-only',
+    group: 'host',
+  },
+  {
+    re: /\btoolOnly\w*/i,
+    label: '工具端专属分支标记（toolOnly 之类）',
+    rule: '只有工具端才用的分支一律放 @material/tool（AGENTS.md §4）',
+    scope: 'shared-only',
+    group: 'host',
+  },
+  {
+    re: /\b(?:host|env|runtime|impl|app|target|origin|surface|channel)\w*\s*(?:===|!==|==|!=)\s*['"](?:tool|product|editor|web|player)['"]/i,
+    label: '宿主取值分支（host === "tool" 之类）',
+    rule: '共享层不许按宿主取值走不同路径（AGENTS.md §4 / R10）',
+    scope: 'shared-only',
+    mode: 'strings',
+    group: 'host',
+  },
+  {
+    re: /\b['"](?:tool|product|editor|web|player)['"]\s*(?:===|!==|==|!=)\s*\b(?:host|env|runtime|impl|app|target|origin|surface|channel)\w*/i,
+    label: '宿主取值分支（"tool" === host 之类）',
+    rule: '共享层不许按宿主取值走不同路径（AGENTS.md §4 / R10）',
+    scope: 'shared-only',
+    mode: 'strings',
+    group: 'host',
+  },
 ];
+
+/**
+ * 判断某条禁止项规则**是否适用于**这个文件。
+ *
+ * ⚠️ **口径**（审计 **BM9 · P2 · 2026-12-28**）：
+ *   · `scope: 'all'`（缺省）—— **三个子路径都适用**（含 `src/tool`）：
+ *     「读宿主的通道」（宿主标志位 / 宿主环境）在**任何一个**共享层子路径里都不许有
+ *     —— 连 `src/tool` 也不许问「我是不是工具端」（它**就是**工具端）；
+ *   · `scope: 'shared-only'` —— **只对 core / player 适用**：
+ *     `@material/tool` **本身就是工具端专用代码** → 它里面出现「工具端专属分支 /
+ *     工具端专属 handle / 宿主判定标识符」**合法**（那不是「共享层按宿主分叉」）。
+ *
+ * @param {{ scope?: string }} rule 规则
+ * @param {string} file 相对仓库根的文件路径
+ * @returns {boolean} 是否适用
+ */
+function ruleAppliesToFile(rule, file) {
+  if (rule.scope === 'shared-only') return !file.startsWith(TOOL_SUBDIR);
+  return true;
+}
+
+/**
+ * 在一段源码里找**共享层禁止项**的命中。
+ *
+ * ⚠️ **判据不能绑死在磁盘文件上**（审计 **AF1 · P2** 的同款要求）→ 反例用例
+ *    可以直接喂**合成源码**（不落盘）→ 规则被改弱时门禁当场变红。
+ *
+ * @param {string} raw 源码原文
+ * @param {string} file 相对仓库根的文件路径（判定规则的适用范围）
+ * @param {{ startLine?: number }} [options] `startLine` = 源码第一行的**绝对行号**（1 起）
+ * @returns {{ line: number, label: string, rule: string, group?: string }[]} 命中
+ */
+function findForbiddenHits(raw, file, options = {}) {
+  const startLine = options.startLine ?? 1;
+  const code = stripCommentsAndStrings(raw);
+  const codeWithStrings = stripCommentsAndStrings(raw, { keepStrings: true });
+  const hits = [];
+  for (const rule of SHARED_LAYER_FORBIDDEN) {
+    if (!ruleAppliesToFile(rule, file)) continue;
+    const text = rule.mode === 'strings' ? codeWithStrings : code;
+    const lines = text.split(/\r?\n/);
+    lines.forEach((line, index) => {
+      if (!rule.re.test(line)) return;
+      hits.push({
+        line: startLine + index,
+        label: rule.label,
+        rule: rule.rule,
+        group: rule.group,
+      });
+    });
+  }
+  return hits;
+}
 
 /**
  * 硬编码色值（只扫 `@material/player`）—— 颜色必须来自 `resolvePresentation`（R8 / 计划 §4.5）。
@@ -591,18 +739,36 @@ const COLOR_EXEMPTIONS = [
 ];
 
 /**
- * 校验豁免登记表（审计 **AE1 / AE3**）—— **缺字段 / 空理由 → 判红**。
+ * **「宿主判定」类禁止项的显式豁免登记表**（审计 **BM9 · P2 · 2026-12-28**）。
+ *
+ * ⚠️ **为什么要有它**：红线不是「绝对不许写某段代码」，而是「**不许出现某种行为**」。
+ *    共享层若真的需要**宿主注入的能力**（而不是**判断宿主**），正确写法是**依赖注入**
+ *    （宿主把能力传进来）—— 那**不触发**本表任何规则；万一出现**确实无法表达**的例外，
+ *    就**登记在案**（带理由 + 起止标记），而不是把禁令改成「不许有」。
+ * ⚠️ **默认不豁免**：没登记在这个表里的文件**一律**判红。
+ * ⚠️ **字段口径与 `COLOR_EXEMPTIONS` 同款**：`file` / `reason` / `scopeStart` / `scopeEnd`
+ *    —— 缺字段 / 空理由 / 找不到标记 → **门禁 ⑬ 判红**（fail-closed）。
+ *
+ * 📌 **当前为空**（共享层里**没有**任何宿主判定代码 —— 这是 2026-12-28 的实测事实，
+ *    不是「还没来得及写」）。
+ */
+const SHARED_LAYER_HOST_EXEMPTIONS = [];
+
+/**
+ * 校验一张豁免登记表（审计 **AE1 / AE3**）—— **缺字段 / 空理由 → 判红**。
  *
  * ⚠️ 旧实现里 `scopeMarker` 缺省 = **整文件豁免**（一行改动就让门禁变松，且 diff 上看不出异常）；
  *   `reason` 更是**完全不被校验**（「必须带理由」只是注释里的说法）。
  * → 现在两条都在**登记表加载时**判红。
  *
+ * @param {Array<{ file?: string, reason?: string, scopeStart?: string, scopeEnd?: string }>} registry 登记表
+ * @param {string} label 登记表的**名字**（出现在错误信息里）
  * @returns {string[]} 不合法项（空数组 = 合法）
  */
-function validateColorExemptions() {
+function validateExemptionRegistry(registry, label) {
   const problems = [];
-  for (const [index, exemption] of COLOR_EXEMPTIONS.entries()) {
-    const where = `COLOR_EXEMPTIONS[${index}]`;
+  for (const [index, exemption] of registry.entries()) {
+    const where = `${label}[${index}]`;
     if (typeof exemption.file !== 'string' || exemption.file.trim() === '') {
       problems.push(`${where} 缺 \`file\``);
       continue;
@@ -619,6 +785,43 @@ function validateColorExemptions() {
     }
   }
   return problems;
+}
+
+/**
+ * 把一张豁免登记表解析成**行号范围**（每个文件一条）。
+ *
+ * ⚠️ **fail-closed**（审计 **AE2 · P2**）：登记的文件不存在 / 找不到起止标记 → **判红**
+ *    （不得退化成「整文件豁免」= 红线被无声绕开）。
+ *
+ * @param {Array<{ file: string, scopeStart: string, scopeEnd: string }>} registry 登记表
+ * @param {string} label 登记表的**名字**（出现在错误信息里）
+ * @returns {{ ok: true, scopes: Map<string, { start: number, end: number }> } | { ok: false, detail: string }}
+ */
+function buildExemptionScopes(registry, label) {
+  const scopes = new Map();
+  for (const exemption of registry) {
+    const target = join(ROOT, exemption.file);
+    if (!existsSync(target)) {
+      return {
+        ok: false,
+        detail:
+          `豁免登记的文件不存在：${exemption.file} —— 登记表与事实不符${label}` +
+          '（删文件却留着登记 → 门禁照样绿）。',
+      };
+    }
+    const lines = readFileSync(target, 'utf8').split(/\r?\n/);
+    const scope = resolveExemptionScope(lines, exemption);
+    if (!scope.ok) {
+      return {
+        ok: false,
+        detail:
+          `豁免范围写坏了：${exemption.file} —— ${scope.error}。` +
+          '**豁免写坏了 ≠ 豁免放宽了**：必须判红（审计 AE2）。',
+      };
+    }
+    scopes.set(exemption.file, scope);
+  }
+  return { ok: true, scopes };
 }
 
 /**
@@ -2018,6 +2221,99 @@ function extractDocPackageExample() {
 }
 
 /**
+ * **「宿主判定」禁令的反例用例**（审计 **BM9 · P2 · 2026-12-28**）——
+ * 规则必须**真的挡住**下面几种写法。
+ *
+ * ⚠️ 它们**每次跑门禁都会执行** → 判据被改弱（哪怕只删掉一条分支）→ **门禁当场变红**。
+ * ⚠️ 探针**不落盘**（喂**合成源码**）→ 不污染共享层，也不影响类型检查与单测。
+ * ⚠️ 每条反例都标了 `expectLabel` → **必须由它自己那条规则抓住**
+ *    （否则「被别的规则顺手抓住」会掩盖「这一条规则被改弱了」）。
+ *
+ * 📌 **三类形态**（审计 **BM9** 点名的）：① **宿主标志位 / 宿主环境读取**
+ *    （`__IS_TOOL__` / `import.meta.env` / `process.env`）·
+ *    ② **标识符层面的判定**（`isTool` / `hostKind` / `runtimeKind`）·
+ *    ③ **宿主分支**（按宿主取值走不同路径 · `host === 'tool'`）。
+ * 📌 **负控制**同样重要：红线**注释**、**字符串**里的 `isTool`、
+ *    `@material/tool` 子路径里的 `JointHandle`（**合法**）、`isTooling`（普通标识符）
+ *    **都不许**被误报。
+ */
+const HOST_DISCRIMINATION_PROBES = [
+  {
+    label: '① 宿主标志位读取（globalThis.__IS_TOOL__）',
+    file: 'packages/material/src/core/model.ts',
+    source: 'const __isTool = (globalThis as { __IS_TOOL__?: boolean }).__IS_TOOL__ === true;\n',
+    expectBlocked: true,
+    expectLabel: '宿主标志位（__IS_TOOL__ / __IS_PRODUCT__ 之类）',
+  },
+  {
+    label: '① 宿主环境读取（import.meta.env）',
+    file: 'packages/material/src/player/player.ts',
+    source: 'const mode = import.meta.env.MODE;\n',
+    expectBlocked: true,
+    expectLabel: 'import.meta.env（构建期宿主环境）',
+  },
+  {
+    label: '① 宿主环境读取（process.env）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: 'const mode = process.env.DANCETOOL_MODE;\n',
+    expectBlocked: true,
+    expectLabel: 'process.env（宿主环境变量）',
+  },
+  {
+    label: '② 标识符层面的宿主判定（isTool）',
+    file: 'packages/material/src/core/model.ts',
+    source: 'if (isTool) {\n  renderToolOnly();\n}\n',
+    expectBlocked: true,
+    expectLabel: '宿主判定标识符（isTool / isProduct 之类）',
+  },
+  {
+    label: '② 标识符层面的宿主判定（hostKind）',
+    file: 'packages/material/src/player/scene.ts',
+    source: 'const kind = hostKind;\n',
+    expectBlocked: true,
+    expectLabel: '宿主种类标识符（hostKind / runtimeKind 之类）',
+  },
+  {
+    label: '③ 宿主分支（按宿主取值走不同路径）',
+    file: 'packages/material/src/player/player.ts',
+    source: "const label = host === 'tool' ? 'tool' : 'product';\n",
+    expectBlocked: true,
+    expectLabel: '宿主取值分支（host === "tool" 之类）',
+  },
+  {
+    label: '工具端专属 handle 出现在 core（JointHandle）',
+    file: 'packages/material/src/core/model.ts',
+    source: 'export type Handle = JointHandle;\n',
+    expectBlocked: true,
+    expectLabel: '工具端专属 handle（JointHandle / MarkerHandle 之类）',
+  },
+  {
+    label: '负控制：红线注释里提到宿主判定',
+    file: 'packages/material/src/core/model.ts',
+    source: '// 共享层不许判断当前是工具端还是产品端\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：字符串里的 isTool',
+    file: 'packages/material/src/core/model.ts',
+    source: "const label = 'isTool';\n",
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：@material/tool 子路径里的 JointHandle（合法）',
+    file: 'packages/material/src/tool/index.ts',
+    source: 'export interface JointHandle {\n  id: string;\n}\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通标识符 isTooling',
+    file: 'packages/material/src/core/model.ts',
+    source: 'const isTooling = true;\n',
+    expectBlocked: false,
+  },
+];
+
+/**
  * 门禁 ⑬ 共享层红线 grep（`AGENTS.md` §4）。
  *
  * ⚠️ **先剥注释与字符串再匹配** —— 否则共享层自己的红线注释会被当成违规（审计 J4：
@@ -2034,40 +2330,31 @@ function extractDocPackageExample() {
 function stepSharedLayerRedLines() {
   // ⚠️ **豁免登记表先校验**（审计 AE1 / AE3）：缺字段 / 空理由 → **判红**。
   //    （旧实现：`scopeMarker` 缺省 = 整文件豁免；`reason` 完全不被校验。）
-  const registryProblems = validateColorExemptions();
+  //    两张表（色值 / 宿主判定）**同一套口径**（审计 BM9）。
+  const registryProblems = [
+    ...validateExemptionRegistry(COLOR_EXEMPTIONS, 'COLOR_EXEMPTIONS'),
+    ...validateExemptionRegistry(SHARED_LAYER_HOST_EXEMPTIONS, 'SHARED_LAYER_HOST_EXEMPTIONS'),
+  ];
   if (registryProblems.length > 0) {
     return {
       status: 'fail',
       detail:
-        `色值豁免登记表不合法：${registryProblems.join('；')} —— ` +
+        `豁免登记表不合法：${registryProblems.join('；')} —— ` +
         '**豁免写坏了 ≠ 豁免放宽了**：登记表缺字段必须判红，不得解释成「整文件豁免」（审计 AE1 / AE2 / AE3）。',
     };
   }
   // ⚠️ **豁免范围必须能解析**（审计 AE2 · P2）：找不到标记 → **判红**（fail-closed），
   //    不得退化成「到文件末尾」→ 那等于整文件豁免 → 红线被无声绕开而门禁照样全绿。
-  const exemptionScopes = new Map();
-  for (const exemption of COLOR_EXEMPTIONS) {
-    const target = join(ROOT, exemption.file);
-    if (!existsSync(target)) {
-      return {
-        status: 'fail',
-        detail:
-          `豁免登记的文件不存在：${exemption.file} —— 登记表与事实不符` +
-          '（删文件却留着登记 → 门禁照样绿）。',
-      };
-    }
-    const lines = readFileSync(target, 'utf8').split(/\r?\n/);
-    const scope = resolveExemptionScope(lines, exemption);
-    if (!scope.ok) {
-      return {
-        status: 'fail',
-        detail:
-          `豁免范围写坏了：${exemption.file} —— ${scope.error}。` +
-          '**豁免写坏了 ≠ 豁免放宽了**：必须判红（审计 AE2）。',
-      };
-    }
-    exemptionScopes.set(exemption.file, scope);
+  const colorScopes = buildExemptionScopes(COLOR_EXEMPTIONS, 'COLOR_EXEMPTIONS');
+  if (!colorScopes.ok) {
+    return { status: 'fail', detail: colorScopes.detail };
   }
+  const hostScopes = buildExemptionScopes(SHARED_LAYER_HOST_EXEMPTIONS, 'SHARED_LAYER_HOST_EXEMPTIONS');
+  if (!hostScopes.ok) {
+    return { status: 'fail', detail: hostScopes.detail };
+  }
+  const exemptionScopes = colorScopes.scopes;
+  const hostExemptionScopes = hostScopes.scopes;
 
   const files = API_SCAN_DIRS.flatMap((dir) => collectTsFiles(dir));
   // ⚠️ **色值 / 线宽的扫描范围是共享层全量**（审计 AD4 · P2）—— 含 `@material/tool`。
@@ -2106,11 +2393,18 @@ function stepSharedLayerRedLines() {
     // ⚠️ **色值 / 线宽的豁免**（审计 AD4 / AE1 / AE2 · P2）：**默认不豁免**，只认登记表里的条目，
     //    且**范围由登记表明写**（起止标记块）→ 文件里**别处**出现色值**照样变红**。
     const exemptionScope = exemptionScopes.get(file);
-    code.split(/\r?\n/).forEach((line, index) => {
-      for (const rule of SHARED_LAYER_FORBIDDEN) {
-        if (rule.re.test(line)) addHit(file, index + 1, rule, rule.rule);
+    // ⚠️ **宿主判定类规则的豁免**（审计 BM9 · P2）：**另一张表**（SHARED_LAYER_HOST_EXEMPTIONS）
+    //    → 色值豁免**不许**放行宿主判定，宿主判定豁免也**不许**放行色值。
+    const hostExemptionScope = hostExemptionScopes.get(file);
+    // ⚠️ **API 禁止项 + 宿主判定**（审计 BM9）：判据按**文件路径**决定适用范围
+    //    （`src/tool` 里「工具端专属」合法 · 「读宿主」仍不合法）→ 集中在
+    //    `findForbiddenHits()` 里判（反例用例与真实文件**走同一条判据**）。
+    for (const hit of findForbiddenHits(raw, file)) {
+      if (hit.group === 'host') {
+        if (hostExemptionScope !== undefined && isExemptLine(hostExemptionScope, hit.line)) continue;
       }
-    });
+      addHit(file, hit.line, { label: hit.label }, hit.rule);
+    }
     if (colorFiles.includes(file)) {
       codeWithStrings.split(/\r?\n/).forEach((line, index) => {
         const lineNumber = index + 1;
@@ -2136,11 +2430,17 @@ function stepSharedLayerRedLines() {
         //    （多行模板时，模板起始行会把人指到错误的地方）。
         const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
         const exprCode = stripCommentsAndStrings(expr.text);
+        const exprWithStrings = stripCommentsAndStrings(expr.text, { keepStrings: true });
         for (const rule of SHARED_LAYER_FORBIDDEN) {
-          if (rule.re.test(exprCode)) addHit(file, line, rule, `模板插值：${rule.rule}`);
+          if (!ruleAppliesToFile(rule, file)) continue;
+          const text = rule.mode === 'strings' ? exprWithStrings : exprCode;
+          if (!rule.re.test(text)) continue;
+          if (rule.group === 'host') {
+            if (hostExemptionScope !== undefined && isExemptLine(hostExemptionScope, line)) continue;
+          }
+          addHit(file, line, rule, `模板插值：${rule.rule}`);
         }
         if (colorFiles.includes(file)) {
-          const exprWithStrings = stripCommentsAndStrings(expr.text, { keepStrings: true });
           // ⚠️ 模板插值里的色值**一律不豁免**（审计 AD4 · P2）：豁免只覆盖调色板声明块内的字面量。
           for (const rule of HARDCODED_COLOR_RULES) {
             if (rule.re.test(exprWithStrings)) {
@@ -2166,13 +2466,48 @@ function stepSharedLayerRedLines() {
       detail: `共享层出现红线禁止项（AGENTS.md §4）：${shown}${more}`,
     };
   }
+
+  // ⚠️ **反例用例自带**（审计 **BM9 · P2**）：宿主判定禁令的判据必须**真的挡住**下面几种写法
+  //    → 判据被改弱（哪怕只删掉一条分支）→ **门禁当场变红**（不靠「读文档说通过」）。
+  const probeFailures = [];
+  for (const probe of HOST_DISCRIMINATION_PROBES) {
+    const probeHits = findForbiddenHits(probe.source, probe.file);
+    const blocked = probeHits.length > 0;
+    if (blocked !== probe.expectBlocked) {
+      probeFailures.push(
+        `${probe.label} 期望${probe.expectBlocked ? '判红' : '放行'}，实际${blocked ? '判红' : '放行'}`,
+      );
+      continue;
+    }
+    if (probe.expectLabel === undefined) continue;
+    const labels = probeHits.map((hit) => hit.label);
+    if (!labels.includes(probe.expectLabel)) {
+      probeFailures.push(
+        `${probe.label} 期望由「${probe.expectLabel}」抓住，实际命中：${labels.join('、') || '（无）'}`,
+      );
+    }
+  }
+  if (probeFailures.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**反例用例失败**（门禁 ⑬ 的宿主判定判据被改弱了）：' + probeFailures.join('；') + ' —— ' +
+        '共享层不许「判断当前是工具端还是产品端」，也不许「只有工具端才用的分支」留在 core / player' +
+        '（AGENTS.md §4 / R10）；这些写法必须挡住（审计 **BM9 · P2**）。',
+    };
+  }
+
+  const hostRuleCount = SHARED_LAYER_FORBIDDEN.filter((rule) => rule.group === 'host').length;
+  const allExemptions = [...COLOR_EXEMPTIONS, ...SHARED_LAYER_HOST_EXEMPTIONS];
   return {
     status: 'pass',
     detail:
       `共享层未出现红线禁止项（API 禁止项扫描 ${files.length} 个文件：${API_SCAN_DIRS.join('、')}；` +
       `色值 / 线宽扫描 ${colorFiles.length} 个文件：${COLOR_SCAN_DIRS.join('、')}；` +
-      `显式豁免 ${COLOR_EXEMPTIONS.length} 条（范围由登记表明写）：` +
-      `${COLOR_EXEMPTIONS.map((item) => item.file).join('、') || '（无）'}）。`,
+      `宿主判定禁令 ${hostRuleCount} 条（自带反例用例 ${HOST_DISCRIMINATION_PROBES.length} 条 · 审计 BM9）；` +
+      `显式豁免 ${COLOR_EXEMPTIONS.length} 条（色值）+ ${SHARED_LAYER_HOST_EXEMPTIONS.length} 条（宿主判定）` +
+      `（范围由登记表明写）：` +
+      `${allExemptions.map((item) => item.file).join('、') || '（无）'}）。`,
   };
 }
 
