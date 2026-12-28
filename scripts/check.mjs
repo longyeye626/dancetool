@@ -542,7 +542,9 @@ const TOOL_SUBDIR = 'packages/material/src/tool/';
  * ⚠️ **`group: 'host'`** = 属「宿主判定」这一族 → 可被 `SHARED_LAYER_HOST_EXEMPTIONS` 豁免。
  */
 const SHARED_LAYER_FORBIDDEN = [
-  { re: /\bfetch\s*\(/, label: 'fetch(...)', rule: '数据由宿主注入' },
+  // ⚠️ **属性访问形态同族**（审计 **BP1 · P2**）：`globalThis.fetch` / `globalThis['fetch']`
+  //   —— 共享层**连引用**都不许有（数据由宿主注入）→ 归一后 `.fetch` 一律判红。
+  { re: /(?:\bfetch\s*\(|\.\s*fetch\b)/, label: 'fetch(...)', rule: '数据由宿主注入' },
   { re: /\bXMLHttpRequest\b/, label: 'XMLHttpRequest', rule: '禁止 XHR' },
   { re: /\bWebSocket\b/, label: 'WebSocket', rule: '禁止 WebSocket' },
   { re: /\blocalStorage\b/, label: 'localStorage', rule: '禁止任何持久化' },
@@ -552,7 +554,13 @@ const SHARED_LAYER_FORBIDDEN = [
   { re: /\bMath\s*\.\s*random\b/, label: 'Math.random()', rule: '禁止 Math.random()' },
   { re: /\bperformance\s*\.\s*now\b/, label: 'performance.now()', rule: '时钟由宿主注入' },
   { re: /\bDate\s*\.\s*now\b/, label: 'Date.now()', rule: '禁止读系统时间' },
-  { re: /\bnew\s+Date\s*\(\s*\)/, label: 'new Date()（无参）', rule: '禁止读系统时间' },
+  // ⚠️ **构造器下标形态同族**（审计 **BP1 · P2**）：`new globalThis['Date']()`
+  //   —— 与 `new Date()` 同族 → 归一后 `new globalThis.Date()` 一律判红。
+  {
+    re: /\bnew\s+(?:[A-Za-z_$][\w$]*\s*\.\s*)*Date\s*\(\s*\)/,
+    label: 'new Date()（无参）',
+    rule: '禁止读系统时间',
+  },
 
   // —— 「判断当前是工具端还是产品端」（审计 **BM9 · P2**）——
   {
@@ -646,24 +654,6 @@ function ruleAppliesToFile(rule, file) {
 }
 
 /**
- * 把**下标取时钟**的写法归一成**点号写法**（`Date['now']()` → `Date.now()`）。
- *
- * ⚠️ **为什么需要它**（审计 **BN3 · P3** 的实测根因）：判据是「**先剥注释与字符串再匹配**」
- *   → 下标写法里的 `'now'` **是字符串字面量** → 剥字符串时**被抹掉** → 匹配不到
- *   → `Date['now']()` 与 `Date.now()` **同族却判红口径不同**（漏报）。
- *   归一后交给**同一族判据** → **一处口径**（点号 / 下标写法判红结果一致）。
- * ⚠️ **归一不引入假红**：归一后的文本若落在**字符串 / 注释 / 模板文本**里
- *   → 仍会被「剥注释与字符串」抹掉 → **不会**被误报（负控制 `'performance.now()'` 仍放行）。
- * ⚠️ **行结构不变**（归一只换字符、不动换行）→ 报出的行号仍准。
- *
- * @param {string} raw 源码原文
- * @returns {string} 归一后的源码
- */
-function normalizeClockBracketAccess(raw) {
-  return raw.replace(/\b(Date|performance)\s*\[\s*(['"])now\2\s*\]/g, '$1.now');
-}
-
-/**
  * 把**字符串键下标**归一成**点号写法**（`obj['name']` → `obj.name`）。
  *
  * ⚠️ **为什么要有它**（审计 **BO2 · P3**）：下标写法里的 `'name'` **是字符串字面量**
@@ -673,10 +663,14 @@ function normalizeClockBracketAccess(raw) {
  * ⚠️ **通用，不是只填时钟那一个洞**：任何**字符串字面量键**的下标访问都归一
  *   （`['position']` / `['rotation']` / `['frameIndex']` / `['now']` …）
  *   → 判据不再**按写法分叉**。
- * ⚠️ **只用于工具端 UI 的扫描**（`tool-web/src`）：**共享层不许用这个归一** ——
- *   共享层的规则里有**裸标识符**形态（`\blocalStorage\b` / `\bMath\s*\.\s*random\b` …）
- *   → 归一把 `obj['localStorage']` 变成 `obj.localStorage` → **撞上规则** → **假红**
- *   → 共享层那族仍用**只认时钟**的 `normalizeClockBracketAccess`。
+ * ⚠️ **共享层与工具端 UI 用的是同一条归一**（审计 **BP1 · P2** · 2026-12-29 **订正**）：
+ *   先前这里写着「**共享层不许用这个归一**」（理由：共享层的规则含**裸标识符**形态
+ *   （`\blocalStorage\b` / `\bMath\s*\.\s*random\b` …）→ 归一把 `obj['localStorage']`
+ *   变成 `obj.localStorage` → **撞上规则** → **假红**）——
+ *   ⚠️ **该理由与事实相反**：归一后的 `.localStorage` 里 `localStorage` **依然是裸标识符**
+ *   → 规则**照样命中** → 那不是**假红**，而是**本该判红的下标形态终于被抓住**；
+ *   且现有 **27 个共享层文件**实测**零假红**（审计方与实施方各自实测 · 见 `AUDIT.md` §0.87.3.3）。
+ *   → 两族（共享层 / 工具端 UI）**同一条归一**、**同一族判据**。
  * ⚠️ **行结构不变**（归一只换字符、不动换行）→ 报出的行号仍准。
  *
  * @param {string} raw 源码原文
@@ -699,8 +693,8 @@ function normalizeBracketAccess(raw) {
  */
 function findForbiddenHits(raw, file, options = {}) {
   const startLine = options.startLine ?? 1;
-  const code = stripCommentsAndStrings(normalizeClockBracketAccess(raw));
-  const codeWithStrings = stripCommentsAndStrings(normalizeClockBracketAccess(raw), {
+  const code = stripCommentsAndStrings(normalizeBracketAccess(raw));
+  const codeWithStrings = stripCommentsAndStrings(normalizeBracketAccess(raw), {
     keepStrings: true,
   });
   const hits = [];
@@ -989,16 +983,27 @@ function findStrongStateName(words) {
 }
 
 /**
- * 在**成员属性位**找**弱状态名**（属性名**整段相等**才判红）。
+ * 在**成员表达式**里找**弱状态名**（段名**整段相等**才判红 · **含根段**）。
  *
  * ⚠️ **为什么弱名要更严**：弱名（`pos` / `angle`）是**常见短词** → 词段命中会误报
  *   （`obj.posX` / `obj.myPos`）→ 只认**整段相等**（与旧口径一致）。
+ *
+ * ⚠️ **根段参与判定**（审计 **BP2 · P2** · 2026-12-29 订正）：基线口径是
+ *   「**成员表达式**（`parts.length >= 2`）里**任意一段**整段相等 → 判红」，
+ *   **根段（`parts[0]`）也在内** → `pos.x += 1` / `angle.x += 1` **判红**。
+ *   本批一度把遍历起点改成 `index = 1` → **根段不再参与** → 基线判红的写法变绿
+ *   （**既有能力静默退化** · 且**不报错**）→ 现在**恢复**。
+ *   ⚠️ **裸标识符仍放行**（审计 **BN2 · P3**）：`pos += 1` / `angle += v` 是
+ *   **帧内局部量**（纯循环计数器 / 纯求和）→ **不是**跨帧保留的状态槽位 → 判红就是**假红**
+ *   → 所以**只在成员表达式里**判（`parts.length < 2` → 直接放行）。
  *
  * @param {string[]} parts 标识符链的各段（已去空白）
  * @returns {string | null} 命中的弱状态名（没命中 = `null`）
  */
 function findWeakStateNameInMember(parts) {
-  for (let index = 1; index < parts.length; index += 1) {
+  // ⚠️ **裸标识符放行**（审计 BN2）—— 弱名**只在成员表达式里**判红。
+  if (parts.length < 2) return null;
+  for (let index = 0; index < parts.length; index += 1) {
     const partWords = splitIdentifierWords(parts[index]);
     for (const entry of HOST_UI_WEAK_STATE_WORDS) {
       if (partWords.length !== entry.words.length) continue;
@@ -1205,6 +1210,24 @@ const HOST_UI_PROBES = [
     expectLabel: '累加式状态推进（angle += …）',
   },
   {
+    label: '② 累加式动画（弱状态名在**根段** pos.x += 1 —— 审计 BP2）',
+    source: 'pos.x += 1;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（pos += …）',
+  },
+  {
+    label: '② 累加式动画（弱状态名在**根段** angle.x += 1 —— 审计 BP2）',
+    source: 'angle.x += 1;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（angle += …）',
+  },
+  {
+    label: '② 累加式动画（弱状态名在成员位 state.pos += v）',
+    source: 'state.pos += v;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（pos += …）',
+  },
+  {
     label: '负控制：new Date(createdAt)（解析给定时刻 —— 合法）',
     source: 'const parsed = new Date(createdAt);\n',
     expectBlocked: false,
@@ -1311,6 +1334,250 @@ const HOST_UI_PROBES = [
     expectBlocked: false,
   },
 ];
+
+/**
+ * **共享层禁止项（API 族 / 色值族）的反例探针**（审计 **BP1 · P2** · 2026-12-29）。
+ *
+ * ⚠️ **为什么必须自带**：共享层的禁止项此前**只有文件级扫描** → 判据被改弱
+ *   （例如把归一改回**只认时钟**）→ **没有任何反例会红** → 守门**静默失效**。
+ *   → 现在**每族两种形态**（**裸形态** / **下标形态**）各带一条反例：
+ *   判据一旦改弱 → **门禁当场变红**（不靠「读文档说通过」）。
+ * ⚠️ **两类形态同族**（审计 **BP1**）：`obj['localStorage']` 与 `localStorage`、
+ *   `globalThis['fetch']` 与 `globalThis.fetch`、`obj['Math']['random']()` 与
+ *   `Math.random()` —— **同一个红线项** → **必须同一判红口径**。
+ * 📌 **负控制同样重要**：**数据键**下标（`root['schema_version']`）**不是**红线项
+ *   → 通用归一**不许**把它变成假红（否则整条门禁会被噪声淹没 → 门禁被忽略）。
+ */
+const SHARED_LAYER_API_PROBES = [
+  {
+    label: 'fetch 裸形态（fetch("/x")）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const r = fetch('/x');\n",
+    expectBlocked: true,
+    expectLabel: 'fetch(...)',
+  },
+  {
+    label: 'fetch 下标形态（globalThis[\'fetch\']("/x") —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const r = globalThis['fetch']('/x');\n",
+    expectBlocked: true,
+    expectLabel: 'fetch(...)',
+  },
+  {
+    label: 'fetch 下标形态 · 仅取引用（globalThis[\'fetch\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const r = globalThis['fetch'];\n",
+    expectBlocked: true,
+    expectLabel: 'fetch(...)',
+  },
+  {
+    label: 'localStorage 裸形态（localStorage.setItem）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "localStorage.setItem('k', 'v');\n",
+    expectBlocked: true,
+    expectLabel: 'localStorage',
+  },
+  {
+    label: 'localStorage 下标形态（obj[\'localStorage\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const store = obj['localStorage'];\n",
+    expectBlocked: true,
+    expectLabel: 'localStorage',
+  },
+  {
+    label: 'sessionStorage 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "sessionStorage.getItem('k');\n",
+    expectBlocked: true,
+    expectLabel: 'sessionStorage',
+  },
+  {
+    label: 'sessionStorage 下标形态（obj[\'sessionStorage\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const store = obj['sessionStorage'];\n",
+    expectBlocked: true,
+    expectLabel: 'sessionStorage',
+  },
+  {
+    label: 'indexedDB 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const db = indexedDB.open('x');\n",
+    expectBlocked: true,
+    expectLabel: 'indexedDB',
+  },
+  {
+    label: 'indexedDB 下标形态（obj[\'indexedDB\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const db = obj['indexedDB'];\n",
+    expectBlocked: true,
+    expectLabel: 'indexedDB',
+  },
+  {
+    label: 'document.cookie 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "document.cookie = 'a=b';\n",
+    expectBlocked: true,
+    expectLabel: 'document.cookie',
+  },
+  {
+    label: 'document.cookie 下标形态（document[\'cookie\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "document['cookie'] = 'a=b';\n",
+    expectBlocked: true,
+    expectLabel: 'document.cookie',
+  },
+  {
+    label: 'Math.random() 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: 'const v = Math.random();\n',
+    expectBlocked: true,
+    expectLabel: 'Math.random()',
+  },
+  {
+    label: 'Math.random() 下标形态（obj[\'Math\'][\'random\']() —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const v = obj['Math']['random']();\n",
+    expectBlocked: true,
+    expectLabel: 'Math.random()',
+  },
+  {
+    label: 'performance.now() 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: 'const t = performance.now();\n',
+    expectBlocked: true,
+    expectLabel: 'performance.now()',
+  },
+  {
+    label: 'performance.now() 下标形态（obj[\'performance\'][\'now\']() —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const t = obj['performance']['now']();\n",
+    expectBlocked: true,
+    expectLabel: 'performance.now()',
+  },
+  {
+    label: 'Date.now() 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: 'const t = Date.now();\n',
+    expectBlocked: true,
+    expectLabel: 'Date.now()',
+  },
+  {
+    label: 'Date.now() 下标形态（obj[\'Date\'][\'now\']() —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const t = obj['Date']['now']();\n",
+    expectBlocked: true,
+    expectLabel: 'Date.now()',
+  },
+  {
+    label: 'new Date()（无参）裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: 'const d = new Date();\n',
+    expectBlocked: true,
+    expectLabel: 'new Date()（无参）',
+  },
+  {
+    label: 'new Date()（无参）下标形态（new globalThis[\'Date\']() —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const d = new globalThis['Date']();\n",
+    expectBlocked: true,
+    expectLabel: 'new Date()（无参）',
+  },
+  {
+    label: 'XMLHttpRequest 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: 'const x = new XMLHttpRequest();\n',
+    expectBlocked: true,
+    expectLabel: 'XMLHttpRequest',
+  },
+  {
+    label: 'XMLHttpRequest 下标形态（obj[\'XMLHttpRequest\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const x = new obj['XMLHttpRequest']();\n",
+    expectBlocked: true,
+    expectLabel: 'XMLHttpRequest',
+  },
+  {
+    label: 'WebSocket 裸形态',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const w = new WebSocket('wss://x');\n",
+    expectBlocked: true,
+    expectLabel: 'WebSocket',
+  },
+  {
+    label: 'WebSocket 下标形态（obj[\'WebSocket\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const w = new obj['WebSocket']('wss://x');\n",
+    expectBlocked: true,
+    expectLabel: 'WebSocket',
+  },
+  {
+    label: '写死色值 裸形态（const c = \'#ff00ff\'）',
+    file: 'packages/material/src/core/presentation.ts',
+    source: "const c = '#ff00ff';\n",
+    expectBlocked: true,
+    expectLabel: '十六进制色值',
+    scan: 'color',
+  },
+  {
+    label: '写死色值 下标形态（obj[\'#ff00ff\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/presentation.ts',
+    source: "const c = obj['#ff00ff'];\n",
+    expectBlocked: true,
+    expectLabel: '十六进制色值',
+    scan: 'color',
+  },
+  {
+    label: '负控制：数据键下标（root[\'schema_version\'] —— 不是红线项 · 通用归一不许造假红）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const v = root['schema_version'];\n",
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：字符串里的 fetch（数据，不是调用）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const tip = 'fetch';\n",
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通数据键下标（obj[\'version_type\']）',
+    file: 'packages/material/src/core/runtime.ts',
+    source: "const v = obj['version_type'];\n",
+    expectBlocked: false,
+  },
+];
+
+/**
+ * 在**保留字符串**的源码里找**硬编码色值 / 线宽**的命中（**逐行**）。
+ *
+ * ⚠️ **反例探针与真实文件走同一条判据**（审计 **BP1 · P2**）→ 判据被改弱 → 门禁当场变红。
+ *
+ * @param {string} codeWithStrings 已剥注释、**保留字符串**的源码
+ * @returns {{ line: number, label: string, rule: string }[]} 命中（line = 1 起）
+ */
+function findSharedLayerColorHits(codeWithStrings) {
+  const hits = [];
+  codeWithStrings.split(/\r?\n/).forEach((line, index) => {
+    for (const rule of HARDCODED_COLOR_RULES) {
+      if (rule.re.test(line)) {
+        hits.push({
+          line: index + 1,
+          label: rule.label,
+          rule: '颜色必须来自 resolvePresentation，R8',
+        });
+      }
+    }
+    for (const rule of HARDCODED_LINE_WIDTH_RULES) {
+      if (rule.re.test(line)) {
+        hits.push({
+          line: index + 1,
+          label: rule.label,
+          rule: '线宽必须来自 resolvePresentation，AGENTS.md §4',
+        });
+      }
+    }
+  });
+  return hits;
+}
 
 /**
  * 校验一张豁免登记表（审计 **AE1 / AE3**）—— **缺字段 / 空理由 → 判红**。
@@ -2869,6 +3136,34 @@ const HOST_DISCRIMINATION_PROBES = [
     source: 'const isTooling = true;\n',
     expectBlocked: false,
   },
+  {
+    label: '① 宿主标志位读取 · **下标形态**（globalThis[\'__IS_TOOL__\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/model.ts',
+    source: "const __isTool = (globalThis as { __IS_TOOL__?: boolean })['__IS_TOOL__'] === true;\n",
+    expectBlocked: true,
+    expectLabel: '宿主标志位（__IS_TOOL__ / __IS_PRODUCT__ 之类）',
+  },
+  {
+    label: '② 标识符层面的宿主判定 · **下标形态**（obj[\'isTool\'] —— 审计 BP1）',
+    file: 'packages/material/src/core/model.ts',
+    source: "if (obj['isTool']) {\n  renderToolOnly();\n}\n",
+    expectBlocked: true,
+    expectLabel: '宿主判定标识符（isTool / isProduct 之类）',
+  },
+  {
+    label: '② 宿主种类标识符 · **下标形态**（obj[\'hostKind\'] —— 审计 BP1）',
+    file: 'packages/material/src/player/scene.ts',
+    source: "const kind = obj['hostKind'];\n",
+    expectBlocked: true,
+    expectLabel: '宿主种类标识符（hostKind / runtimeKind 之类）',
+  },
+  {
+    label: '③ 宿主分支 · **下标形态**（obj[\'host\'] === \'tool\' —— 审计 BP1）',
+    file: 'packages/material/src/player/player.ts',
+    source: "const label = obj['host'] === 'tool' ? 'tool' : 'product';\n",
+    expectBlocked: true,
+    expectLabel: '宿主取值分支（host === "tool" 之类）',
+  },
 ];
 
 /**
@@ -2994,8 +3289,8 @@ function stepSharedLayerRedLines() {
         // ⚠️ 审计 O3：行号取**插值自己所在的那一行**，不是模板起始行
         //    （多行模板时，模板起始行会把人指到错误的地方）。
         const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
-        const exprCode = stripCommentsAndStrings(normalizeClockBracketAccess(expr.text));
-        const exprWithStrings = stripCommentsAndStrings(normalizeClockBracketAccess(expr.text), {
+        const exprCode = stripCommentsAndStrings(normalizeBracketAccess(expr.text));
+        const exprWithStrings = stripCommentsAndStrings(normalizeBracketAccess(expr.text), {
           keepStrings: true,
         });
         for (const rule of SHARED_LAYER_FORBIDDEN) {
@@ -3118,6 +3413,40 @@ function stepSharedLayerRedLines() {
     };
   }
 
+  // ⚠️ **反例用例自带**（审计 **BP1 · P2**）：共享层禁止项的判据必须**真的挡住**
+  //    「**裸形态**」与「**下标形态**」两族写法 —— 判据被改弱（例如把通用归一改回
+  //    **只认时钟**）→ **门禁当场变红**（不靠「读文档说通过」）。
+  const sharedApiProbeFailures = [];
+  for (const probe of SHARED_LAYER_API_PROBES) {
+    const probeHits =
+      probe.scan === 'color'
+        ? findSharedLayerColorHits(stripCommentsAndStrings(probe.source, { keepStrings: true }))
+        : findForbiddenHits(probe.source, probe.file);
+    const blocked = probeHits.length > 0;
+    if (blocked !== probe.expectBlocked) {
+      sharedApiProbeFailures.push(
+        `${probe.label} 期望${probe.expectBlocked ? '判红' : '放行'}，实际${blocked ? '判红' : '放行'}`,
+      );
+      continue;
+    }
+    if (probe.expectLabel === undefined) continue;
+    const labels = probeHits.map((hit) => hit.label);
+    if (!labels.includes(probe.expectLabel)) {
+      sharedApiProbeFailures.push(
+        `${probe.label} 期望由「${probe.expectLabel}」抓住，实际命中：${labels.join('、') || '（无）'}`,
+      );
+    }
+  }
+  if (sharedApiProbeFailures.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**反例用例失败**（门禁 ⑬ 的共享层禁止项判据被改弱了）：' + sharedApiProbeFailures.join('；') + ' —— ' +
+        '共享层不许出现 fetch / 持久化 / Math.random / 时钟自取 / 写死色值（AGENTS.md §4 / R8）；' +
+        '**裸形态与下标形态同族**（审计 **BP1 · P2**）→ 换个写法就绕过去 = 守门失效。',
+    };
+  }
+
   // ⚠️ **反例用例自带**（审计 §0.84 前置清单第 1 条）：工具端 UI 的判据必须**真的挡住**
   //    「读时钟」与「累加式动画」→ 判据被改弱（哪怕只删掉一条分支）→ **门禁当场变红**。
   const hostUiProbeFailures = [];
@@ -3156,6 +3485,7 @@ function stepSharedLayerRedLines() {
       `共享层未出现红线禁止项（API 禁止项扫描 ${files.length} 个文件：${API_SCAN_DIRS.join('、')}；` +
       `色值 / 线宽扫描 ${colorFiles.length} 个文件：${COLOR_SCAN_DIRS.join('、')}；` +
       `宿主判定禁令 ${hostRuleCount} 条（自带反例用例 ${HOST_DISCRIMINATION_PROBES.length} 条 · 审计 BM9）；` +
+      `共享层禁止项自带反例用例 ${SHARED_LAYER_API_PROBES.length} 条（**裸形态 + 下标形态**同族 · 审计 BP1）；` +
       `显式豁免 ${COLOR_EXEMPTIONS.length} 条（色值）+ ${SHARED_LAYER_HOST_EXEMPTIONS.length} 条（宿主判定）` +
       `（范围由登记表明写）：` +
       `${allExemptions.map((item) => item.file).join('、') || '（无）'}）。` +

@@ -102,6 +102,38 @@ describe('源视频只跟随 t', () => {
     expect(video.currentTime).toBeCloseTo(2.5, 6);
   });
 
+  it('play() 被浏览器拒绝（自动播放未获允许）→ **兜底接住 rejection**（不炸）', async () => {
+    const video = makeVideo(0, true);
+    // ⚠️ **替身的 play() 返回一个被拒的 Promise**（浏览器拒绝自动播放的真实情形）。
+    //   生产代码是 `void video.play().catch(() => undefined);` —— **catch 存在**才不炸。
+    // ⚠️ **为什么不能只断言「不抛」**：`play()` 返回的是 Promise → rejection 是**异步**的
+    //   → 同步断言「没抛」在**删掉 catch 之后照样通过**（审计 M8 变异实测：vitest 全绿 → 没抓住）。
+    //   → 这里**直接观测「生产代码有没有给这个 promise 挂 catch」**：
+    //     挂了 → 标志为真（兜底在位）；没挂 → 标志为假 → **用例变红**（M8 被抓住）。
+    const rejected = Promise.reject(new Error('NotAllowedError'));
+    // ⚠️ **先自己接住一次**：否则「生产代码没挂 catch」时这个 rejection 会变成
+    //   **未处理的 rejection** → 噪声（甚至让整轮 vitest 变红）→ 掩盖用例本身的判据。
+    rejected.catch(() => undefined);
+    let productionCatchAttached = false;
+    const originalCatch = rejected.catch.bind(rejected);
+    rejected.catch = ((onRejected?: (reason: unknown) => unknown) => {
+      productionCatchAttached = true;
+      return originalCatch(onRejected);
+    }) as typeof rejected.catch;
+    video.play = (): Promise<void> => {
+      video.playCount += 1;
+      return rejected;
+    };
+    expect(() => followSourceVideo({ video, timeSeconds: 0, playing: true })).not.toThrow();
+    // 让被拒的 promise 走完微任务队列
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(video.playCount).toBe(1);
+    // ⚠️ **兜底在位**：生产代码**挂了** catch → 标志为真
+    //   （若为假 → 生产代码没接住 rejection → 变异 M8 成立 → 用例变红 ✅）。
+    expect(productionCatchAttached).toBe(true);
+  });
+
   it('源视频**没有原生控件**（原生进度条 = 界面上的第二个时间源）', () => {
     const start = PANE_SOURCE.indexOf('<video');
     expect(start).toBeGreaterThan(-1);
