@@ -55,6 +55,8 @@ export function ToolbarPane({ session, materialId, onClose }: Props) {
         <span className="toolbar__hint">加载中…</span>
       ) : (
         <>
+          {/* ⚠️ **播放 / 暂停的唯一入口**（审计 **BO4 · P2**）：源视频**没有原生控件**
+              → 界面上的**第二个时间源**已消除 → 播放状态**只由 transport 决定**。 */}
           <button type="button" className="button" onClick={session.toggle}>
             {session.playing ? '暂停' : '播放'}
           </button>

@@ -8,51 +8,29 @@
  *   → **前端不许自己写 `floor(t * fps)`**。
  * ⚠️ **时钟只从 rAF 回调的 `timestamp` 参数取**（门禁 ⑬ 的「时钟 / 累加」禁令）。
  * ⚠️ **动画状态一律由 `t` 推导**：本文件里**没有任何**对状态的累加。
+ * ⚠️ **会话身份稳定**（审计 **BO6 · P3**）：会话对象由 `editor-session-store.ts` 持有
+ *   → **帧号变化不改身份** → 依赖 `session` 的订阅与 memo **不会每帧失效**。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Material } from '@material/material/core/model';
-import {
-  createPlayer,
-  createTransport,
-  frameAt,
-  type CameraMode,
-  type Player,
-  type Transport,
-} from '@material/material/player';
+import { createPlayer, createTransport, frameAt } from '@material/material/player';
 
 import { createHostClock } from './clock';
+import {
+  createEditorSessionStore,
+  type EditorSession,
+  type EditorSessionStore,
+} from './editor-session-store';
 
-/** **编辑台会话**（界面各面板共享的那一份）。 */
-export interface EditorSession {
-  /** 时间轴（**宿主驱动** · 唯一的时间来源）。 */
-  readonly transport: Transport;
-  /** 人偶渲染器（**共享渲染器** · R10）。 */
-  readonly player: Player;
-  /** 当前**全局帧号**（由共享层 `frameAt` 换算）。 */
-  readonly frame: number;
-  /** 帧率（帧/秒）。 */
-  readonly fps: number;
-  /** 总帧数。 */
-  readonly frameCount: number;
-  /** 时长（**秒**）。 */
-  readonly duration: number;
-  /** 是否在播。 */
-  readonly playing: boolean;
-  /** 当前机位。 */
-  readonly camera: CameraMode;
-  /** 播放 / 暂停。 */
-  toggle(): void;
-  /** 定位到某个时间（**秒**）。 */
-  seek(timeSeconds: number): void;
-  /** 改机位（**人偶画布**用；队形图的方向**不受**它影响）。 */
-  setCamera(camera: CameraMode): void;
-}
+export type { EditorSession } from './editor-session-store';
 
 /**
  * 建（并维护）编辑台会话。
  *
  * ⚠️ **会话的生命周期 = 素材 + 画布容器**：两者任一换掉 → **重建**（旧的停掉）
  *   → 播放器**不会**拿着上一份素材继续画。
+ * ⚠️ **身份稳定**（审计 **BO6 · P3**）：**素材 + 容器不变 → 会话对象是同一份**
+ *   （载体由 `useRef` 持有）→ 面板的 `useEffect(…, [session])` **只注册一次**订阅。
  *
  * @param material 运行时素材包（**没加载出来时是 `null`**）
  * @param container 画布容器（**DOM 就位后才有**）
@@ -62,16 +40,16 @@ export function useEditorSession(
   material: Material | null,
   container: HTMLElement | null,
 ): EditorSession | null {
-  const [transport, setTransport] = useState<Transport | null>(null);
-  const [player, setPlayer] = useState<Player | null>(null);
-  const [frame, setFrame] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [camera, setCameraState] = useState<CameraMode>('front');
+  // ⚠️ **载体只建一次**（`useRef` 持有）→ 会话对象**跨帧同一份**。
+  const storeRef = useRef<EditorSessionStore | null>(null);
+  if (storeRef.current === null) storeRef.current = createEditorSessionStore();
+  const store = storeRef.current;
+  // ⚠️ **这个 state 只用来触发重渲染**（值本身不用）→ 会话里的值变了 → 界面重画。
+  const [, rerender] = useState(0);
 
   useEffect(() => {
     if (material === null || container === null) {
-      setTransport(null);
-      setPlayer(null);
+      store.detach();
       return;
     }
 
@@ -84,11 +62,17 @@ export function useEditorSession(
     });
     // ⚠️ **先出一帧**（否则画布在第一帧之前是空的 → 截图 / 观感都像「坏了」）。
     createdPlayer.renderAt(createdTransport.time);
-    setTransport(createdTransport);
-    setPlayer(createdPlayer);
+    store.attach(createdTransport, createdPlayer, material.choreo.frame_count);
+    rerender((count) => count + 1);
 
-    const unsubscribePlay = createdTransport.on('play', () => setPlaying(true));
-    const unsubscribePause = createdTransport.on('pause', () => setPlaying(false));
+    const unsubscribePlay = createdTransport.on('play', () => {
+      store.updatePlaying(true);
+      rerender((count) => count + 1);
+    });
+    const unsubscribePause = createdTransport.on('pause', () => {
+      store.updatePlaying(false);
+      rerender((count) => count + 1);
+    });
 
     // ⚠️ **宿主驱动的唯一时钟**：rAF → tick(dt) → renderAt(t)。
     const clock = createHostClock((dtSeconds) => {
@@ -96,8 +80,11 @@ export function useEditorSession(
       const now = createdTransport.time;
       createdPlayer.renderAt(now);
       const nextFrame = frameAt(now, createdTransport.fps, material.choreo.frame_count);
-      // ⚠️ **只在帧号真的变了时才 setState**（每帧都 set → 整棵界面每帧重渲染）。
-      setFrame((previous) => (previous === nextFrame ? previous : nextFrame));
+      // ⚠️ **只在帧号真的变了时才重渲染**（每帧都 set → 整棵界面每帧重渲染）。
+      if (store.frame !== nextFrame) {
+        store.updateFrame(nextFrame);
+        rerender((count) => count + 1);
+      }
     });
     clock.start();
 
@@ -105,43 +92,9 @@ export function useEditorSession(
       clock.stop();
       unsubscribePlay();
       unsubscribePause();
-      setTransport(null);
-      setPlayer(null);
+      store.detach();
     };
-  }, [material, container]);
+  }, [material, container, store]);
 
-  const toggle = useCallback((): void => {
-    transport?.toggle();
-  }, [transport]);
-
-  const seek = useCallback(
-    (timeSeconds: number): void => {
-      transport?.seek(timeSeconds, { snap: true });
-    },
-    [transport],
-  );
-
-  const setCamera = useCallback(
-    (next: CameraMode): void => {
-      setCameraState(next);
-      player?.setView({ camera: next });
-    },
-    [player],
-  );
-
-  if (transport === null || player === null) return null;
-
-  return {
-    transport,
-    player,
-    frame,
-    fps: transport.fps,
-    frameCount: material?.choreo.frame_count ?? 0,
-    duration: transport.duration,
-    playing,
-    camera,
-    toggle,
-    seek,
-    setCamera,
-  };
+  return store.session;
 }

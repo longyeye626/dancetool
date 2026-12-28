@@ -4,15 +4,17 @@
  * ⚠️ **代理视频**：来自 `GET /api/materials/{id}/proxy`（**流式**）
  *   → 作业目录被清理后 **404** → 面板如实说「源视频不可用」，**不假装有视频**。
  * ⚠️ **视频不驱动动画**：人偶的时间由**共享层的 Transport** 决定；
- *   这里只做「**跟随**」——漂移超过 0.3 秒才纠正（每帧都 seek → 视频卡顿）。
+ *   这里只做「**跟随**」——漂移超过容差才纠正（每帧都 seek → 视频卡顿）。
+ * ⚠️ **没有原生控件**（审计 **BO4 · P2**）：`<video controls>` 的**进度条是界面上的第二个时间源**
+ *   → 人偶 / 时间轴 / 视频可以**同时显示不同时刻**、**且不报错**。
+ *   → **播放 / 暂停只走 `transport`**（工具条上的按钮）· 源视频**只跟随 `t`**。
+ * ⚠️ **拖动源视频进度条 = 另一个时间源** → **不提供**（属 **T23** 的时间轴拖拽）。
  */
 import { useEffect, useRef, useState } from 'react';
 
 import { materialProxyUrl } from '../api/client';
+import { followSourceVideo } from '../editor/source-video-sync';
 import type { EditorSession } from '../editor/use-editor-session';
-
-/** 视频与 `t` 的**最大容许漂移**（秒）—— 超过它才纠正。 */
-const SYNC_TOLERANCE_SECONDS = 0.3;
 
 interface Props {
   /** 素材 id。 */
@@ -33,21 +35,22 @@ export function SourceVideoPane({ materialId, session }: Props) {
 
   useEffect(() => {
     if (session === null) return;
-    const unsubscribe = session.transport.on('change', () => {
+    const transport = session.transport;
+    // ⚠️ **跟随 `t`**：时间**只来自 transport**（**绝不**从 `video.currentTime` 取）。
+    const follow = (): void => {
       const video = videoRef.current;
       if (video === null) return;
-      const target = session.transport.time;
-      if (Math.abs(video.currentTime - target) > SYNC_TOLERANCE_SECONDS) {
-        video.currentTime = target;
-      }
-      if (session.transport.playing && video.paused) {
-        void video.play();
-      }
-      if (!session.transport.playing && !video.paused) {
-        video.pause();
-      }
-    });
-    return unsubscribe;
+      followSourceVideo({ video, timeSeconds: transport.time, playing: transport.playing });
+    };
+    const unsubscribeChange = transport.on('change', follow);
+    // ⚠️ **播放 / 暂停只听 transport**（原生控件已去掉 → 视频不会自己走）。
+    const unsubscribePlay = transport.on('play', follow);
+    const unsubscribePause = transport.on('pause', follow);
+    return () => {
+      unsubscribeChange();
+      unsubscribePlay();
+      unsubscribePause();
+    };
   }, [session]);
 
   return (
@@ -62,7 +65,7 @@ export function SourceVideoPane({ materialId, session }: Props) {
           className="pane__video"
           ref={videoRef}
           src={materialProxyUrl(materialId)}
-          controls
+          playsInline
           onError={() => setUnavailable(true)}
         />
       )}

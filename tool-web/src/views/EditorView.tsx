@@ -77,6 +77,9 @@ export function EditorView({ materialId, onClose }: Props) {
   }, [materialId]);
 
   const session = useEditorSession(material, container);
+  // ⚠️ **当前帧号**读会话的**取值器**（会话**身份**跨帧不变 · 审计 BO6）
+  // → 值照样每帧更新，但**不**让依赖 `session` 的 memo 每帧失效。
+  const currentFrame = session?.frame ?? 0;
 
   const timeline = useMemo(
     () => (material === null ? null : buildEditorTimeline(material)),
@@ -87,8 +90,8 @@ export function EditorView({ materialId, onClose }: Props) {
     () =>
       material === null || session === null
         ? []
-        : collectFormationPoints(readFormationEntries(material, session.frame)),
-    [material, session],
+        : collectFormationPoints(readFormationEntries(material, currentFrame)),
+    [material, currentFrame],
   );
 
   return (
@@ -100,7 +103,7 @@ export function EditorView({ materialId, onClose }: Props) {
         <PlayerPane containerRef={containerRef} />
         <FormationPane points={formation} />
       </div>
-      {timeline === null ? null : <TimelinePane model={timeline} frame={session?.frame ?? 0} />}
+      {timeline === null ? null : <TimelinePane model={timeline} frame={currentFrame} />}
     </main>
   );
 }

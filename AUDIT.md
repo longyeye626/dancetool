@@ -19964,3 +19964,189 @@ material 全量：`Test Files 16 passed (16)` / `Tests 312 passed (312)`。
 
 > 📌 **页脚**：本轮 = **🚧 有条件通过**；**新开 BO1 ~ BO6**（**BO4 = P2**，其余 P3）；
 **T23 可开工**（条件见 `AUDIT.md` **§0.86.10**）；**T25 可开工**；**T24 前置未解除**。**只 commit、未 push**。
+## 7BJ 实施方**闭环台账**（BO1 ~ BO6 整改批 · 2026-12-29）
+
+> 📌 **纪律**：本节是**实施方自己**写的闭环台账 —— **不采信任何历史数字**
+> （门禁 / pytest / ruff / **自建变异**全部由实施方**亲手跑**）；**判定归审计方**。
+> ⚠️ **本节不覆盖 §0.86 及之前的任何段落** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+### 7BJ.1 范围 · 纪律
+
+· **只 commit、未 push**。
+· **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/src/**` **未动** ·
+  `packages/material/fixtures/**` **未动** · `services/pipeline/src/pipeline/generated/**` **未动** ·
+  `schema_version` 仍为 **1** · `uv.lock` / `pnpm-lock.yaml` **未动** · **零新增依赖**。
+· `AGENTS.md` / `实施方案.md` **未动**（受保护路径）→ `AGENTS.md` §11 的红线三步顺序**不触发**；
+  本批改的是**门禁判据 + 前端行为 + 文档措辞**，**不是红线**。
+· 变异口径：**备份式还原 + sha256 逐字节校验**；**绝不用** `git checkout -- .`。
+  （⚠️ 注入必须**类型合法**（`const` 上做 `+=` 会让 **tsc** 先红 → 注入改用 `let`）；
+  否则「门禁红了」的原因会被**类型错误**顶掉 → 证据不干净。）
+· `AUDIT.md`：**只追加**（**§7BJ** + **附录 ZAP**）→ **§0.x 任何段落一字未改**；字节级校验见 **ZAP.4**。
+
+### 7BJ.2 BO1 ~ BO6 逐条闭环
+
+**BO4〔P2〕· 源视频原生 `controls` = 界面上的第二个时间源** —— **已清**
+
+· **病灶**：`<video controls>` 的**进度条**让用户能**独立移动视频** → 人偶 / 时间轴 / 视频
+  **同时显示不同时刻**、**且不报错**（审计实测：无 `onSeeked` / `onTimeUpdate` 反向驱动，
+  `Transport.setTime` 只在时间变了才广播 → 视频能自己走）。
+· **改法（题面已拍板）**：① **去掉源视频原生 `controls`** ② **播放 / 暂停统一走 `transport`**
+  （工具条上的按钮）③ 源视频**只跟随 `t`**（`video.currentTime = t`）
+  → **不**实现「用户的拖动驱动 `t`」（**源视频拖进度条属 T23**）。
+· **落点**：`tool-web/src/panes/SourceVideoPane.tsx`（去掉 `controls` + 订阅 `change` / `play` / `pause`）
+  · `tool-web/src/editor/source-video-sync.ts`（**新增** · 跟随逻辑抽成**纯函数** · 本仓**无 jsdom**
+  → 可测的那一半必须抽出来）· `tool-web/src/panes/ToolbarPane.tsx`（注明播放 / 暂停是**唯一入口**）
+  · `tool-web/src/api/client.ts`（**Range 仍在、但拖进度条不提供**的注释订正）。
+· **守门**：`tool-web/test/source-video-sync.test.ts`（**6 例**）—— ⑤ 「**绝不**从 `video.currentTime`
+  取 `t`」⑥ 「**读源码**断言 `<video>` **没有原生控件**」。
+· **变异实测**：——（**行为**条目 → 由**用例**守；⚠️ **界面未在浏览器人工看过**。）
+
+**BO1〔P3〕· 强状态名的子串口径误报** —— **已清**
+
+· **病灶**：判据是 `lower.includes(name)` → `composition` / `positioning` / `reposition` / `yawning`
+  这些**普通单词**恰好含 `position` → **判红**（审计实测 5 处误报）。
+· **改法**：**词边界** —— 标识符按 `_` + 驼峰 + 缩写 + 数字边界切**词段**；强状态名也切词段；
+  命中 = **强状态名的词段序列**是**标识符词段序列**的**连续子序列**（顺序 + 连续都要对得上）。
+· **落点**：`scripts/check.mjs` → `splitIdentifierWords()` / `containsWordSequence()` /
+  `findStrongStateName()` / `HOST_UI_STRONG_STATE_WORDS`（预切词段表）。
+· **守门**：`HOST_UI_PROBES` 增 **4 条负控制**（`composition` / `positioning` / `yawning` / `reposition`）
+  + **2 条正例**（`positionRef` / `currentTimeMs`）→ 共 **30 条**（正例 16 + 负控制 14）。
+· **变异实测**：**4/4 放行**（普通单词）· **既有能力 5/5 仍判红**（`state.position.x` · 跨行 ·
+  `positionRef.current` · `positionRef` · `currentTimeMs`）→ 见 **ZAP.2**。
+
+**BO2〔P3〕· 字符串键成员属性漏报** —— **已清**
+
+· **病灶**：下标写法里的 `'position'` **是字符串字面量** → 「先剥注释与字符串再匹配」时**被抹掉**
+  → `state['position'] += 1` 与 `state.position += 1` **同族却判红口径不同**（漏报 · 且**不报错**）。
+· **改法**：**通用**归一 `normalizeBracketAccess()`（`['name']` → `.name`，**任何**字符串字面量键）
+  → **不只填时钟那一个洞**；工具端 UI 的扫描（`findHostUiForbiddenHits` + **模板插值**）改用它。
+· ⚠️ **共享层那族仍用只认时钟的归一**（`normalizeClockBracketAccess`）—— 共享层的规则里有
+  **裸标识符**形态（`\blocalStorage\b` / `\bMath\s*\.\s*random\b` …）→ 通用归一把
+  `obj['localStorage']` 变成 `obj.localStorage` → **撞上规则** → **假红** → 不许搬过去。
+· **守门**：探针增 **2 条正例**（`state['position']` / `session['rotation']`）+ **1 条负控制**
+  （字符串里的写法 → 归一**不许造假红**）。
+· **变异实测**：**2/2 判红 + 报 `file:line`** · 字符串里的写法**放行**。
+
+**BO3〔P3〕· 等价写法漏报** —— **已清（两档 · 一条留白）**
+
+· **病灶**：`x = x + v` / `state.position = state.position + 1` 与 `+=` **语义等价**却漏报
+  → 「**登记了 ≠ 会被验**」。
+· **改法**：**自赋值形态**判红（`A = A ± B` · **同一条链** · **不看名字**）。
+· ⚠️ **口径差异（如实登记）**：`A += B` **看名字**（惯用的计数器 / 求和写法）
+  vs `A = A ± B` **不看名字**（本仓**零合法用法** → 是「把累加写成赋值」的伪装形态）。
+· ⚠️ **已知留白（如实登记）**：`Object.assign(state.position, { x: 1 })` 与 `state.position ??= 0`
+  **不判红** —— 两者都是「**状态写入**」而非「累加」；静态判据分不出「写入新值」与「在旧值上累加」
+  → **登记在计划 §12.1 第 13 条** + **两条负控制探针**（**不假装覆盖**）。
+· **变异实测**：**2/2 判红 + 报 `file:line`** · **2/2 留白放行**。
+
+**BO5〔P3〕· 「源码里没有任何 `+=`」与事实不符** —— **已清（只改措辞 · 代码零改动）**
+
+· **逐处核对（实施方亲自核）**：`editor/confidence.ts:55` `frame += 1`（**循环计数器**）·
+  `:57` `joint += 1`（**循环计数器**）· `:58` `sum += …`（**求和**）·
+  `app/importForm.ts:276` `offset += chunkSize`（**循环步进**）· `:278` `binary += …`（**字节拼接**）
+  → **5 处全是帧内局部量**，**不是**跨帧保留的动画状态槽位 → **门禁放行是对的** → **代码零改动**。
+· **改法**：三处同款措辞（**计划 §7.10** + **附录 B 的 T22 条目** + **`README.md`**）改成
+  「源码里**没有任何对动画状态槽位的累加**（现存 5 处 `+=` 全是帧内局部量：循环计数器 / 求和 / 字节拼接）」。
+
+**BO6〔P3〕· `session` 身份每帧变** —— **已清**
+
+· **病灶**：`useEditorSession()` 每次渲染返回**新对象字面量** → `useEffect(…, [session])`
+  **每帧退订 + 重订**（源视频面板的 `transport.on('change')` 订阅被反复重建）·
+  `useMemo(…, [material, session])` **每帧重算**（队形图的 memo 永不命中）。
+· **改法**：会话对象改由**载体**持有（`tool-web/src/editor/editor-session-store.ts` · **纯逻辑** · 不碰 DOM）
+  —— 载体由 `useRef` 持有；`frame` / `playing` / `camera` 走**取值器**（值每帧更新、**身份不变**）；
+  `EditorView` 的队形图 memo 改按**帧号**重算（`currentFrame`）。
+· **守门**：`tool-web/test/editor-session-store.test.ts`（**3 例**）—— ① 多帧之间**身份不变**
+  （值照样变）② 卸载 → `null` ③ 换素材 → **换一份**会话。
+
+### 7BJ.3 跨文档同步（§11 规则 5 · 同一批）
+
+| 文档 | 本批改了什么 |
+|---|---|
+| `后台工具实施计划.md` | 头部**指针行** · **§7.6** 源视频层（无原生控件 / 只跟随 `t` / 拖进度条属 T23）· **§7.10**（BO5 的**准确表述**）· **§12.1 第 13 条**（词边界 + 通用归一 + 自赋值 + 已知留白 + **自带反例 30 条**）· **附录 B 的 T22 条目**（本批落点）· **新增实施记录一节** |
+| `README.md` | 累加表述（BO5）· 单测计数（**12 文件 / 97 例**）· **新增本批段落** |
+| `AUDIT.md` | **只追加**（**§7BJ** + **附录 ZAP**）→ **§0.x 一字未改** |
+| `AGENTS.md` / `实施方案.md` / `schema/**` / `packages/material/src/**` / `packages/material/fixtures/**` / `services/pipeline/src/pipeline/generated/**` / `uv.lock` / `pnpm-lock.yaml` | **未动**（受保护路径）→ §11 的红线三步顺序**不触发** |
+
+### 7BJ.4 未做 / 未验证（如实登记）
+
+· **前端界面未在浏览器人工看过**（本机浏览器 MCP 不可用）→ 源视频面板**去掉原生控件后**的
+  实际观感（够不够用 / 跟不跟手）**没有人眼确认**。
+· **门禁 ⑬ 的自赋值口径与 `+=` 口径不同**（`A = A ± B` **不看名字**）→ **有意**的严格性，
+  但「本地计数器写成自赋值」会被**判红** → 已写进**计划 §12.1 第 13 条**（口径**可复述**）。
+· **`Object.assign` / `??=` 仍是已知留白** → **登记在案**，不假装覆盖。
+· **源视频拖动进度条仍未提供**（属 **T23**）→ 本批**只**去掉原生控件。
+· **真实素材的手性仍未验证**（门禁 ⑫ **层 2** 未启用）。
+· **审计方的复审尚未进行** → **本批六条的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。
+
+---
+
+## 附录 ZAP：**实施方执行记录**（BO1 ~ BO6 整改批 · 2026-12-29）
+
+### ZAP.1 工具与方法
+
+| 工具 | 做法 |
+|---|---|
+| **单步 harness** | `scripts/check.mjs` 的**副本**（`scripts/.tmp-check13.mjs`）—— **判据区逐字节未改**，只把**尾部 runner** 换成「只跑门禁 ⑬ 一步」→ 探针与真实门禁**走同一条判据**（与审计方 `AUDIT.md` 附录 **ZAO.1** 同款口径） |
+| **真实全门禁** | `node scripts/check.mjs` **完整跑**两轮（BO2 注入 → 期望**判红**；BO1 注入 → 期望**保持绿**） |
+| **注入与还原** | 一律**备份式还原**（备份字节 → 注入 → 跑 → 还原 → **sha256 前后比对**）；**绝不用** `git checkout -- .` |
+| **字节级校验** | `AUDIT.md` 前缀 sha256 · CRLF / 孤立 LF 计数 · `U+FFFD` 计数 · BOM · 结尾 CRLF |
+
+### ZAP.2 变异实测清单（**26 条** · 全部实测）
+
+| 组 | 注入 | 期望 | 实测 |
+|---|---|---|---|
+| BO1 | `composition += 1` · `positioning += 1` · `yawning += 1` · `reposition += 1` | **放行** | **4/4 放行** |
+| BO1（既有能力不许退） | `state.position.x += 1` · 跨行 `position`⏎`+= v` · `positionRef.current += v` · `positionRef += v` · `currentTimeMs += dt` | **判红** | **5/5 判红 + 报 `file:line`** |
+| 既有能力（弱名裸用） | `pos += 1` | **放行** | **放行** |
+| BO2 | `state['position'] += 1` · `session['rotation'] += 0.1` | **判红** | **2/2 判红 + 报 `file:line`** |
+| BO2（不许假红） | 字符串里的 `"state['position'] += 1"` | **放行** | **放行** |
+| BO3 | `x = x + v` · `state.position = state.position + 1` | **判红** | **2/2 判红 + 报 `file:line`** |
+| BO3（已知留白） | `Object.assign(state.position, { x: 1 })` · `state.position ??= 0` | **放行**（已登记） | **2/2 放行** |
+| 共享层判据**不许被削弱** | `fetch` · `localStorage` · `Math.random()` · `performance.now()` · `Date.now()` · 写死色值 · 宿主标志位 · 宿主判定标识符 · 宿主取值分支（**9 条**） | **判红** | **9/9 判红 + 报 `file:line`** |
+
+· 工具端那组落 `tool-web/src/editor/clock.ts` · 共享层那组落 `packages/material/src/core/runtime.ts`
+  （**受保护路径** · **只用于当场实测** · 每次**当场还原**）。
+· **每一条**的还原都打印 **sha256 一致 = True**（**26/26**）。
+· ⚠️ **注入必须类型合法**：`const` 上做 `+=` 会让 **tsc** 先红 → 「门禁红了」的原因被**类型错误**顶掉
+  → 证据不干净 → 注入改用 `let`（**真实全门禁**那两轮即因此返工过一次）。
+
+### ZAP.3 门禁与回归面实测（**实施方亲手跑**）
+
+| 项 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（退出码 **0**）；跳过项**均打印原因**（产品端 `web/` 未实现） |
+| 门禁 ⑬ detail | 工具端 UI 扫描 **26 个文件** · **自带反例 30 条**（正例 16 + 负控制 14）· 显式豁免 **0** |
+| 门禁 ⑲ | **17 道（常开 15 / 条件启用 2 / 待落地 0）** · **已实读**计划 §12.1 · **一致**（**门禁总数不变**） |
+| 门禁 ⑳ | **AUDIT.md 的段号占用无重名**（**§7BJ** / **附录 ZAP** 与既有编号不撞） |
+| `uv run --no-sync pytest -q` | **917 passed / 5 skipped**（**不下降**） |
+| `uv run ruff format --check services scripts` / `uv run ruff check services scripts` | **全部已格式化** / **All checks passed!** |
+| `pnpm -r typecheck` / `pnpm -r test` | **全过**（TS 单测：material **16 文件 / 312 例** · tool-web **12 文件 / 97 例** = 基线） |
+| **自建变异** | **26 条 → 26 条符合预期**（**备份式还原 + sha256 逐字节校验**） |
+| **受保护路径** | `git diff --name-status <基线> HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` → **空** |
+
+### ZAP.4 字节级校验（`AUDIT.md` · 只追加）
+| 项 | 实测 |
+|---|---|
+| 追加前 | 字节 **2535114** · CRLF **19966** · 孤立 LF **0** · `U+FFFD` **2** · BOM **无** · 结尾 CRLF **是** |
+| 追加后 | 字节 **2549222** · CRLF **20128** · 孤立 LF **0** · `U+FFFD` **2** · BOM **无** · 结尾 CRLF **是** |
+| 前缀 sha256 | 追加前 **3072839bf403c2fc** → 追加后 **3072839bf403c2fc**（**逐字节未变**） |
+| §0.x | **一字未改**（本轮**只追加** §7BJ 与附录 ZAP） |
+
+### ZAP.5 受保护路径与工作树
+
+· **受保护路径零改动**（`AGENTS.md` / `实施方案.md` / `schema/**` / `packages/material/src/**` /
+  `packages/material/fixtures/**` / `services/pipeline/src/pipeline/generated/**` / `uv.lock` /
+  `pnpm-lock.yaml`）→ **数据契约零变化**（`schema_version` 仍为 **1**）。
+· **工作树**：`git status --short --untracked-files=all` → **空**（实测）。
+· **未使用** `git checkout -- .`（变异还原一律**备份式 + sha256 校验**）。
+
+### ZAP.6 未做 / 未验证（如实登记）
+
+· **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 证据只有**纯逻辑单测 + 类型检查 + 构建**
+  + **门禁注入实测**。
+· **真实素材的手性仍未验证**（门禁 ⑫ **层 2** 未启用：需 `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1`
+  + MediaPipe 权重 + 真实源视频）。
+· **`Object.assign` / `??=` 仍是已知留白**（**登记在案** · 不假装覆盖）。
+· **源视频拖动进度条仍未提供**（属 **T23**）。
+· **审计方的复审尚未进行** → **实施方不自批**（判定归审计方）。

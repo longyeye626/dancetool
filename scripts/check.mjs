@@ -664,6 +664,29 @@ function normalizeClockBracketAccess(raw) {
 }
 
 /**
+ * 把**字符串键下标**归一成**点号写法**（`obj['name']` → `obj.name`）。
+ *
+ * ⚠️ **为什么要有它**（审计 **BO2 · P3**）：下标写法里的 `'name'` **是字符串字面量**
+ *   → 「先剥注释与字符串再匹配」时**被抹掉** → `state['position'] += 1` 与
+ *   `state.position += 1` **同族却判红口径不同**（**漏报** · 且**不报错**）。
+ *   → 归一后交给**同一族判据** → **一处口径**。
+ * ⚠️ **通用，不是只填时钟那一个洞**：任何**字符串字面量键**的下标访问都归一
+ *   （`['position']` / `['rotation']` / `['frameIndex']` / `['now']` …）
+ *   → 判据不再**按写法分叉**。
+ * ⚠️ **只用于工具端 UI 的扫描**（`tool-web/src`）：**共享层不许用这个归一** ——
+ *   共享层的规则里有**裸标识符**形态（`\blocalStorage\b` / `\bMath\s*\.\s*random\b` …）
+ *   → 归一把 `obj['localStorage']` 变成 `obj.localStorage` → **撞上规则** → **假红**
+ *   → 共享层那族仍用**只认时钟**的 `normalizeClockBracketAccess`。
+ * ⚠️ **行结构不变**（归一只换字符、不动换行）→ 报出的行号仍准。
+ *
+ * @param {string} raw 源码原文
+ * @returns {string} 归一后的源码
+ */
+function normalizeBracketAccess(raw) {
+  return raw.replace(/\[\s*(['"])([A-Za-z_$][\w$]*)\1\s*\]/g, '.$2');
+}
+
+/**
  * 在一段源码里找**共享层禁止项**的命中。
  *
  * ⚠️ **判据不能绑死在磁盘文件上**（审计 **AF1 · P2** 的同款要求）→ 反例用例
@@ -803,23 +826,32 @@ const HOST_UI_SCAN_DIRS = ['tool-web/src'];
 
 /**
  * **累加式状态推进**的**判据口径**（**一句话**）：
- * 「**对动画状态槽位的累积推进**」= `+=` / `-=` / `*=` 的**左端（累加目标）带着状态名**。
+ * 「**对动画状态槽位的累积推进**」= `+=` / `-=` / `*=` 的**左端（累加目标）带着状态名**，
+ * **或**「同一个标识符自己累加自己」（`x = x + v`）。
  *
- * ⚠️ **判据分两档**（**可解释 · 可复述** —— 写进计划 §12.1 第 ⑬ 条）：
+ * ⚠️ **判据分两档 + 一条形态判据**（**可解释 · 可复述** —— 写进计划 §12.1 第 ⑬ 条）：
  * · **强状态名**（`position` / `rotation` / `heading` / `yaw` / `currentTime` / `playhead` / `frameIndex`）
- *   —— 累加目标的**任意一段**（裸标识符或成员属性）**含**该名 → **判红**；
- *   （**子串 · 大小写不敏感** → `positionRef` / `state.position.x` / `currentTime` 全中；
- *   ⚠️ **已知假红面**：普通单词恰好含该子串的标识符（如 `composition` 含 `position`）——
- *   **取舍理由**：**漏报方向比误报方向危险**（本项目的老教训）→ 宁可误报、不可漏报。）
+ *   —— 累加目标**按【词边界】切词段**后，**强状态名的词段序列**是**标识符词段序列**的
+ *   **连续子序列** → **判红**；
+ *   （**词边界 · 不是子串** —— 审计 **BO1 · P3**：原先的**子串**口径让
+ *   `composition` / `positioning` / `yawning` / `reposition` 这些**普通单词**误报；
+ *   现在 `positionRef`（词段 `position` + `ref`）/ `currentTimeMs`（`current` + `time` + `ms`）
+ *   / `state.position.x` **仍然全中**。）
  * · **弱状态名**（`pos` / `angle`）—— **只在成员属性位**（`state.angle` / `obj.pos`）判红；
  *   **裸标识符形态放行**（`pos += 1` 纯循环计数器 · `angle += v` 纯求和 → 帧内局部量，
  *   **不是**跨帧保留的状态槽位 → 判红就是**假红**）。
+ * · **自赋值形态**（审计 **BO3 · P3**）—— `x = x + v` / `state.position = state.position + 1`
+ *   —— **左端与右端是同一条链** → **判红**（**不看名字**）。
+ *   ⚠️ **口径差异（如实登记）**：`A += B` **看名字**（循环计数器 / 求和是惯用写法 → 放行），
+ *     `A = A ± B` **不看名字**（这种写法在本仓**零合法用法** → 是「把累加写成赋值」的伪装形态）。
  *
  * 📌 **判红 / 放行对照**：
  * · **判红**：`position += v` · `state.position.x += 1` · `positionRef.current += v` ·
- *   `position`⏎`+= v`（跨行）· `state.angle += v` · `mesh.rotation.y += 0.1`；
+ *   `position`⏎`+= v`（跨行）· `state.angle += v` · `mesh.rotation.y += 0.1` ·
+ *   `state['position'] += 1`（**字符串键下标** · 审计 BO2）· `x = x + v`（**自赋值** · 审计 BO3）；
  * · **放行**：`pos += 1`（纯循环计数器）· `angle += v`（纯求和）· `x += 1`（普通计数器）·
- *   `sum += value`（普通求和）。
+ *   `sum += value`（普通求和）· `composition += 1` / `positioning += 1` / `yawning += 1`
+ *   （**普通单词** · 词边界口径 · 审计 BO1）。
  */
 const HOST_UI_STRONG_STATE_NAMES = [
   'position',
@@ -833,6 +865,24 @@ const HOST_UI_STRONG_STATE_NAMES = [
 
 /** **弱状态名**（裸标识符形态放行 —— 见上方口径说明）。 */
 const HOST_UI_WEAK_STATE_NAMES = ['pos', 'angle'];
+
+/**
+ * **强状态名**的**词段序列**（预切 —— 判红时只做「连续子序列」比对）。
+ *
+ * ⚠️ 切词段的规则见 `splitIdentifierWords()`（camelCase / snake_case / 缩写 / 数字边界）。
+ */
+const HOST_UI_STRONG_STATE_WORDS = HOST_UI_STRONG_STATE_NAMES.map((name) => ({
+  name,
+  words: splitIdentifierWords(name),
+}));
+
+/**
+ * **弱状态名**的**词段序列**（预切 —— 只在成员属性位**整段相等**时判红）。
+ */
+const HOST_UI_WEAK_STATE_WORDS = HOST_UI_WEAK_STATE_NAMES.map((name) => ({
+  name,
+  words: splitIdentifierWords(name),
+}));
 
 /**
  * **工具端 UI 的禁止项**（只两族：**时钟** + **累加**）。
@@ -880,6 +930,92 @@ const HOST_UI_FORBIDDEN = [
 const HOST_UI_EXEMPTIONS = [];
 
 /**
+ * 把标识符切成**词段**（camelCase / snake_case / 缩写 / 数字边界）。
+ *
+ * ⚠️ **为什么切词段**（审计 **BO1 · P3**）：原先的判据是**子串**匹配
+ *   （`lower.includes(name)`）→ `composition` / `positioning` / `yawning` / `reposition`
+ *   这些**普通单词**恰好含 `position` → **假红**（审计实测 5 处误报 · **不报错**）。
+ *   → 现在按**词边界**切：命中 = **强状态名的词段序列**是**标识符词段序列**的
+ *     **连续子序列**（**顺序 + 连续**都要对得上）。
+ *   ⚠️ **切法**：`positionRef` → `position` + `ref` · `currentTimeMs` → `current` + `time` + `ms`
+ *   · `XMLParser` → `xml` + `parser` · `frame2Index` → `frame` + `2` + `index`。
+ *
+ * @param {string} identifier 标识符（可含 `_` / `$` / 数字等）
+ * @returns {string[]} 词段（小写 · 顺序与出现顺序一致）
+ */
+function splitIdentifierWords(identifier) {
+  const words = [];
+  for (const part of identifier.split(/[^A-Za-z0-9]+/)) {
+    if (part === '') continue;
+    const chunks = part.match(/[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+/g) ?? [];
+    for (const chunk of chunks) words.push(chunk.toLowerCase());
+  }
+  return words;
+}
+
+/**
+ * 判断**词段序列**里是否**连续**含有某个词段序列（顺序也要对得上）。
+ *
+ * @param {string[]} words 标识符的词段序列
+ * @param {string[]} needle 状态名的词段序列
+ * @returns {boolean} 是否连续命中
+ */
+function containsWordSequence(words, needle) {
+  if (needle.length === 0 || words.length < needle.length) return false;
+  for (let start = 0; start + needle.length <= words.length; start += 1) {
+    let matched = true;
+    for (let offset = 0; offset < needle.length; offset += 1) {
+      if (words[start + offset] !== needle[offset]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
+/**
+ * 在词段序列里找**强状态名**（词段序列**连续命中**）。
+ *
+ * @param {string[]} words 标识符链的词段序列
+ * @returns {string | null} 命中的强状态名（没命中 = `null`）
+ */
+function findStrongStateName(words) {
+  for (const entry of HOST_UI_STRONG_STATE_WORDS) {
+    if (containsWordSequence(words, entry.words)) return entry.name;
+  }
+  return null;
+}
+
+/**
+ * 在**成员属性位**找**弱状态名**（属性名**整段相等**才判红）。
+ *
+ * ⚠️ **为什么弱名要更严**：弱名（`pos` / `angle`）是**常见短词** → 词段命中会误报
+ *   （`obj.posX` / `obj.myPos`）→ 只认**整段相等**（与旧口径一致）。
+ *
+ * @param {string[]} parts 标识符链的各段（已去空白）
+ * @returns {string | null} 命中的弱状态名（没命中 = `null`）
+ */
+function findWeakStateNameInMember(parts) {
+  for (let index = 1; index < parts.length; index += 1) {
+    const partWords = splitIdentifierWords(parts[index]);
+    for (const entry of HOST_UI_WEAK_STATE_WORDS) {
+      if (partWords.length !== entry.words.length) continue;
+      let same = true;
+      for (let offset = 0; offset < entry.words.length; offset += 1) {
+        if (partWords[offset] !== entry.words[offset]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return entry.name;
+    }
+  }
+  return null;
+}
+
+/**
  * **累加式状态推进**的匹配器（**整段文本**匹配 —— 不是逐行）。
  *
  * ⚠️ **为什么不再逐行**（审计 **BN1 · P2**）：逐行匹配对三种写法**全部漏报** ——
@@ -889,13 +1025,17 @@ const HOST_UI_EXEMPTIONS = [];
  *   → 守门在 **T22 最可能出现的写法上没牙** → 现在改成「**整段文本 + 偏移量 → 行号**」。
  *
  * 📌 **判红 / 放行的口径**（与上方 `HOST_UI_STRONG_STATE_NAMES` 的注释同款）：
- * · **强状态名**：累加目标的**任意一段**（裸标识符 / 成员属性）**含**它 → 判红（子串 · 大小写不敏感）；
- * · **弱状态名**（`pos` / `angle`）：**只在成员属性位**判红；**裸标识符放行**。
+ * · **强状态名**：**词边界**（词段序列**连续**命中）→ 判红（审计 **BO1** 修掉了子串误报）；
+ * · **弱状态名**（`pos` / `angle`）：**只在成员属性位**判红；**裸标识符放行**；
+ * · **自赋值形态**（审计 **BO3**）：`A = A ± B`（**同一条链**）→ 判红（**不看名字**）。
  *
  * ⚠️ **已知边界**（如实登记，不假装没有）：
  *   · `arr[0] += 1`（下标形态）**不判红**（判据只认标识符与属性链）；
  *   · `++` / `--` **不判红**（本族只覆盖 `+=` / `-=` / `*=`）；
- *   · 别名转写（`const p = state.position; p += 1`）**不判红**（静态判据做不到数据流分析）。
+ *   · 别名转写（`const p = state.position; p += 1`）**不判红**（静态判据做不到数据流分析）；
+ *   · **`Object.assign(state.position, { x: 1 })` 与 `state.position ??= 0` 不判红**
+ *     （审计 **BO3** 登记的**已知留白** —— 两者都是「状态写入」而非「累加」；
+ *     静态判据分不出「写入新值」与「在旧值上累加」→ **登记在案，不假装覆盖**）。
  *
  * @param {string} code 已剥注释与字符串的源码
  * @returns {{ index: number, label: string, rule: string }[]} 命中（index = 字符偏移）
@@ -906,28 +1046,32 @@ function findAccumulationHits(code) {
   let match;
   while ((match = chainRe.exec(code)) !== null) {
     const parts = match[1].split('.').map((part) => part.trim());
-    const isMember = parts.length >= 2;
-    let hitName = null;
-    // 强状态名：任意一段**含**它 → 判红
-    for (const part of parts) {
-      const lower = part.toLowerCase();
-      const strong = HOST_UI_STRONG_STATE_NAMES.find((name) => lower.includes(name.toLowerCase()));
-      if (strong !== undefined) {
-        hitName = strong;
-        break;
-      }
-    }
+    const words = [];
+    for (const part of parts) words.push(...splitIdentifierWords(part));
+    // 强状态名：**词边界**（词段序列连续命中）→ 判红
+    let hitName = findStrongStateName(words);
     // 弱状态名：**只在成员属性位**判红（裸标识符 = 帧内局部量 → 放行）
-    if (hitName === null && isMember) {
-      const weak = HOST_UI_WEAK_STATE_NAMES.find((name) =>
-        parts.some((part) => part.toLowerCase() === name.toLowerCase()),
-      );
-      if (weak !== undefined) hitName = weak;
-    }
+    if (hitName === null) hitName = findWeakStateNameInMember(parts);
     if (hitName === null) continue;
     hits.push({
       index: match.index,
       label: `累加式状态推进（${hitName} += …）`,
+      rule: '动画状态必须由 t 推导，不许累加（AGENTS.md §9 · 第一条 checklist）',
+    });
+  }
+  // ⚠️ **自赋值形态**（审计 **BO3 · P3**）：`x = x + v` / `state.position = state.position + 1`
+  //   —— **左端与右端是同一条链** → 判红（**不看名字**）。
+  //   ⚠️ **为什么与 `A += B` 口径不同**：`+=` 是**惯用**的计数器 / 求和写法（**看名字**），
+  //     `A = A ± B` 在本仓**零合法用法** → 是「把累加写成赋值」的伪装形态（**不看名字**）。
+  const selfRe =
+    /([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*=(?![=])\s*([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*([+-])(?![=])/g;
+  while ((match = selfRe.exec(code)) !== null) {
+    const left = match[1].replace(/\s+/g, '');
+    const right = match[2].replace(/\s+/g, '');
+    if (left !== right) continue;
+    hits.push({
+      index: match.index,
+      label: `累加式状态推进（自赋值 ${left} = ${left} ± b）`,
       rule: '动画状态必须由 t 推导，不许累加（AGENTS.md §9 · 第一条 checklist）',
     });
   }
@@ -982,7 +1126,7 @@ function lineNumberAt(code, index) {
  * @returns {{ line: number, label: string, rule: string }[]} 命中
  */
 function findHostUiForbiddenHits(raw) {
-  const code = stripCommentsAndStrings(normalizeClockBracketAccess(raw));
+  const code = stripCommentsAndStrings(normalizeBracketAccess(raw));
   return matchHostUiRules(code).map((hit) => ({
     line: lineNumberAt(code, hit.index),
     label: hit.label,
@@ -1093,6 +1237,77 @@ const HOST_UI_PROBES = [
   {
     label: '负控制：字符串里的 performance.now()',
     source: "const tip = 'performance.now()';\n",
+    expectBlocked: false,
+  },
+  {
+    label: '② 累加式动画（词边界 · positionRef += v —— 审计 BO1）',
+    source: 'positionRef += v;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（position += …）',
+  },
+  {
+    label: '② 累加式动画（词边界 · currentTimeMs += dt —— 审计 BO1）',
+    source: 'currentTimeMs += dt;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（currentTime += …）',
+  },
+  {
+    label: '② 累加式动画（字符串键下标 state[\'position\'] += 1 —— 审计 BO2）',
+    source: "state['position'] += 1;\n",
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（position += …）',
+  },
+  {
+    label: '② 累加式动画（字符串键下标 · 非 position 族 session[\'rotation\'] += 0.1 —— 审计 BO2 的通用性）',
+    source: "session['rotation'] += 0.1;\n",
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（rotation += …）',
+  },
+  {
+    label: '② 累加式动画（自赋值 x = x + v —— 审计 BO3）',
+    source: 'x = x + v;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（自赋值 x = x ± b）',
+  },
+  {
+    label: '② 累加式动画（自赋值 · 成员链 state.position = state.position + 1 —— 审计 BO3）',
+    source: 'state.position = state.position + 1;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（自赋值 state.position = state.position ± b）',
+  },
+  {
+    label: '负控制：普通单词 composition += 1（词边界放行 —— 审计 BO1）',
+    source: 'composition += 1;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通单词 positioning += 1（词边界放行 —— 审计 BO1）',
+    source: 'positioning += 1;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通单词 yawning += 1（词边界放行 —— 审计 BO1）',
+    source: 'yawning += 1;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通单词 reposition += 1（词边界放行 —— 审计 BO1）',
+    source: 'reposition += 1;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：字符串里的累加写法（"state[\'position\'] += 1" —— 审计 BO2 的归一不许造假红）',
+    source: 'const tip = "state[\'position\'] += 1";\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：Object.assign(state.position, { x: 1 })（**已知留白** —— 审计 BO3 登记）',
+    source: 'Object.assign(state.position, { x: 1 });\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：state.position ??= 0（**已知留白** —— 审计 BO3 登记）',
+    source: 'state.position ??= 0;\n',
     expectBlocked: false,
   },
 ];
@@ -2853,7 +3068,7 @@ function stepSharedLayerRedLines() {
       const templateStartLine = raw.slice(0, template.index).split('\n').length;
       for (const expr of extractTemplateInterpolations(template.text)) {
         const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
-        const exprCode = stripCommentsAndStrings(normalizeClockBracketAccess(expr.text));
+        const exprCode = stripCommentsAndStrings(normalizeBracketAccess(expr.text));
         for (const hit of matchHostUiRules(exprCode)) {
           if (scope !== undefined && isExemptLine(scope, line)) continue;
           addHostUiHit(file, line, { label: hit.label }, `模板插值：${hit.rule}`);
