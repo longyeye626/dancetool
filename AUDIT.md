@@ -17637,3 +17637,285 @@ $ git diff --name-status fd7b004 HEAD -- schema packages/material/src packages/m
 - **审计方的复审尚未进行** → **BK1 ~ BK6 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。
 
 ---
+
+## §0.81：**第六十三轮审计**（BK1 ~ BK6 整改批 · 2026-12-28）
+
+> 📌 **本轮被审对象**：`aa50cee`（BK1）· `4c4a4b5`（BK2 / BK3 / BK5 / BK6）· `7837ab2`（登记）；
+> 基线 = `f5d1ba3`（第六十二轮审计报告）· 分支 `feat/t16-formation` · **只 commit、未 push**。
+>
+> 📌 **编号段**：本轮新开 **`BL1` ~ `BL5`** —— 全仓扫描 `\bBL\d*\b`（`*.md / *.ts / *.tsx / *.mjs / *.json / *.py`，
+> 排除 `node_modules` / `.venv` / `workspace` / `.git`）**命中 0 处** → **BL 未被占用**；
+> 新章节用 `§0.81` / `§7AZ` / `附录 ZAF`（同样全仓未占用）。
+> 实施方已占用 **BJ**（内部简称）与 **BK**（审计方原文编号）→ 本轮**避开**。
+>
+> 🔎 **本轮的一句话**：**BK1 / BK2 / BK5 真闭环**（取值机**三层**都在 · 两行不一致**当场拒且库里不留一行** ·
+> 传下去守门在我自造的 **4 条**形态下**全部转红** · 旧库**四种**形态全部给可读中文出路）；
+> **BK3 / BK4 / BK6 部分闭环** —— BK3 的「**码 → 类别**」**语义无守门**（把 `stage_conflict` 的类别从 `stale` 改成 `invalid` → **全绿**）；
+> BK4 的源码级扫描器**漏「标识符键的对象字面量」与「字符串拼接」**（写「状态 → 文案映射表」最自然的形式绕过）；
+> BK6 的「**说过头的话不许被当结论断言**」那条守卫**在它针对的那个位置根本没有牙**
+> （计划里 6 处含「漂移不可能」的行**全部**被 ±3 行窗口豁免）。
+
+### 0.81.1 结论摘要
+
+**🚧 有条件通过**（BK1 ~ BK6 整改批）。
+
+| 编号 | 级别 | 审计方的判据 | 本轮实测判定 | 一句话依据（证据见 **附录 ZAF**） |
+|---|---|---|---|---|
+| **BK1** | P2 | 取值机**三层**都在 + **两行一致** + 取值域落规格 | ✅ **真闭环** | 模型层 `Literal`（**从 `stages.SOURCE_KINDS` 派生**）→ 非法值 **422**（三条路径实测）· 代码层 `register_material` **当场拒** · 库层 CHECK（`materials` 与 `jobs` **共用同一份**）→ 直插 `BOGUS` **IntegrityError** · 不一致 → **400** 且**库里 0 行**、**凭证目录未创建** · `tool-api` 生产代码里 `source_kind` 字面量**只有一处** · 规格（方案 §5.4 + 计划 §6.1）**都写了**取值域 |
+| **BK2** | P3 | AST 守门补到「**真的进了仓储调用的实参**」+ 运行期逐字段落库 | ✅ **真闭环** | 我自造 **4 条**形态（M-A / 两层间接 + 错值 / 放进 dict + 错值 / 传**别的字段**的值）→ **全部转红**（AST 守门 + 运行期守门同时转红）· 运行期断言覆盖**全部 12 条路由 × 全部字段**（含嵌套模型那一半）· 承重 = 运行期 ✓ |
+| **BK3** | P3 | 拒因码**半结构化** → 结构化 + 前端**真分流** | 🚧 **部分闭环** | 真实 HTTP 实测：409 响应体 = `{"detail":…, "reason":…}` ✓ · 端点 == 代码层登记 ✓ · 前端 `ApiError` **按字段读** `reason`（**不解析字符串**）✓ · 三类文案**各不相同** ✓；**但**「**码 → 类别**」的**语义**无守门（**BL3**） |
+| **BK4** | P3 | 源码级守门**覆盖面**太窄 | 🚧 **部分闭环** | 扫描范围**已扩到全部 `tool-web/src/**`**（临时文件实测 → 红）· 注释 vs 代码 ✓ · 反引号 ✓；**但**漏「**标识符键的对象字面量**」与「**字符串拼接**」（**BL4**） |
+| **BK5** | P3 | 列核对**排在建表之后** → 旧库先炸 sqlite 原文 | ✅ **真闭环** | 四种旧库形态（缺普通列 / 缺**被索引引用的列** / 只有 `jobs` 表 / 只有 `materials` 表）→ **全部**「中文提示 + 重建出路 + **无裸 traceback**」✓ · 新库**正常启动** ✓（不误伤） |
+| **BK6** | P3 | 计划里仍留一处「漂移不可能」 | 🚧 **部分闭环** | 把 T21 那一格改回旧说法 → **红** ✓（**但只有 1 条**，实施方自报 2 条）；「**说过头不许被当结论断言**」那条守卫**对它针对的那一格没有牙**（**BL5**） |
+
+**本轮新开 5 条**（**BL1 ~ BL5 · 全部 P3** · **无 P2**）—— 逐条见 **§0.81.3**。
+
+### 0.81.2 判据核对表（逐条规格 → 审计方**自建探针**的实测证据）
+
+| 判据（出处） | 审计方怎么验 | 实测结果 | 判定 |
+|---|---|---|---|
+| **BK1**：非法 `source_kind` → **当场拒**（**三层都在**） | 自建探针：三条路径各送一个非法值 + 绕过应用层**直插库** | 模型层 **422**（三条路径都是）· 库层 CHECK → **IntegrityError**（`materials` 与 `jobs` 都是）· 代码层 `register_material` 另有当场拒 | ✅ |
+| **BK1**：同一次导入里 `jobs` 行与 `materials` 行**必然一致** | 探针：请求 `url` + 素材 `local` → 看**状态码 + 库里行数 + 凭证目录** | **400** + 库里 `jobs`/`materials` **各 0 行** + **凭证目录未创建** ✓ · 三种合法组合（不带 / 都带一致 url / 都带一致 local）→ 两行**逐次相同** ✓ | ✅ |
+| **BK1**：取值域**同一份**（不许各写一份字面量） | 自写扫描器：全仓生产代码（`services/**`，排除 `tests/`）搜 `url` + `local` 字面量 | `tool-api` **只有 `stages.SOURCE_KINDS` 一处** ✓ · 模型 `Literal` 与 `db` 的 CHECK **都从它派生** ✓ · **但 `pipeline` 包里另有第二份**（**BL1**） | 🚧 → **BL1** |
+| **BK1**：取值域**真的写进规格**（不是只写进代码注释） | 读 `实施方案.md` §5.4 + 计划 §6.1 | 方案 §5.4 的审核字段清单**含 `source_kind`** ✓ · 计划 §6.1 的 SQL 注释两处都写 `url | local` ✓ + 一段「**取值域 = `url` / `local`**」的说明 ✓ | ✅ |
+| **BK1**：旧库的**库层防线不存在** —— 这条登记**诚实吗** | 探针：造一个**有 `source_kind` 列但无 CHECK** 的旧库 → 走 API + 直插 | API 层**仍拒**（**422**）✓ · 直插 `BOGUS` → **成功落库** ✓ → 实施方的登记**属实**（旧库**只有代码层**那几道）→ **判 P3 残留**（可接受：无迁移是既定设计 → 但要**如实留痕**） | ✅（登记属实） |
+| **BK2**：审计方上一轮的 **M-A 形态**必须转红 | 备份式还原 + sha256 + 清 `__pycache__` + 锚点命中 1 次 | **红**（AST 守门 + 运行期守门**同时**红）✓ | ✅ |
+| **BK2**：**两层以上**的间接传递抓不抓得住 | 探针：`x = body.title` → `y = 'WRONG'` → 传 `y`；`d = {'k': 'WRONG'}` → 传 `d['k']`；传**别的字段**的值 | **三条全部红** ✓ → AST 守门**追的不止一层**（`_reads_of` 沿赋值链递归）· 运行期守门同时兜住 | ✅ |
+| **BK2**：运行期断言**真覆盖全部路由 × 全部字段** | 读守门文件 + 逐条点算 | **12** 条路由**全部**有运行期落库断言（含 `expected_status` / `expected_lease_epoch` 这两个**非列**字段 → 断言其**效果** = 409）✓ | ✅ |
+| **BK2**：守门**不许漏掉新路由** | 探针：往 `app.py` 加一个吃**新请求模型**的路由 → 跑守门 | **绿**（38 passed）→ 对照表漏登记**不会被发现**（**BL2**） | ❌ → **BL2** |
+| **BK3**：409 响应体**真的有** `reason` 字段 | **真 HTTP**（不是看字符串）：重复登记 / stage 跳级 / 缺凭据 / 租约不匹配 / 未审核就导出 | 五条 409 的响应体**都**是 `{"detail": …, "reason": "<码>"}` ✓ · `detail` 里的 `[<码>]` 前缀**保留** ✓（不破坏 BI2 既有守门） | ✅ |
+| **BK3**：码 → 状态码**一一对应且稳定** | 探针 + 读守门 | 全部拒因走 **409** ✓ · 码是**小写下划线短标识** ✓ · 端点返回的码表**逐字等于**代码层登记 ✓ | ✅ |
+| **BK3**：**每个注册的码都真能被报出来** | 探针逐个触发 | 我实测报出 **6** 个 + 守门文件覆盖 `status_conflict` / `license_unknown` / `integrity_conflict` / `stage_conflict`（单元级）→ **9 / 11** 有可复现路径；`write_conflict`（通用兜底）与 `status_transition_invalid`（我实测可达但**无专属用例**）→ 登记为**观察**（见 §0.81.5） | 🚧（登记为观察） |
+| **BK3**：前端**真的分流** | 读 `client.ts`（`extractReason` **按字段读**）· 读 `conflictNotice.ts`（三类文案**各不相同**）· 读 `App.tsx` / `ImportDialog.tsx`（调用点） | 前端**不解析 `detail` 字符串** ✓ · 三类给**不同的处理建议** ✓ · 未知码 → **兜底不猜** ✓ | ✅ |
+| **BK3**：`GET /api/conflict-reasons` 是不是「泄密」 | **自己判**：回环单机（R16）· 无鉴权面 · 返回的**只是分类**（不泄露路径 / 凭证 / 库结构） | **不判为泄密** ✓ —— 但**它是内部码表** → 只许给**回环**（已满足）→ 登记为「口径已定」 | ✅（可接受） |
+| **BK3**：「**码 → 类别**」的语义有没有守门 | 变异：把 `stage_conflict` 的类别从 `stale` 改成 `invalid` → 跑全套 | **绿（存活）** → 前端会把「**别人改过**」说成「**你写错了**」→ **无人发现**（**BL3**） | ❌ → **BL3** |
+| **BK4**：扫描器**不是空跑** | 自造临时文件（跑完删除）：直白字面量 / 反引号 / 变量间接 | 三条**全部红** ✓ · 注释里的字面量**不误伤** ✓ | ✅ |
+| **BK4**：扫描范围**真的扩到全部前端源码** | 探针：往 `tool-web/src/` 放**临时文件** → 跑守门 → 删除 → 复跑 | 新文件里的状态字面量 → **红** ✓ · 删除后复跑 → **绿** ✓ | ✅ |
+| **BK4**：前端**不再自带**状态清单 | 读源码 + 自写扫描（`tool-web/src/**` 全量） | 前端源码里**状态字面量 0 处**（只在**注释**里出现 → 守门正确忽略）✓ · 组件走 `canRetry` / `canCancel`（**后端给的集合**）✓ | ✅ |
+| **BK4**：端点集合**等于**后端状态机派生的那份 | 探针比对 `/api/job-statuses` 与 `stages` | `statuses` / `retryable` / `cancellable` / `cancel_status` **全部等于** `JOB_STATUSES` / `REQUEUE_SOURCES` / `CANCELLABLE_JOB_STATUSES` / `JOB_STATUS_CANCELLED` ✓ | ✅ |
+| **BK4**：扫描器**该抓而抓不到**的形态 | 探针：标识符键的对象字面量（`{ failed: '失败', … }`）/ 字符串拼接（`'fail' + 'ed'`）/ 模板拼接 | 三条**全部绿** → **绕过**（**BL4**） | ❌ → **BL4** |
+| **BK5**：各种旧库形态 → **可读中文**，**不许**裸 traceback | 造 4 种旧库 → 跑**真实启动路径** `app.run()` | 四种**全部**：`SystemExit` + 中文 + **重建出路** + **无裸 traceback** ✓ | ✅ |
+| **BK5**：新库**仍能正常启动**（别误伤） | 新库 → `create_app` → `/api/health` → 完整 `run()` 路径 | **200** ✓ · `run()` 走到「服务器将要启动」✓ | ✅ |
+| **BK5**：实施方登记的「BK5-M1 存活」—— **「列核对提前」到底是不是承重** | 变异：把列核对挪回建表之后、**保留兜底重抛** | **绿（存活）** → 与实施方登记**一致**；**审计方裁决**：**结局**由兜底重抛守住 → 「列核对提前」**不是承重**，是**洁癖级**；守门断言的**口径本来就该是结局**（实测：该变异下 `test_db_outdated_shapes.py` **5 条仍全绿**）→ **接受现状**，但建议**把断言口径明确写成「结局」** | ✅（接受现状） |
+| **BK5**：`_EXPECTED_COLUMNS` 与建表脚本**漂移** | 变异：给 `db.SCHEMA` 加一列却不改清单 | **红** ✓（`test_the_expected_columns_match_a_freshly_created_database` + 两条计划对照） | ✅ |
+| **BK6**：把 T21 那一格**改回**旧说法 → 必须红 | 备份式还原 + sha256 + 锚点命中 1 次 | **红** ✓ —— **但只有 1 条**（实施方自报 2 条） | 🚧 → **BL5** |
+| **BK6**：这条守门**抗不抗漂移** | 读守门实现 | 那句准确表述**从 `实施方案.md` 现取**（正则取**最长**的「不会漂」短语）→ 规格改了守门**跟着改** → **「规格与计划一起写错 → 守门一起绿」** 这个风险**确实存在**；但另有**独立**的一条（不许断言过头的话）→ 合并后**不是恒绿**。**代价**：规格层措辞前面多一个汉字 → 守门**假红**（脆）→ 登记为**观察** | 🚧（可接受 · 有代价） |
+| **上一轮已通过部分没被改坏** | 自建**回归变异** 6 条（凭据作用域 / `status` 的 CAS / 清错白名单 / `source_kind` 的库层 CHECK / `_EXPECTED_COLUMNS` 漂移 / **码→类别**） | 前五条**全部红** ✓ · **第六条绿（存活）** → **BL3** | 🚧 |
+| **契约零变化** | `git diff --name-status f5d1ba3 HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` | **空** ✓ · `AGENTS.md` **0 行 diff** ✓ · `schema_version` 仍为 **1** ✓ | ✅ |
+
+### 0.81.3 本轮新发现（**BL** 段 · 全仓未占用 · **全部 P3** · **无 P2**）
+
+| 编号 | 级别 | 一句话 | 触发条件 → 影响 | 证据 | 整改落点 |
+|---|---|---|---|---|---|
+| **BL1** | **P3** | `source_kind` 的取值域在 **`pipeline` 包里另有第二份字面量** → BK1 的「唯一真相源」只在 `tool-api` 内成立 | `stages.SOURCE_KINDS` 增删一个取值（如 `upload`）→ `tool-api` 三层全放行、`pipeline` 的 `SourceSpec` **仍只认 `url` / `local`** → **两层各说各话**（**不报错** → 表现是「导入到一半被拒」，**看起来像**别的错） | 探针 ⑤（生产代码全仓扫 `url` + `local` 字面量）：`services/pipeline/src/pipeline/ingest.py:404` · `if self.kind not in {"url", "local"}:`；`tool_api/stages.py:147` 是另一处（**这一处是对的**） | `services/pipeline/src/pipeline/ingest.py:404`：改成**从同一份取值机派生**（要么把 `SOURCE_KINDS` 提到两个包都能 import 的中性位置，要么在 `pipeline` 侧**从 `stages` 导入**）→ 并加一条**双向**守门（两处取值集合必须相等） |
+| **BL2** | **P3** | BK2 的「字段覆盖对照表**不许漏路由**」那条守卫**只认已登记的模型名** → **新增一个吃新请求模型的路由**时，**漏登记不会被发现** | 下一棒加一个路由（吃一个**新**请求模型）→ 对照表漏登记 → **那条路由的字段**既不受 AST 守门也不受运行期守门 → 将来「**读了却不传**」在它身上**静默发生**（端点 **201** · 库里是空的 · **不报错**） | 探针 ⑦：往 `app.py` 加 `class AuditProbeModel(BaseModel)` + 一个吃它的路由 → 跑 `test_request_field_coverage.py` → **38 passed（全绿）**；锚点：那条守卫的 `actual` 集合 = 「注解以 `Body` 开头」∪「**已登记的 12 个模型名**」 | `services/tool-api/tests/test_request_field_coverage.py`：`test_the_field_coverage_table_covers_every_route_that_takes_a_request_body` 的 `actual` 集合改成**从 `models` 模块现取全部 `BaseModel` 子类**（再加「非 `Body` 开头但注解是个模型的路由」）→ 新模型路由**必须**登记 → 漏登记**立刻红** |
+| **BL3** | **P3** | 「**码 → 类别**」的**语义**无守门 → 前端的分流依据**可以被无声改错** | 把 `stage_conflict` 的类别从 `stale`（别人改过）改成 `invalid`（你写错了）→ 前端把「**别人改过这条作业**」提示成「**你写错了阶段，请按当前状态重试**」→ **全套守门全绿**（`test_every_registered_reason_has_exactly_one_category` 只比**键集合**；端点那条与代码层**同源** → 恒真） | 回归变异 **R6**：`stages.py` 的 `CONFLICT_REASON_CATEGORIES` 里把 `CONFLICT_REASON_STAGE_CONFLICT` 的值改成 `CONFLICT_CATEGORY_INVALID` → **全量 `services/tool-api/tests` 全绿（0 红）**；锚点：`services/tool-api/src/tool_api/stages.py:122-134` | `services/tool-api/tests/test_conflict_reasons.py`：加一条**类别语义**断言（至少钉住「**并发 / 别人改过**」那一族**全部**属 `stale`、「**你写错了**」那一族全部属 `invalid`、`state` 是第三类）→ 改一条类别**立刻红** |
+| **BL4** | **P3** | BK4 的源码级扫描器**只抓「字符串字面量」** → **标识符键的对象字面量**与**字符串拼接**绕过 | 前端写「**状态 → 文案**」映射表（`{ failed: '失败', done: '完成' }` —— 标识符键，**最自然的形式**）→ 扫描器**看不见** → 前端**自带一份状态清单**（正是 BK4 要禁的那件事）→ **界面比后端宽 / 窄**（**不报错**） | 探针 ④：临时文件三形态 —— 标识符键对象字面量 → **绿**；`'fail' + 'ed'` → **绿**；`` `fail${'ed'}` `` → **绿**；对照：直白字面量 / 反引号 / 变量间接 → **红** | `services/tool-api/tests/test_frontend_status_literals.py`：扫描器补「**对象字面量的键**」（标识符键也算）+ 「**拼接后的常量折叠**」（或直接禁「状态名出现在标识符位置」）→ 让 H / D / F 三形态**转红** |
+| **BL5** | **P3** | BK6 的「**说过头的话不许被当结论断言**」那条守卫**对它针对的那一格没有牙**（且实施方**自报的红例数与实测不符**） | 把 T21 那一格改回「**漂移不可能**」→ 实际只有 **1** 条红（`test_the_t21_decision_row_quotes_the_canonical_claim`）→ 实施方自报 **2** 条；`test_the_plan_never_asserts_the_overclaim`（±3 行窗口 + 订正标记词）**对当前计划里 6 处含「漂移不可能」的行全部豁免** → 这条守卫**在它针对的位置不生效**（=「登记了 ≠ 会被验」） | 探针 ③ / 变异 BK6-M-1：**1 failed**（`test_the_t21_decision_row_quotes_the_canonical_claim`）· 探针 ④ 末尾的窗口清点：计划里含「漂移不可能」的行 = **6** 行，**会被这条守卫判红的行 = 0**（窗口里都有「订正 / 准确说法 / 说过头 / 原句」标记词） | `services/tool-api/tests/test_plan_contract.py`：把「±3 行窗口 + 订正标记词」的豁免改成**逐处登记的允许清单**（哪几行**允许**引用「漂移不可能」、为什么）→ 未登记的行**判红** → 守卫**有牙**；并**订正实施方 §7AY / 附录 ZAE 的「2 条红」为实测口径** |
+
+### 0.81.4 审计方**自建**变异矩阵（备份式还原 + sha256 校验 + 清 `__pycache__` + 锚点恰好命中 1 次；**绝不** `git checkout -- .`）
+
+| 编号 | 变异 | 目标 | 实测 | 判定 |
+|---|---|---|---|---|
+| **BK2-M-A** | `create_job` 读 `body.title` 却传 `title=""`（**审计方上一轮的 M-A 形态**） | `test_request_field_coverage.py` | **红**（AST 守门 + 运行期守门**同时**红） | ✅ 守门有牙 |
+| **BK2-C1** | 两层局部变量间接 + **错值**（`x = body.title` → `y = 'WRONG'` → 传 `y`） | 同上 | **红** | ✅ 追的不止一层 |
+| **BK2-C2** | 放进 `dict` 再传（**错值**） | 同上 | **红** | ✅ |
+| **BK2-C3** | 传**别的字段**的值（`title = body.source`） | 同上 | **红** | ✅ |
+| **BK5-M-1** | 列核对挪回建表之后（**保留**兜底重抛） | `test_db_outdated_shapes.py` | **绿（存活）** | ⚠️ 与实施方登记**一致** → 结局由兜底重抛守住（见 §0.81.2） |
+| **BK6-M-1** | T21 那一格改回「漂移不可能」 | `test_plan_contract.py` | **红**（**1** 条） | 🚧 实施方自报 2 条 → 见 **BL5** |
+| **R1** | 去掉 `needs_credential` 的判定（**BF1** 凭据作用域） | 全部 `services/tool-api/tests` | **红**（19 例） | ✅ 上一轮的守门没被改坏 |
+| **R2** | `WHERE` 去掉 `status` 条件（**BD1** 的比较并交换） | 同上 | **红**（31 例） | ✅ |
+| **R3** | 清错起点白名单放宽到含 `done`（**BI7** 的 RG3 形态） | 同上 | **红**（2 例） | ✅ |
+| **R4** | 去掉 `materials.source_kind` 的库层 CHECK（**BA9**） | 同上 | **红**（3 例） | ✅ |
+| **R5** | 给 `db.SCHEMA` 加一列却不改 `_EXPECTED_COLUMNS`（**BI6** 漂移） | 同上 | **红**（3 例） | ✅ |
+| **R6** | 把 `stage_conflict` 的类别从 `stale` 改成 `invalid`（**BK3** 语义） | 同上 | **绿（存活）** | ❌ → **BL3** |
+
+### 0.81.5 诚实记账（未验证项 / 观察 · 如实登记，不装作审过）
+
+- ⚠️ **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 前端只有 **vitest（纯逻辑）+ `tsc --noEmit`** 两项证据 → **不许**承诺截图 / 像素级验证。
+- ⚠️ **前端组件本身没有单测**（本仓**无 jsdom** → 不新增依赖）→「前端不许自带状态清单」那条**只能源码级守** → 而源码级扫描器**有 BL4 的绕过形态**。
+- ⚠️ **旧库里 `materials.source_kind` 的 CHECK 缺失**（`CREATE TABLE IF NOT EXISTS` 对已存在的表是空操作 → **本仓没有迁移机制**）→ 实施方登记**属实**；旧库**只有代码层**那几道防线（模型 422 / 仓储当场拒 / 路由 resolve）→ 判 **P3 残留**（可接受 · 但须**如实留痕**）。
+- ⚠️ **本机真实的旧 `workspace/tool.db`** 仍**未重建** → 旧库复现用的是**审计方自造**的旧库（缺列 / 无 CHECK 的表结构），**没动**真实库。
+- ⚠️ **进程级并发未用真 worker 复验** → `stage_conflict` 的守门是**单元级**（直接调内部函数）→ 真实并发窗口未复验（沿用既有登记）。
+- ⚠️ **MediaPipe 权重缺失** → 姿态 / 候选两格**未用真实素材跑过** → **门禁 ⑫ 层 2** 与 **⑥-c** 未验（跳过原因**已打印**）。
+- ⚠️ **`job_files` 未建表**（→ `T20-B1` · **未关闭**）· ⚠️ **组包未接线**（→ `[ ] T21-B1`）→「素材登记 ≠ 已组包」这条缺口**依然存在**。
+- ⚠️ **导出的处理器仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕（**不谎报完成**）。
+- 👁 **观察（未开条目）**：拒因码共 **11** 个；`write_conflict` 是 `JobConflictError` 的**通用兜底**（`回写影响 0 行`）→ **没有专属用例**、实际近乎不可达；`status_transition_invalid` 我**实测可达**（终态被覆盖）但**无专属用例** → 两者合计 **9 / 11** 有可复现路径 → 登记备查。
+- 👁 **观察（未开条目）**：BK6 的 canonical claim 用正则取「**最长**的「不会漂」短语」→ 规格层那句**前面多一个汉字**就会**假红**（守门变脆）→ 建议**收紧**成「取**包含**该短语的**整句**」。
+
+### 0.81.6 任务级结论 · 「下一棒能不能开工」
+
+| 任务 | 结论 | 条件 |
+|---|---|---|
+| **BK1**（P2） | ✅ **通过** | 无条件（本轮唯一的 P2 已清） |
+| **BK2**（P3） | ✅ **通过** | 无条件 |
+| **BK3**（P3） | 🚧 **有条件通过** | **BL3** 要在下棒开工前清（类别语义无守门 → 前端分流依据可被无声改错） |
+| **BK4**（P3） | 🚧 **有条件通过** | **BL4** 可与 BL3 同批清（扫描器补「标识符键 / 拼接」） |
+| **BK5**（P3） | ✅ **通过** | 无条件（**结局**守住；「列核对提前」是洁癖级，不是承重 → 建议把断言口径**明确写成「结局」**） |
+| **BK6**（P3） | 🚧 **有条件通过** | **BL5**（守卫在它针对的位置没有牙 + 实施方自报的红例数与实测不符 → **订正登记**） |
+
+**「下一棒能不能开工」**：**可以开 T22**。
+
+- ✅ **上一轮给 T22 的前置已满足**：**BK1（P2）已清**（取值机三层都在 · 两行一致当场拒 · 取值域落规格）→ 上一轮「**BK1 必须先清**」的条件**已解除**。
+- ⚠️ **本轮新开的 5 条（BL1 ~ BL5）全部 P3 · 全部「不产出错误数据」**（不产生错的素材包 / 错的编排数据）→ **不构成开工卡点**；但 **BL2 / BL3 / BL4 / BL5** 建议**在 T22 开工前同批清掉**（都是「守门有洞」型，**越晚清越容易被后续代码继承**）。
+- ⚠️ **T21-B1（组包接线）必须真的做**：现在素材库里有素材行、**但产出物里没有 package** → 下游（导出轨 / T27）**没有 package 可渲染**（今天的失败形态是「明确缺东西」，**不产出错误数据**）。
+
+### 0.81.7 本轮状态指针
+
+> 📌 **页脚**：**第六十三轮**（**BK1 ~ BK6 整改批**）的结论 = 🚧 **有条件通过**；
+> **BK1 / BK2 / BK5 真闭环** · **BK3 / BK4 / BK6 部分闭环**；
+> 本轮新开 **5 条**（**BL1 ~ BL5** · **全部 P3** · **无 P2**）—— 逐条见 **§0.81.3** / **附录 ZAF**。
+> ⚠️ **审计方原文一字未改**（`§0.76` ~ `§0.80` / `附录 VV` ~ `ZAD`）；
+> **实施方写的段落一字未改**（`§7AU` ~ `§7AY` / `附录 UU` ~ `ZAE` / 计划与 README 的登记段）。
+> **只 commit、未 push**。
+
+---
+
+## 7AZ 实施方**闭环台账**（第六十三轮的 `BL` 段 · 2026-12-28）
+
+> 📌 **本节由审计方创建**（第六十三轮 **BL1 ~ BL5** 的整改批次）。
+> **第六十二轮**的台账在 **§7AY**（**实施方创建**）· 审计方的原文在 **§0.80** / **附录 ZAD**。
+> ⚠️ **状态列 = 审计方开轮时的快照**（历轮先例）→ **闭环结论看实施方自己写的记录** + **审计方下一轮台账的页脚**。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 审计方判定 | 状态 |
+|---|---|---|---|---|---|
+| **BL1** | **P3** | `source_kind` 的取值域**只许一份** | （待实施） | 探针 ⑤：`pipeline/ingest.py:404` 另有第二份字面量 | ⬜ **未清** |
+| **BL2** | **P3** | 字段覆盖对照表**不许漏路由**（含**新模型**路由） | （待实施） | 探针 ⑦：加一个吃新模型的路由 → **全绿** | ⬜ **未清** |
+| **BL3** | **P3** | 「**码 → 类别**」的语义**要有守门** | （待实施） | 回归变异 R6 → **存活** | ⬜ **未清** |
+| **BL4** | **P3** | 源码级扫描器**不许漏**标识符键对象字面量 / 字符串拼接 | （待实施） | 探针 ④：三种形态**全部绕过** | ⬜ **未清** |
+| **BL5** | **P3** | 「说过头的话不许被当结论断言」**要真的有牙** + **订正自报的红例数** | （待实施） | 探针 ③ / ④：计划里 6 处「漂移不可能」**全部被豁免** | ⬜ **未清** |
+
+> 📌 **页脚**：第六十三轮的 **BL1 ~ BL5 五条（全部 P3）尚待实施方清理**；
+> 本轮**审计方的实测**见 **附录 ZAF**。
+> ⚠️ **本节不覆盖 §0.80 / 附录 ZAD** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 ZAF：**第六十三轮 · 审计方实测台账**（BK1 ~ BK6 整改批 · 2026-12-28）
+
+> **纪律**：**不采信实施方的任何自报数字** —— 下面的每一条都是审计方**自己跑**的（探针、变异、门禁、逐提交二分）。
+> **探针全在 `workspace/audit_bk/`**（gitignore 内）· **不复用**实施方的任何脚本、**不复用**仓内
+> `services/*/tests/*` 与 `tool-web/test/*` 的断言当证据。
+> **变异口径**：**备份式还原 + sha256 校验 + 清 `__pycache__` + 锚点恰好命中 1 次**；**绝不** `git checkout -- .`。
+> ⚠️ **worktree 陷阱**：本轮新建的三个 worktree（`audit-aa50cee` / `audit-4c4a4b5` / `audit-7837ab2`）
+> **内部没有 `node_modules` junction**（实测 junction 数 = 0）→ **不造 junction** → worktree 里的
+> **23 条失败**是**环境性**的（`test_contract_cross_layer.py` / `test_assemble.py` 的「两个仓库校验器」用例 ——
+> **ajv 校验器跑不了**，见 §0.81.8）→ **三个提交的失败条数完全相同（23）** → **不是提交造成的**。
+> ⚠️ **`.pth` 指向主仓** → 逐提交跑用例**显式改 `PYTHONPATH`** 并**逐次断言**导入的 `__file__` 落在该 worktree 内。
+
+### ZAF.1 探针清单（自建）
+
+| 文件 | 覆盖 |
+|---|---|
+| `workspace/audit_bk/probe1.py` | **BK1** 三层防线 + 两行一致（状态码 / 库里行数 / 凭证目录）+ 旧库无 CHECK 的残留 + **BK3** 真实 409 响应体 + 两个新端点 |
+| `workspace/audit_bk/probe2.py` | 变异矩阵（M-A / 多层间接 / BK5-M-1 / BK6-M-1）+ **BK4** 扫描器六形态 |
+| `workspace/audit_bk/probe3.py` | **BK4** 扫描器（带失败详情）+ **BK2** 两层间接 + **BK6** 的 ±3 行窗口清点 |
+| `workspace/audit_bk/probe4.py` | **BK2** 三条错值形态 + **BK4** 模板拼接 / 标签映射表 / 字符串键 + **BK6** 守卫覆盖面清点 |
+| `workspace/audit_bk/probe5.py` | **BK3** 拒因码逐个触发 + **BK5** 四种旧库形态走**真实启动路径** + 新库不误伤 + 规格层取值域 + 全仓字面量扫描 |
+| `workspace/audit_bk/probe6.py` | 回归变异 6 条（上一轮的守门不许被改坏） |
+| `workspace/audit_bk/probe7.py` | **BL2**：加一个吃**新请求模型**的路由 → 守门会不会红 |
+| `workspace/audit_bk/bisect.py` | 逐提交可二分（自建 worktree · 断言导入来源） |
+
+### ZAF.2 探针实测输出（摘录 · 逐字）
+
+**BK1（三层防线 + 两行一致）**
+
+```
+[BK1-1a 直接登记·素材层非法 source_kind] 422  {"detail":[{"type":"literal_error","loc":["body","source_kind"]…
+[BK1-1b 建作业·请求层非法 source_kind] 422
+[BK1-1c 导入·素材层非法 source_kind] 422
+[BK1-1c 库里 jobs/materials 行数] (0, 0)
+[BK1-2 导入·两行不一致] 400  {"detail":"素材自带的 source_kind 与请求级的不一致（素材 = 'local' · 请求级 = 'url'）…"}
+[BK1-2 库里 jobs/materials 行数] (0, 0)
+[BK1-2 凭证目录是否被创建] False
+[BK1-3 导入(素材不带) 两行 source_kind] ('url', 'url')  一致=True
+[BK1-3 导入(都带且一致) 两行 source_kind] ('url', 'url')  一致=True
+[BK1-4 库层 CHECK 直插 materials] 拒（IntegrityError）  CHECK constraint failed: source_kind IN ('url', 'local')
+[BK1-4 库层 CHECK 直插 jobs] 拒（IntegrityError）  CHECK constraint failed: source_kind IN ('url', 'local')
+[BK1-5 旧库(无CHECK)·API 层是否仍拒] 422
+[BK1-5 旧库(无CHECK)·直插 BOGUS] 成功落库（库层防线在旧库上不存在）
+```
+
+**BK3（真实 409 响应体 + 端点）**
+
+```
+[BK3-1b 重复登记 响应体键] ['detail', 'reason']  {"detail": "素材已存在：probe_song__fancam__edit01", "reason": "duplicate_material"}
+[BK3-2 stage 跳级] 409  {"detail": "[stage_transition_invalid] stage 不许跳级：'imported' → 'pose_done'…", "reason": "stage_transition_invalid"}
+[BK3-3 /api/conflict-reasons] 200  {"stage_conflict": "stale", "status_conflict": "stale", "write_conflict": "stale", "lease_generation_mismatch": "stale", "missing_lease_credential": "stale", "stage_transition_invalid": "invalid", "status_transition_invalid": "invalid", "duplicate_material": "state", "material_state_conflict": "state", "license_unknown": "state", "integrity_conflict": "state"}
+[BK4-4 /api/job-statuses] 200  {"statuses": ["queued", "running", "done", "failed", "canceled"], "retryable": ["failed", "canceled"], "cancellable": ["queued", "running"], "cancel_status": "canceled"}
+```
+
+**BK5（四种旧库形态 → 真实启动路径）**
+
+```
+A 缺 artist / updated_at（普通缺列）      退出码=0  裸traceback=False  含中文=True  给出路=True
+B 只有 jobs 表（jobs 缺 lease_epoch 等）  退出码=0  裸traceback=False  含中文=True  给出路=True
+C jobs 表存在但缺 status 列（被索引引用）  退出码=0  裸traceback=False  含中文=True  给出路=True
+D 只有 materials 表、缺 status（被索引引用） 退出码=0  裸traceback=False  含中文=True  给出路=True
+新库建表 + /api/health → 200 {"status":"ok","version":"0.1.0"}
+run() 走完整启动路径 → 0 / SERVER-WOULD-START
+```
+
+**BL2（新增吃新模型的路由 → 守门不红）**
+
+```
+BL2 探针：新增一个吃「新请求模型 AuditProbeModel」的路由
+  → 绿（没抓到 → 对照表漏登记不被发现）
+  失败用例 = []
+  汇总 = 38 passed, 4 warnings in 1.29s
+  还原 sha256 一致 = True
+```
+
+**BK6（守卫的实际覆盖面）**
+
+```
+计划里含「漂移不可能」的行数 = 6
+其中**会被这条守卫判红**的行 = []（空 = 全部被 ±3 行窗口豁免）
+第 3430 行（T21 那一格）窗口标记 = ['准确说法']  → 被豁免
+```
+
+### ZAF.3 门禁实测（审计方**自己跑** · 逐字摘录）
+
+| 门禁 | 实测输出（摘录） |
+|---|---|
+| `node scripts/check.mjs` | `=== 汇总：20 通过 / 2 跳过 / 0 失败 ===` · 两处跳过**均打印原因**（跨宿主 parity · 线上渲染器校验 —— 两者都因**产品端未实现**而跳过） |
+| `uv run pytest -q -rs` | `879 passed, 5 skipped, 28 warnings in 32.96s` · **5 条 skip 全部打印原因**（`DANCETOOL_RUN_FFMPEG_TESTS` / `DANCETOOL_RUN_MIRROR_GUARD_TESTS` / `DANCETOOL_RUN_MEDIAPIPE_TESTS` 各条） |
+| `uv run ruff format --check services scripts` | `88 files already formatted` |
+| `uv run ruff check services scripts` | `All checks passed!` |
+| `pnpm -r typecheck` | `tsc --noEmit -p tsconfig.json`（两个包均无错） |
+| `pnpm -r test` | `@material/material`：`Test Files 15 passed (15)` / `Tests 306 passed (306)`；`tool-web`：`Test Files 6 passed (6)` / `Tests 61 passed (61)` |
+| `pnpm install --frozen-lockfile` | `✓ Lockfile passes supply-chain policies` · `· Lockfile is up to date, resolution step is skipped` |
+| **`scripts/gate-baseline.json` 与逐包实际统计一致？** | ✅ **一致** —— 登记 `@material/material` = **15 文件 / 306 例**、`tool-web` = **6 文件 / 61 例**；`pnpm -r test` 的实测**逐字相同**；`check.mjs` 的「vitest run」步（**基线比对**就在那一步里）**通过** |
+
+### ZAF.4 契约零变化（**实际 diff 输出**）
+
+```
+$ git diff --name-status f5d1ba3 HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md
+（**空输出** —— 零变化）
+$ git diff --stat f5d1ba3 HEAD -- AGENTS.md
+（**空输出** —— AGENTS.md 一行未动）
+schema_version：仍为 1（schema/material.schema.json 的 $defs 只有 v1）
+```
+
+### ZAF.5 逐提交可二分台账（**自建 worktree · 不放 junction** · 断言导入来源）
+
+| 提交 | 导入落在 worktree 内 | `SOURCE_KINDS` / `CONFLICT_REASON_CATEGORIES` 存在 | pytest 退出码 | 汇总 |
+|---|---|---|---|---|
+| `aa50cee`（BK1） | ✅ `D:\dancetool-wt\audit-aa50cee\services\tool-api\src\tool_api\` | ✅ / ❌（BK1 独立自洽） | 1 | `23 failed, 810 passed, 5 skipped` |
+| `4c4a4b5`（BK2 / BK3 / BK5 / BK6） | ✅ `D:\dancetool-wt\audit-4c4a4b5\…` | ✅ / ✅ | 1 | `23 failed, 856 passed, 5 skipped` |
+| `7837ab2`（登记） | ✅ `D:\dancetool-wt\audit-7837ab2\…` | ✅ / ✅ | 1 | `23 failed, 856 passed, 5 skipped` |
+
+> ⚠️ **23 条失败是环境性的**（worktree 内**没有** `node_modules` → **ajv 校验器跑不了** →
+> `test_contract_cross_layer.py` 与 `test_assemble.py` 的「**两个仓库校验器**」用例红）——
+> **三个提交的失败条数完全相同（23）** → **不是提交造成的**；**主仓**的完整套件**全绿**（见 ZAF.3）。
+> ✅ **断言过导入来源**（`tool_api.__file__` / `tool_api.stages.__file__` 都落在对应 worktree 内）——
+> **没有**被 venv 的 `.pth` 指回主仓。
+
+### ZAF.6 本轮的「未验证项」清单
+
+- 前端界面**未在浏览器人工看过**（浏览器 MCP 不可用）· 前端组件**无单测**（无 jsdom）·
+- 旧库**无迁移机制** → 旧库的**库层防线不存在** · 本机真实旧 `workspace/tool.db` **未重建** ·
+- 进程级并发**未用真 worker 复验** · MediaPipe 权重缺失 → **门禁 ⑫ 层 2** 与 **⑥-c** 未验 ·
+- `job_files` 未建表（`T20-B1`）· **组包未接线**（`[ ] T21-B1`）· 导出的处理器未实现（`T27`）·
+- 实施方的**自建变异脚本**（10 条）**我没有复跑**（**不复用他们的脚本**）→ 本轮**自建 12 条**变异（见 §0.81.4）。
+
