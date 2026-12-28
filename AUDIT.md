@@ -17556,7 +17556,7 @@ $ git diff --name-status fd7b004 HEAD -- schema packages/material/src packages/m
 | **BK3** | P3 | 拒因码**只活在中文文案里** → 前端**无法分流**；补**结构化拒因码**并让前端**真的消费** | ① `stages.py` **全部**拒因码**集中登记** + `CONFLICT_REASON_CATEGORIES`（码 → 类别 stale / invalid / state）② `app.py`：`ConflictError` → 409 的响应体 = **结构化**（`{"detail": …, "reason": "<码>"}`）· `detail` 里的 `[<码>]` 前缀**保留**（不破坏 BI2 的既有守门）③ 新端点 `GET /api/conflict-reasons`（分流依据**由后端给**）④ 前端：`ApiError`（带 `reason`）· `conflictNotice.ts`（**纯函数**）· `App.tsx` / `ImportDialog.tsx` **真的分流** | **BK3-M1**（409 响应体**去掉** `reason` 字段）→ 🔴 **10 条**红 · **BK3-M2**（前端**去掉分流逻辑**）→ 🔴 **vitest 4 例**红 | ✅ **已清**（**待审计方复审**） |
 | **BK4** | P3 | 源码级扫描**覆盖面太窄** + 前端**自带**作业状态字面量 → 界面比后端宽（失败作业的「取消」**以前可点** → 点了必得 409） | ① 新端点 `GET /api/job-statuses`（状态集合 + 可重试 / 可取消 + 「取消」的**目标状态** · **全部派生自状态机**）② 前端新建 `jobStatus.ts`（**纯函数**）· `JobQueue.tsx` / `App.tsx` **不再自带**状态字面量 ③ **源码级扫描扩到全部 `tool-web/src/**`** · 扫描器**能区分注释与代码** · **覆盖反引号** · **自带反例** | **BK4-M1**（`JobQueue.tsx` 写回 `job.status === 'failed'`）→ 🔴 **1 条**红 · **BK4-M2**（**新增**一个前端文件里写死状态字面量）→ 🔴 **1 条**红（报出**文件 + 行号**） | ✅ **已清**（**待审计方复审**） |
 | **BK5** | P3 | 旧库缺「**被索引引用的列**」→ **建表阶段**才炸（裸 `sqlite3` 报错）；列核对要**提前**并给**可读**报错 | ① `db.py`：`_assert_columns_are_current` **挪到 `executescript` 之前**（表不存在 → `continue`）② `executescript` 的 `sqlite3.OperationalError` **重抛成** `OutdatedDatabaseError` ③ `app.py` 的 `run()` **兜住** → **中文提示 + 出路**（**不许**裸 traceback） | **BK5-M2**（**还原成审计方抓到的原始形态**：列核对挪后 + 去掉兜底重抛）→ 🔴 **3 条**红 · ⚠️ **BK5-M1**（只把列核对挪后、**保留**兜底重抛）→ 🟢 **存活** —— **如实登记**：兜底重抛**本身已把结局兜住** → **两条防线都在**（顺序更干净 · 兜底更彻底） | ✅ **已清**（**待审计方复审**） |
-| **BK6** | P3 | 计划里那句「**漂移不可能**」是**说过头**的断言（第三种字段形态就会漂）→ 订正 + 补**抗漂移**的守门 | ① 计划 T21 记录表那一格**订正**成与 §6.3 / §6.4 一致的口径（「**清单驱动的这三件事不会漂**」+ 仍可能要为第三种形态扩展派生规则）② 守门：那句**从 `实施方案.md` 现取**（正则取**最长的**那个「不会漂」短语 → **不写死整句**）· 另加「**说过头的话不许被当结论断言**」（±3 行窗口 + **订正标记词**） | **BK6-M1**（把 T21 那一格**改回**「漂移不可能」）→ 🔴 **2 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BK6** | P3 | 计划里那句「**漂移不可能**」是**说过头**的断言（第三种字段形态就会漂）→ 订正 + 补**抗漂移**的守门 | ① 计划 T21 记录表那一格**订正**成与 §6.3 / §6.4 一致的口径（「**清单驱动的这三件事不会漂**」+ 仍可能要为第三种形态扩展派生规则）② 守门：那句**从 `实施方案.md` 现取**（正则取**最长的**那个「不会漂」短语 → **不写死整句**）· 另加「**说过头的话不许被当结论断言**」（±3 行窗口 + **订正标记词**） | **BK6-M1**（把 T21 那一格**改回**「漂移不可能」）→ 🔴 **1 条**红（⚠️ **订正自报**：本行原写「2 条」是**按守门设计推算**的、**没实测** → **实测只有 1 条**（`test_the_t21_decision_row_quotes_the_canonical_claim`）→ 原因：「说过头不许被当结论断言」那条守卫的「±3 行窗口 + 订正标记词」豁免把 T21 那一格**整格吞掉**（行内含「准确说法」标记词）→ 它**对那一格没有牙**；审计方实测同样只有 **1 条** → **该豁免已由第六十三轮的 BL5 换成逐处登记的允许清单** → 同一变异现在 **2 条**红） | ✅ **已清**（**待审计方复审** · 豁免已由 **BL5** 整改） |
 
 > 📌 **页脚**：**第六十二轮的 BK1 ~ BK6 六条已由实施方于 2026-12-28 清完**；
 > 实施方的**自建变异 10 条 → 9 红 / 1 存活**（**存活的那条已如实登记**，理由见上表 **BK5** 行）；
@@ -17606,7 +17606,7 @@ $ git diff --name-status fd7b004 HEAD -- schema packages/material/src packages/m
 | **BK3** | `test_the_conflict_body_carries_a_structured_reason_field` · `test_the_conflict_reasons_endpoint_returns_the_backend_mapping` · `test_every_registered_reason_has_exactly_one_category` · `test_the_reason_codes_are_stable_machine_readable_strings` · **7 条**「每个码都真被报出来」· `test_every_conflict_reason_is_reported_with_the_same_status` · `test_the_conflict_body_never_leaks_the_raw_database_error` + `tool-web/test/conflict-notice.test.ts`（**9 例**） | **BK3-M1**（去掉 `reason` 字段）→ 🔴 **10 条**红 · **BK3-M2**（前端去掉分流）→ 🔴 **vitest 4 例**红 |
 | **BK4** | `test_no_frontend_source_hardcodes_a_status_literal` · `test_the_scanner_sees_code_but_ignores_comments` · `test_the_scan_covers_every_frontend_source_file` + `tool-web/test/job-status.test.ts`（**6 例**） | **BK4-M1** → 🔴 **1 条**红 · **BK4-M2** → 🔴 **1 条**红（报出**文件 + 行号**） |
 | **BK5** | `test_an_old_database_missing_an_indexed_column_is_refused` · `test_an_old_database_with_only_the_jobs_table_is_refused` · `test_the_app_refuses_to_start_on_an_old_database_missing_an_indexed_column` · `test_the_startup_turns_a_database_error_into_a_readable_message` · `test_a_fresh_database_still_starts` | **BK5-M2** → 🔴 **3 条**红 · ⚠️ **BK5-M1** → 🟢 **存活**（**如实登记**） |
-| **BK6** | `test_the_plan_quotes_the_canonical_no_drift_claim` · `test_the_plan_never_asserts_the_overclaim` · `test_the_t21_decision_row_quotes_the_canonical_claim` | **BK6-M1** → 🔴 **2 条**红 |
+| **BK6** | `test_the_plan_quotes_the_canonical_no_drift_claim` · `test_the_plan_never_asserts_the_overclaim` · `test_the_t21_decision_row_quotes_the_canonical_claim` | **BK6-M1** → 🔴 **1 条**红（⚠️ **订正自报**：原写「2 条」不实 —— 「说过头不许被当结论断言」那条守卫**对 T21 那一格没有牙**（±3 行窗口豁免把它整格吞掉）→ **实测口径 = 1 条**；**已由 BL5 整改** → 同一变异现在 **2 条**红） |
 
 > 📌 **变异方法**：**备份式还原 + sha256 校验 + 清 `__pycache__`**（**不用** `git checkout -- .`）·
 > 每个锚点**恰好命中 1 次**（命中数不为 1 → 判据无效）。
@@ -17919,3 +17919,107 @@ schema_version：仍为 1（schema/material.schema.json 的 $defs 只有 v1）
 - `job_files` 未建表（`T20-B1`）· **组包未接线**（`[ ] T21-B1`）· 导出的处理器未实现（`T27`）·
 - 实施方的**自建变异脚本**（10 条）**我没有复跑**（**不复用他们的脚本**）→ 本轮**自建 12 条**变异（见 §0.81.4）。
 
+---
+
+## 7BA 实施方**闭环台账**（第六十三轮的 `BL` 段 · 2026-12-28）
+
+> 📌 **本节由实施方创建**（第六十三轮复审新开的 **BL1 ~ BL5** 的整改批次）。
+> 审计方的**第六十三轮台账**在 **§0.81** / **附录 ZAF**（本节**不覆盖**它 —— 审计方的原文
+> **一字未改**，本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」→ **实施方不自批**。
+>
+> 📌 **编号对照**：审计方的编号是 **BL1 ~ BL5** → 本节**直接沿用**该编号（**无第二套叫法**）。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BL1** | **P3** | `source_kind` 的取值域在 `pipeline` 包里**另有第二份字面量** → BK1 的「唯一真相源」只在 `tool-api` 内成立 | ① **新建** `services/pipeline/src/pipeline/source_kinds.py`（**唯一真相源** = `SOURCE_KINDS`）—— 真相源落**下游**（`tool-api` **依赖** `pipeline` → 方向成立；反向不成立）② `tool_api/stages.py` 改成 **re-export**（**同一个对象** → 引用它的地方一行都不用改）③ `pipeline/ingest.py` 的 `SourceSpec.__post_init__` **从取值机派生**（**删掉**本地那份字面量）④ **全仓唯一字面量**的守门（**AST 扫生产代码** · 只许剩一处） | **BL1-M1**（在 `pipeline/ingest.py` 里**另写一份** `{"url", "local"}`）→ 🔴 **1 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BL2** | **P3** | 「字段覆盖对照表不许漏路由」那条守门**只认已登记的模型名** → 新增吃新模型的路由时**漏登记不会被发现** | ① 守门**改从运行时的 `app.routes` 出发**枚举（`dependant.body_params` + `get_type_hints`）② **算上嵌套模型**（`ImportRequest.material` 那一层）③ 双向核对：**漏登记红** + **对照表里多出来的也红**（防止对照表与路由表各说各话） | **BL2-M1**（往 `app.py` 加一个吃**新请求模型**的路由却不登记）→ 🔴 **1 条**红 · **BL2-M2**（**反向**：对照表里**多**出一行）→ 🔴 **3 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BL3** | **P3** | 「码 → 类别」的**语义**无守门 → 前端的分流依据**可以被无声改错** | ① 新增**独立写死**的期望映射（**逐码**写死 · **只写死分类语义**、**不写死文案**）② 与 `CONFLICT_REASON_CATEGORIES` **逐项**比对（**不是**只比键集合）③ 期望映射**逐码**覆盖登记在案的拒因码（多一个 / 少一个都要红） | **BL3-M1**（把 `stage_conflict` 的类别从 `stale` 改成 `invalid`）→ 🔴 **1 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BL4** | **P3** | 源码级扫描器**只抓字符串字面量** → 标识符键的对象字面量与字符串拼接**绕过** | ① 扫描器改成**词法记号**（`string` / `ident` / `punct` · **跳过注释**）② 补「**标识符位置**」（对象字面量的**标识符键**也算）③ 补「**常量折叠**」（`'fail' + 'ed'` 与模板里插值的折叠）④ **现有前端源码零误报**（实测） | **BL4-M1**（标识符键的对象字面量）→ 🔴 **1 条**红 · **BL4-M2**（字符串拼接）→ 🔴 **1 条**红 · **BL4-M3**（模板拼接）→ 🔴 **1 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BL5** | **P3** | 「说过头不许被当结论断言」那条守卫**对它针对的那一格没有牙**（且自报的红例数与实测不符） | ① 守门文件里把「±3 行窗口 + 订正标记词」的豁免**换成逐处登记的允许清单**（**锚点** + **为什么允许**）② 补「**清单不许腐化**」（每条锚点**恰好命中一行**）与「**清单不许覆盖 T21 那一格**」（那一格就是守卫**针对的位置**）③ **订正** §7AY / 附录 ZAE 的「2 条红」为**实测口径** | **BL5-M1**（把 T21 那一格**改回旧说法**）→ 🔴 **2 条**红（⚠️ **整改前**同一变异**只有 1 条**红） | ✅ **已清**（**待审计方复审**） |
+
+> 📌 **BL5 的红例数：到底几条、为什么**（**订正上一棒的自报**）：
+> **上一棒（BK6 实施时）自报「2 条」→ 实测只有「1 条」**（只有 `test_the_t21_decision_row_quotes_the_canonical_claim`）。
+> **原因**：「说过头不许被当结论断言」那条守卫用「**±3 行窗口 + 订正标记词**」豁免
+> → T21 那一格**行内**就含「准确说法」标记词 → **它被整格豁免**
+> → 那条守卫**对它针对的那一格没有牙** → **登记 ≠ 会被验**（审计方实测同样是 **1 条**）。
+> **本棒（BL5）整改后**：豁免换成**逐处登记的允许清单** → T21 那一格**不在**清单里
+> → 同一变异 → **2 条**红（新允许清单那条 + T21 那条）→ **自报口径与实测重新对上**。
+>
+> 📌 **页脚**：**第六十三轮的 BL1 ~ BL5 五条已由实施方于 2026-12-28 清完**；
+> 实施方的**自建变异 7 条 → 7 红**（**每条都真改过** · 备份式还原 + sha256 校验 + 清 `__pycache__`）；
+> 门禁 / pytest / ruff / 契约零变化的**实测**见 **附录 ZAG**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §0.81 / 附录 ZAF** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 ZAG：**第六十三轮 · 实施方执行记录**（BL1 ~ BL5 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 四道门禁、**自建变异**、
+> **全部由实施方自己跑**。
+
+### ZAG.1 落点清单
+
+| 文件 | 改了什么 |
+|---|---|
+| `services/pipeline/src/pipeline/source_kinds.py` | **新建**（**BL1**）：`source_kind` 取值机的**唯一真相源** |
+| `services/pipeline/src/pipeline/ingest.py` | **BL1**：`SourceSpec.__post_init__` **从取值机派生**（**删掉**本地那份字面量） |
+| `services/tool-api/src/tool_api/stages.py` | **BL1**：`SOURCE_KINDS` 改成 **re-export**（**同一个对象** · 引用它的地方一行未改） |
+| `services/tool-api/tests/test_source_kind.py` | **BL1**：**3 条**（**全仓唯一字面量** · **re-export 同一对象** · **导入层认的取值 = 取值机里的取值**） |
+| `services/tool-api/tests/test_request_field_coverage.py` | **BL2**：「不许漏路由」那条守门**改从运行时的 `app.routes` 出发**枚举（**含嵌套模型** · 双向核对） |
+| `services/tool-api/tests/test_conflict_reasons.py` | **BL3**：**1 条**（**独立写死**的「码 → 类别」期望映射） |
+| `services/tool-api/tests/test_frontend_status_literals.py` | **BL4**：扫描器改成**词法记号** + **标识符位置** + **常量折叠**（**4 条**用例 · **自带三种绕过形态的反例**） |
+| `services/tool-api/tests/test_plan_contract.py` | **BL5**：豁免换成**逐处登记的允许清单** + **2 条**新用例（清单不许腐化 / 不许覆盖 T21 那格）· 顺带修掉一处 docstring 的**非法转义**（本棒改这个文件 → 编译期告警会重新出现） |
+| `后台工具实施计划.md` | 头部指针 + **「✅ BL1 ~ BL5 整改批次实施记录」**小节 + 附录 B 登记 + **T21** 条目登记 |
+| `AUDIT.md` | **§7BA**（本节）· **附录 ZAG**（本节）—— 审计方的 **§0.81 / 附录 ZAF** 一字未改；**§7AY / 附录 ZAE 的「2 条红」已订正为实测口径** |
+| `README.md` | 审计轮次指针 + 本批登记 |
+
+> ⚠️ **数据契约零变化**：`schema/material.schema.json` · `packages/material/src/**` ·
+> `packages/material/fixtures/**` · `services/pipeline/src/pipeline/generated/**` ·
+> `uv.lock` · `pnpm-lock.yaml` · `AGENTS.md` —— **全部未动**（`git diff --name-status` **实际输出为空**）；
+> `schema_version` 仍为 **1**；**零新增依赖**（Python 与 npm 两侧）。
+
+### ZAG.2 逐条：守门断言 · 变异实测
+
+| 编号 | 守门断言（测试名） | 变异实测（**由存活转红**） |
+|---|---|---|
+| **BL1** | `test_the_source_kind_domain_literal_lives_in_exactly_one_place` · `test_the_api_layer_re_exports_the_pipeline_value_machine` · `test_the_import_layer_accepts_exactly_the_value_machine` | **BL1-M1**（`pipeline/ingest.py` 里**另写一份**字面量）→ 🔴 **1 条**红 |
+| **BL2** | `test_the_field_coverage_table_covers_every_route_that_takes_a_request_body`（**从 `app.routes` 枚举**） | **BL2-M1**（新增吃**新模型**的路由却不登记）→ 🔴 **1 条**红 · **BL2-M2**（**反向**：对照表里**多**出一行）→ 🔴 **3 条**红 |
+| **BL3** | `test_every_reason_code_lands_in_its_expected_category` | **BL3-M1**（`stage_conflict` 的类别改成 `invalid`）→ 🔴 **1 条**红 |
+| **BL4** | `test_no_frontend_source_hardcodes_a_status_literal` · `test_no_frontend_source_uses_a_status_name_as_an_identifier` · `test_the_scanner_sees_code_but_ignores_comments` · `test_the_scan_covers_every_frontend_source_file` | **BL4-M1**（标识符键）→ 🔴 **1 条**红 · **BL4-M2**（字符串拼接）→ 🔴 **1 条**红 · **BL4-M3**（模板拼接）→ 🔴 **1 条**红 |
+| **BL5** | `test_the_plan_never_asserts_the_overclaim` · `test_every_allowed_overclaim_quote_is_actually_still_there` · `test_the_allowlist_never_covers_the_t21_decision_row` · `test_the_t21_decision_row_quotes_the_canonical_claim` | **BL5-M1**（把 T21 那一格**改回旧说法**）→ 🔴 **2 条**红（⚠️ 整改前**只有 1 条**） |
+
+> 📌 **变异方法**：**备份式还原 + sha256 校验 + 清 `__pycache__`**（**不用** `git checkout -- .`）·
+> 每个锚点**恰好命中 1 次**（命中数不为 1 → 判据无效）。
+> 📌 **BL4 的三条变异**用**临时文件**（`tool-web/src/app/_bl4_probe.ts`）→ 跑完**删除** → 复跑**绿**。
+> ⚠️ **如实记账**：**BL2-M2**（反向变异）那一轮，脚本的**字节级还原**分支有 bug（`write_text` 收到了 `bytes`）
+> → 该文件当时**停在变异态** → 随即用 `git restore -- <单个文件>` 还原，并**逐 blob 校验**
+> （工作副本 blob = HEAD blob = `9055ddc…`）→ **无其它文件受影响** → 还原后**全量套件复跑绿**。
+
+### ZAG.3 门禁实测（**实施方亲自跑**）
+
+| 门禁 | 实测（**口径**） |
+|---|---|
+| `node scripts/check.mjs` | **全绿**（**跳过项均打印原因**） |
+| `uv run pytest -q`（`-rs` 复核过） | **全量**通过 · **每条 skip 都打印了原因** |
+| `uv run ruff format --check services scripts` / `uv run ruff check services scripts` | **全部已格式化** / **All checks passed!** |
+| `pnpm -r typecheck` / `pnpm -r test` / `pnpm install --frozen-lockfile` | **全过**（**锁文件未漂移**） |
+| **契约零变化** | `git diff --name-status` 对 `schema` / `packages/material/src` / `packages/material/fixtures` / `services/pipeline/src/pipeline/generated` / `uv.lock` / `pnpm-lock.yaml` / `AGENTS.md` **全为空**；**零新增依赖**；`schema_version` 仍为 **1** |
+
+### ZAG.4 本轮的「未验证项」清单
+
+- **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 本棒的前端**只有** `vitest`（纯逻辑）+
+  `tsc --noEmit` 两项证据 → **不许**承诺截图 / 像素级验证；
+- **前端组件本身没有单测**（本仓**无 jsdom** → **不许**新增依赖）→「不许自带状态清单」那条
+  **只能源码级守**（**已登记**：这是本仓**当前**的能力边界，不是「已验证界面」）；
+- **本棒只动 Python 侧** → **TypeScript 侧零改动** → `pnpm -r test` 的用例数与
+  `scripts/gate-baseline.json` **逐字一致**（**未新增 TS 测试**）；
+- **旧库里 `materials.source_kind` 的 CHECK 缺失**（`CREATE TABLE IF NOT EXISTS` 对**已存在**的表
+  是空操作 → **没有迁移机制**）→ 旧库**只有 API 层那道防线** → **重建库**后才有库层防线（**已登记**）；
+- **本机真实的旧 `workspace/tool.db`** 仍**未重建**（**重建后旧素材需重新登记**）；
+- **stage 并发冲突**的守门用**模拟**制造那个并发窗口 → **进程级**真并发**仍未复验**；
+- **姿态 / 候选两格仍未用真实素材跑过**（本机**无 MediaPipe 权重**）→ **门禁 ⑫ 层 2** 与 **⑥-c** 仍未验证；
+- **`job_files` 仍未建表**（→ **T20-B1**，**尚未关闭**）；
+- **组包仍未接线**（**BI4** / `[ ] T21-B1`）→ 「素材登记 ≠ 已组包」这条缺口**依然存在**；
+- **导出的处理器仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕（**不谎报完成**）；
+- **审计方的复审尚未进行** → **BL1 ~ BL5 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。

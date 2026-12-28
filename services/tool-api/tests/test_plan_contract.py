@@ -474,22 +474,48 @@ def test_the_publish_time_check_covers_the_same_review_fields() -> None:
 # 那句**准确表述从 \`实施方案.md\` 里现取** → 规格改了 → 守门**跟着改**
 # → 计划与规格**不可能**各说各话（**除非两边都改** → 那时守门**立刻红**）。
 
-#: **「说过头」的标志词**（那句「漂移不可能」的**标记**）。
+#: **允许引用「说过头那句」的逐处清单**（审计 **BL5** · **P3**）。
 #:
-#: ⚠️ **为什么是标记而不是整句**：整句会随措辞打磨而漂 → 守门变脆
-#: → 这里只认「**这句话被订正过**」的**标记词**。
-CORRECTION_MARKERS: tuple[str, ...] = (
-    "订正",
-    "说过头",
-    "准确说法",
-    "准确表述",
-    "原句",
-    "不成立",
+#: ⚠️ **为什么不用「±3 行窗口 + 订正标记词」**：那种豁免**把每一处都放行了**
+#: → 计划里 6 处含「漂移不可能」的行**全部**被豁免 → 守卫**对它针对的那一格**
+#: （T21 实施记录）**根本没有牙**（审计方的实测：会被这条守卫判红的行 = **0**）。
+#: → 现在改成**逐处登记**：每一处**允许**引用那句话的行**必须登记在这里**
+#: （**锚点** + **为什么允许**）→ **未登记的行判红** → 守卫**有牙**。
+#:
+#: ⚠️ **为什么登记的是「锚点」而不是行号**：行号会随计划增删而漂
+#: → 锚点是一段**唯一**的文字 → 计划改了那一行 → 锚点**命中不到**
+#: → `test_every_allowed_overclaim_quote_is_actually_still_there` **当场红**
+#: → 清单**不许**变成「什么都放行」的橡皮章。
+OVERCLAIM_QUOTE_ALLOWLIST: tuple[tuple[str, str], ...] = (
+    (
+        "计划与方案里那句「漂移不可能」",
+        "§2 的整改背景：在**讲**那句被订正过的话（**引用** ≠ **断言**）",
+    ),
+    (
+        "计划里那句「漂移不可能」**订正**成与规格一致的口径",
+        "§2 的整改条目：登记 BK6 做了什么（**引用** ≠ **断言**）",
+    ),
+    (
+        "§5.4 的「漂移不可能」**订正**",
+        "§7 的 BJ3 实施记录：登记那次的订正动作（**引用** ≠ **断言**）",
+    ),
+    (
+        "把 T21 那一格**改回**「漂移不可能」",
+        "§7 的 BK6 实施记录：**变异说明**（写的是「改回什么」· **引用** ≠ **断言**）",
+    ),
+    (
+        "「漂移**不可能**」那句**说过头了**",
+        "§6.3 的端点说明：**指出那句说过头**（**引用** ≠ **断言**）",
+    ),
+    (
+        "「漂移**不可能**」这句**说过头了**",
+        "§6.4 的说明：**指出那句说过头**（**引用** ≠ **断言**）",
+    ),
 )
 
 
 def _canonical_no_drift_claim() -> str:
-    """从**规格层**（\`实施方案.md\`）读出那句**准确表述**（**不写死整句**）。
+    """从**规格层**（`实施方案.md`）读出那句**准确表述**（**不写死整句**）。
 
     ⚠️ **为什么取「最长的那个」**：规格层里既有那句准确表述，
     也有「准确说法是『…三者不会漂』」这种**转述** → 取最长的 = 取**原句**。
@@ -518,26 +544,67 @@ def test_the_plan_quotes_the_canonical_no_drift_claim() -> None:
 
 
 def test_the_plan_never_asserts_the_overclaim() -> None:
-    """**说过头的那句**不许被当成结论**断言**（审计 **BK6** · P3）。
+    """**说过头的那句**不许被当成结论**断言**（审计 **BK6 / BL5** · P3）。
 
-    ⚠️ **怎么区分「断言」与「引用」**：**引用**（讲「那句被订正过」）**允许**
-    （它是**整改记录的一部分**）→ 判据 = 那一行**附近**有没有**订正标记**。
+    ⚠️ **为什么承重**：旧判据是「±3 行窗口 + 订正标记词」豁免 → 计划里 6 处
+    含「漂移不可能」的行**全部**被豁免 → 这条守卫**对它针对的那一格**
+    （T21 实施记录）**根本没有牙**（审计方的实测：会被判红的行 = **0**）。
+    → 现在是**逐处登记的允许清单** → **未登记的行判红** → 守卫**有牙**。
 
     ⚠️ **反例**：把 T21 实施记录那一格**改回**「漂移不可能」→
-    附近**没有**订正标记 → 本用例**红**。
+    那一格**不在**允许清单里 → 本用例**红**（审计 BL5）。
     """
     lines = _plan_text().splitlines()
     offenders: list[str] = []
     for index, line in enumerate(lines):
         if "漂移不可能" not in line.replace("*", ""):
             continue
-        window = "".join(lines[max(0, index - 3) : index + 4])
-        if any(marker in window for marker in CORRECTION_MARKERS):
+        if any(anchor in line for anchor, _reason in OVERCLAIM_QUOTE_ALLOWLIST):
             continue
         offenders.append(f"第 {index + 1} 行：{line.strip()[:60]}")
-    assert not offenders, "计划里不许把「漂移不可能」当结论断言（审计 BK6）：" + "；".join(
-        offenders
+    assert not offenders, (
+        "计划里不许把「漂移不可能」当结论断言（审计 BK6 / BL5）："
+        + "；".join(offenders)
+        + "（要**引用**它 → 在守门文件里**逐处登记**允许清单）"
     )
+
+
+def test_every_allowed_overclaim_quote_is_actually_still_there() -> None:
+    """**允许清单不许腐化**（审计 **BL5** · P3）。
+
+    ⚠️ **为什么这条承重**：允许清单是**逐处**登记的 → 计划改了那一行
+    （订正 / 合并 / 删除）→ 清单里那条**锚点命中 0 次** → 它已经**失效**
+    （或**指错了地方**）→ 必须**当场红**（否则清单会慢慢变成
+    「**什么都放行**」的橡皮章 → 守卫**又没有牙**）。
+
+    ⚠️ **反例**：把计划里被登记的那一行删掉 → 本用例**红**（锚点命中 0 次）。
+    """
+    lines = _plan_text().splitlines()
+    stale: list[str] = []
+    for anchor, _reason in OVERCLAIM_QUOTE_ALLOWLIST:
+        hits = [index + 1 for index, line in enumerate(lines) if anchor in line]
+        if len(hits) != 1:
+            stale.append(f"{anchor!r} → 命中 {len(hits)} 次（第 {hits} 行）")
+    assert not stale, (
+        "允许清单里这些条目**没有恰好命中一行**（计划改了行 → 清单要跟着改）：" + "；".join(stale)
+    )
+
+
+def test_the_allowlist_never_covers_the_t21_decision_row() -> None:
+    """**允许清单不许把 T21 那一格放行**（审计 **BL5** · P3）。
+
+    ⚠️ **为什么这条承重**：T21 实施记录那一格**就是**这条守卫**针对的那一格**
+    → 它一旦进了允许清单 → 守卫**又没有牙**了 → 必须**禁止**。
+
+    ⚠️ **反例**：把 T21 那一格的锚点加进允许清单 → 本用例**红**。
+    """
+    rows = [line for line in _plan_text().splitlines() if "必填清单一份真相源" in line]
+    assert len(rows) == 1, f"找不到 T21 的「必填清单一份真相源」那一行（{len(rows)} 行）"
+    for anchor, _reason in OVERCLAIM_QUOTE_ALLOWLIST:
+        assert anchor not in rows[0], (
+            f"允许清单不许覆盖 T21 那一格（锚点 {anchor!r}）—— 那一格就是守卫**针对的位置**"
+            "（审计 BL5：放行它 = 守卫又没有牙）"
+        )
 
 
 def test_the_t21_decision_row_quotes_the_canonical_claim() -> None:
