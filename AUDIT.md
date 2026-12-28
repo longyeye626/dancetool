@@ -17151,3 +17151,93 @@ git diff --name-status 6ca6494 HEAD -- schema packages/material/src packages/mat
 > 本轮新开 **7 条**（**BI1 = P2** · BI2 ~ BI7 = **P3**）—— 逐条见 **§0.79** / **附录 ZAB**。
 > ⚠️ **审计方原文一字未改**（`§0.76` / `§0.77` / `§0.78` / `附录 VV` / `附录 XX` / `附录 ZZ` /
 > `§7AU` / `§7AV` / `§7AW` / `附录 UU` / `附录 WW` / `附录 YY` / `附录 ZAA`）。
+
+---
+
+## 7AX 实施方**闭环台账**（第六十一轮的 `BI` 段 · 2026-12-28）
+
+> 📌 **本节由实施方创建**（第六十一轮 **BI1 ~ BI7** 的整改批次）。
+> 审计方的**第六十一轮台账**在 **§0.79** / **附录 ZAB**（本节**不覆盖**它 —— 审计方的原文**一字未改**，
+> 本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」→ **实施方不自批**。
+>
+> 📌 **编号对照**：审计方的编号是 **BI1 ~ BI7**；本棒的任务书把这一批称作 **BJ1 ~ BJ7** →
+> **一一对应**（BJ1 = BI1 · … · BJ7 = BI7）→ **审计方的原文编号（BI）为准**，
+> 下面的「实施方怎么做」栏用 **BJ** 只是本棒内部的简称。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BI1** | **P2** | `POST /api/materials` **静默丢弃** `artist`；**要全仓排查同类漏传**（逐字段对照 · **不许只修一个**）· 补**断言落库值**的守门 | ① 直接登记路由补 `artist=body.artist` ② **逐字段对照** `MaterialRegister` × 两条路径 → **查出第二处同类漏传**（导入路径**丢弃**素材自己带的 `source_kind`）→ 改成「**素材自己的优先 · 取不到才回落**」③ **其余 10 个请求模型**（`JobCreate` / `ImportRequest` / `JobProgressUpdate` / `JobRetryRequest` / `JobClearErrorRequest` / `MaterialStatusUpdate` / `RequestCreate` / `RequestUpdate` / `BatchTakedown` / `SettingPut`）**逐个对过** → **无其它漏传** ④ **守门**：**AST 级**（「**请求模型的每一个字段**都必须在**它自己的路由**里被读到」· 模型清单**现取**）+ **运行期**（两条路径**逐字段**从**库里**读回）+ **两条路径逐字段一致** | **BJ1-M1**（去掉 `artist=body.artist`）→ 🔴 **3 条**红 · **BJ1-M2**（导入路径只读 `body.source_kind`）→ 🔴 **2 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BI2** | P3 | stage 类 409 **带机器可读码** · 且**与 status 码不同** · 补守门断言 | `stages.py`：`StageTransitionError` / `JobStatusTransitionError` 各带 `reason`；新增 `stage_conflict` / `stage_transition_invalid` / `status_transition_invalid` 三个码 · `repository.py` 的 stage 分支挂码 · `app.py` 两类 409 的 `detail` 带 `[<reason>]` 前缀 · 守门打**码 / 状态码**，**不锁中文措辞** | **BJ2-M1**（stage 分支**不带 reason**）→ 🔴 **1 条**红 · **BJ2-M2**（stage 码改成 `status_conflict`）→ 🔴 **2 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BI3** | P3 | `buildImportPayload` 的字段集合**从清单派生**（不许写死）· 订正「漂移不可能」那句 | ① `buildImportPayload(state, fields)`：字段集合**从清单派生**（`text` → 同名字段 · `file` → `<name>_filename` + `<name>_base64`）② 导出 `importFieldPayloadKeys`（规则**可测**）③ 计划 §6.3 / §6.4 与 `实施方案.md` §5.4 的「漂移不可能」**订正**成准确表述（「**清单驱动的这三件事不会漂**」+ **仍可能**要为第三种字段形态扩展派生规则） | **BJ3-M1**（改回**写死字段名**）→ 🔴 **vitest 红** | ✅ **已清**（**待审计方复审**） |
+| **BI4** | P3 | 组包**无生产调用方**且**未挂任务号** → **补挂**一个**未关闭**的任务号 · **如实登记**缺口 | 计划附录 B 新开 **`[ ] T21-B1`**（**组包接线** · **落点写死**：阶段格 `candidates_done → reviewed` · 函数 `INFERENCE_STEPS` / `HANDLERS` / `assemble_package` · 产物 `jobs/<job_id>/package.json` + `motion/*.bin`）· `实施方案.md` §5.4 **如实登记**「**素材登记 ≠ 已组包**」· **本棒只登记、不接线**（接线会把本棒撑大） | **文档级**（落点 / 阶段格 / 函数 / 产物路径**写死** → 下一棒照着做） | ✅ **已清**（**接线仍未做** —— 属 **T21-B1**） |
+| **BI5** | P3 | 导入弹窗的 `**` **不许原样渲染** · 导出按钮的状态集合**不许在前端另写一份**（**同源**）+ 守门断言 | ① 提示行里的 `**` → 真正的 `<strong>` ② 新端点 `GET /api/material-exportable-statuses`（唯一真相源 = `EXPORTABLE_MATERIAL_STATUSES`）③ 素材库的「导出」按钮**改用后端给的集合**（纯逻辑 `canExport`）④ `App.tsx` 取那个集合并传下去 | **BJ5-M1**（按钮改回写死 `reviewed`）→ 🔴 **1 条**红（**源码级**守门） | ✅ **已清**（**待审计方复审**） |
+| **BI6** | P3 | 旧库**无迁移**的失败形态 → **捕获**并给出**可读**报错（**①**：明确的错误类型 + 合适的状态码 + 中文提示）· 或 **②** 如实登记 | **选 ①**（**理由**：用户看得懂 · 且「启动即拒」比「跑起来之后每个写操作报一句 sqlite 原文」更响亮）：`db.py` 加 `OutdatedDatabaseError` + `_EXPECTED_COLUMNS` → `init_db` **建库时**核对列 → 缺列 → **启动即拒** + 中文提示 + 出路（请重建）；运行期再兜一层：`OperationalError` → **500** + **可读**提示（**保留 sqlite 原文**供定位）· 计划 §6.1 **登记失败形态** | **BJ6-M1**（去掉建库时的列检查）→ 🔴 **2 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BI7** | P3 | 「人工清错起点白名单」的守门**只枚举一项** → 改成**对集合本身守**（照 **BG2** 的做法） | 拒绝型用例**参数化到取值机里的每一个非失败态** + 三条**对集合本身守**的断言：白名单**恰好**是 `('failed',)` · 参数集**恰好覆盖补集**（**标记自省**，照 BG2）· API 层的 `Literal` 与库层白名单**一致** | **BJ7-M1**（白名单放宽到含 `done` · **审计方的 RG3**）→ 🔴 **2 条**红 | ✅ **已清**（**待审计方复审**） |
+
+> 📌 **页脚**：**第六十一轮的 BI1 ~ BI7 七条已由实施方于 2026-12-28 清完**；
+> 实施方的**自建变异 8 条 → 8 红 / 0 存活**；门禁 / pytest / ruff / 契约零变化的**实测**
+> 见 **附录 ZAC**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §0.79 / 附录 ZAB** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 ZAC：**第六十一轮 · 实施方执行记录**（BI1 ~ BI7 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 四道门禁、**自建变异 8 条**、
+> **全部由实施方自己跑**。
+
+### ZAC.1 落点清单
+
+| 文件 | 改了什么 |
+|---|---|
+| `services/tool-api/src/tool_api/app.py` | 直接登记路由补 `artist=body.artist`（**BI1**）· 导入路由的 `source_kind` 改成「素材自己的优先」· 两类 409 的 `detail` 带 `[<reason>]` 前缀（**BI2**）· `OperationalError` → **可读**的 500（**BI6**）· 新端点 `GET /api/material-exportable-statuses`（**BI5**）· `run()` 对旧库**启动即拒** |
+| `services/tool-api/src/tool_api/stages.py` | `StageTransitionError` / `JobStatusTransitionError` 带 `reason` + 三个新码（**BI2**） |
+| `services/tool-api/src/tool_api/repository.py` | `_raise_write_conflict` 的 **stage 分支**挂 `stage_conflict`（**BI2**）· 重新导出那三个码 |
+| `services/tool-api/src/tool_api/db.py` | `OutdatedDatabaseError` + `_EXPECTED_COLUMNS` + `init_db` 的列核对（**BI6**） |
+| `services/tool-api/tests/test_request_field_coverage.py` | **新建**：**BI1** 的 AST 级 + 运行期 + 两条路径一致性守门 |
+| `services/tool-api/tests/test_conflict_codes.py` | **新建**：**BI2** 的三条「带码」+ 三条「码的集合」守门 |
+| `services/tool-api/tests/test_db_schema.py` | **新建**：**BI6** 的五条守门 |
+| `services/tool-api/tests/test_exportable_statuses.py` | **新建**：**BI5** 的端点 + 「前端不许自带清单」（**源码级**） |
+| `services/tool-api/tests/test_job_clear_error.py` | **BI7**：拒绝型用例**参数化** + 三条**对集合本身守**的断言 |
+| `tool-web/src/app/importForm.ts` | **BI3**：`buildImportPayload(state, fields)` **从清单派生** + `importFieldPayloadKeys` + 头部那句**订正** |
+| `tool-web/src/app/ImportDialog.tsx` | **BI3**：把清单传进去 · **BI5**：`**` → `<strong>` |
+| `tool-web/src/app/materialList.ts` | **BI5**：`canExport(status, exportableStatuses)`（**集合驱动**） |
+| `tool-web/src/app/MaterialLibrary.tsx` | **BI5**：「导出」按钮**改用后端给的集合**（**不写死** `reviewed`） |
+| `tool-web/src/app/App.tsx` · `tool-web/src/api/client.ts` | **BI5**：取并传递那个集合（`listExportableMaterialStatuses`） |
+| `tool-web/test/{import-form,material-list}.test.ts` | **BI3 / BI5** 的 **10 条**新用例 |
+| `scripts/gate-baseline.json` | tool-web 的**用例数**基线同步（**少了 = 测试被删 · 多了 = 基线过期**） |
+| `后台工具实施计划.md` | 头部指针 + **§6.1**（旧库失败形态）+ **§6.3 / §6.4**（端点与「漂移不可能」订正）+ **附录 B 新开 `[ ] T21-B1`** + 本实施记录 |
+| `实施方案.md` | **§5.4**：409 拒因码补 stage 族 · 「漂移不可能」订正 · **如实登记「素材登记 ≠ 已组包」** |
+| `README.md` | 审计轮次指针 + 本批登记 |
+| `AUDIT.md` | **§7AX**（本节）· **附录 ZAC**（本节）—— 审计方的 **§0.79 / 附录 ZAB** 一字未改 |
+
+### ZAC.2 **BI1 的逐字段对照表**
+
+见 `后台工具实施计划.md` 的「✅ BI1 ~ BI7 整改批次实施记录」那一节（**逐字段**对照
+`MaterialRegister` × 两条登记路径 + **其余 10 个请求模型** × 对应仓储函数的排查结论）。
+
+### ZAC.3 门禁实测（**实施方亲自跑** · 只写口径）
+
+| 门禁 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | **全绿**（**跳过项均打印原因**） |
+| `uv run pytest -q`（`-rs`） | **全量**通过 · **每条 skip 都打印了原因** |
+| `uv run ruff format --check services scripts` / `uv run ruff check services scripts` | **全部已格式化** / **All checks passed!** |
+| `pnpm -r typecheck` / `pnpm -r test` / `pnpm install --frozen-lockfile` | **全过**（**锁文件未漂移**） |
+| **自建变异**（**备份式还原 + sha256 校验 + 清 `__pycache__`**） | **8 条 → 8 红 / 0 存活** |
+
+### ZAC.4 未做 / 未验证（如实登记）
+
+- **组包仍未接线**（**BI4**）→ 挂到 **`[ ] T21-B1`** → **素材登记 ≠ 已组包**这条缺口**依然存在**；
+- **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 只有纯逻辑单测 + 类型检查 + 构建三项证据；
+- **前端组件本身没有单测**（本仓**无 jsdom** → **不许**新增依赖）→「导出按钮不许自带清单」
+  那条**只能源码级守**；
+- **stage 并发冲突**的守门用**模拟**制造那个并发窗口 → **进程级**真并发**仍未复验**；
+- **本机真实的旧 `workspace/tool.db`** 仍**未重建**（重建后旧素材**需重新登记**）；
+- **导出的处理器仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕；
+- **素材超过 100 条只显示前 100 条** → **分页属后续**；
+- **姿态 / 候选两格仍未用真实素材跑过**（本机**无 MediaPipe 权重**）→ **门禁 ⑫ 层 2** 与 **⑥-c** 仍未验证；
+- **进程级并发仍未由实施方自己用真 worker 进程验证**；
+- **`job_files` 仍未建表**（→ **T20-B1**，**尚未关闭**）；
+- **审计方的复审尚未进行** → **BI1 ~ BI7 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。
