@@ -94,6 +94,30 @@ def test_the_database_refuses_an_illegal_job_source_kind(tmp_path: Path) -> None
         conn.execute(sql, params)
 
 
+def test_the_database_refuses_an_illegal_material_source_kind(tmp_path: Path) -> None:
+    """**`materials.source_kind` 的 CHECK**（取值机 = `url` / `local`）。
+
+    ⚠️ **审计 **BK1** · **P2**：这一列的取值域**从未被登记成口径** → 库层**没有 CHECK**
+    → 来源记录可落**任意字符串**（**不报错**）→ 而 `jobs.source_kind` **有** CHECK
+    → **两列口径不同** = 「几层各说各话」。
+
+    ⚠️ **反例**：把这条 CHECK 删掉 → 直插 `not-a-kind` **被接受**（不报错）
+    → 本用例**红**。
+    """
+    db_path = tmp_path / "tool.db"
+    db.init_db(db_path)
+    with db.session(db_path) as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO materials (id, song, version_type, status, path, source_url, license,"
+            " license_evidence, reviewer, reviewed_at, source_kind, source_captured_at,"
+            " created_at, updated_at)"
+            " VALUES ('m1__song__edit01', 'song', 'fancam', 'draft',"
+            " 'materials/m1__song__edit01', 'https://example.com/src', 'owned', 'license/a.eml',"
+            " 'tester', ?, 'not-a-kind', ?, ?, ?)",
+            (NOW, NOW, NOW, NOW),
+        )
+
+
 def test_the_database_refuses_an_out_of_range_material_stage_rotation(tmp_path: Path) -> None:
     """**`materials.stage_rotation` 的 CHECK**（取值域 = ±2π）。
 

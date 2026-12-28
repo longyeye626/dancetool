@@ -53,12 +53,14 @@ from .stages import (
     QUEUES,
     REQUEUE_SOURCES,
     REVIEW_FIELDS,
+    SOURCE_KINDS,
     STAGES,
     JobStatusTransitionError,
     StageTransitionError,
     assert_publishable,
     assert_stage_transition,
     assert_status_transition,
+    resolve_source_kind,
 )
 
 __all__ = [
@@ -893,15 +895,23 @@ def register_material(
     :param reviewed_at: 审核时间
     :param source_captured_at: 来源**获取日期**（`AGENTS.md` §5 规则 4 → **必填** · 审计 **BA2**）
     :param now: 创建时间戳（**由调用方注入**）
-    :param source_kind: 来源类型
+    :param source_kind: 来源类型（`url` / `local` · **取值机 = `SOURCE_KINDS`**）
     :param stage_rotation: 镜头相对舞台前方的方位角（弧度）
     :param artist: 艺人（素材包 `song.artist` · **可选**）
     :returns: 素材行
+    :raises ValueError: `source_kind` 不在取值机里时（审计 **BK1** · **P2**）
     :raises InvalidIdentifierError: 素材 id 不合法时
     :raises ReviewFieldMissingError: 审核字段缺失 / 许可未知时
     :raises DuplicateMaterialError: 素材已存在时
     """
     validate_material_id(material_id)
+    # ⚠️ **代码层的取值机校验**（审计 **BK1** · **P2**）：**当场拒**，不许静默落库。
+    # 库层的 CHECK 是**第二道**防线（绕过应用层直插才撞得到它）。
+    if source_kind is not None and source_kind not in SOURCE_KINDS:
+        raise ValueError(
+            f"source_kind 不合法：{source_kind!r}（取值机 = {SOURCE_KINDS}）"
+            "（审计 BK1：来源类型必须受取值机约束 → 非法值当场拒，不许静默落库）"
+        )
     review_values: dict[str, str] = {
         "source_url": source_url,
         "license": license,
@@ -1026,10 +1036,16 @@ def create_import(
     :param material: 素材那一半（登记信息）
     :param now: 创建时间戳（**由调用方注入**）
     :returns: (作业行, 素材行)
+    :raises ValueError: `source_kind` 不在取值机里 / 素材自带的与请求级**不一致**时
+      （审计 **BK1** · **P2**）
     :raises InvalidIdentifierError: 素材 id 不合法时
     :raises ReviewFieldMissingError: 审核字段缺失 / 许可未知时
     :raises DuplicateMaterialError: 素材已存在时
     """
+    # ⚠️ **两行的 `source_kind` 必须一致**（审计 **BK1** · **P2**）：
+    # 同一次导入里「作业行落 A、素材行落 B」= **来源记录各说各话**（**不报错**）。
+    # → 口径**写死**在 `stages.resolve_source_kind`（**唯一一处**）→ 这里只调它。
+    source_kind = resolve_source_kind(source_kind, material.source_kind)
     conn.execute("BEGIN IMMEDIATE")
     try:
         material_row = register_material(
@@ -1046,7 +1062,9 @@ def create_import(
             reviewer=material.reviewer,
             reviewed_at=material.reviewed_at,
             source_captured_at=material.source_captured_at,
-            source_kind=material.source_kind,
+            # ⚠️ **两行落同一个值**（审计 **BK1** · **P2**）：传的是**已校验过**的那一份
+            # → 不再是「素材那份 vs 请求级那份」各落各的。
+            source_kind=source_kind,
             stage_rotation=material.stage_rotation,
             now=now,
         )

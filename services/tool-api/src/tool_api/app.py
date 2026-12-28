@@ -61,6 +61,7 @@ from .stages import (
     JobStatusTransitionError,
     StageTransitionError,
     UnknownLicenseError,
+    resolve_source_kind,
 )
 
 __all__ = ["API_VERSION", "create_app", "run"]
@@ -241,12 +242,19 @@ def create_app(
         job_id = f"job_{moment_dt.astimezone(UTC):%Y%m%dT%H%M%SZ}_{random_part}"
         material = body.material
         try:
+            # ⚠️ **两行的 `source_kind` 必须一致**（审计 **BK1** · **P2**）：
+            # 旧写法「素材那份优先、请求级那份丢弃」→ 素材行可以落**任意字符串**
+            # （不受取值机约束）→ 而作业行落**受约束**的那一份 → **两行不一致**
+            # （来源记录被静默改写 · **不报错**）。
+            # → 口径**写死**在 `stages.resolve_source_kind`（**唯一一处**）：
+            #   素材**没带** → 两行都用请求级那份；**带了但不一致** → **当场拒**（400）。
+            resolved_source_kind = resolve_source_kind(body.source_kind, material.source_kind)
             with db.session(current_settings.db_path) as conn:
                 job_row, material_row = repository.create_import(
                     conn,
                     workspace=workspace,
                     job_id=job_id,
-                    source_kind=body.source_kind,
+                    source_kind=resolved_source_kind,
                     source=body.source,
                     title=body.title or material.song,
                     queue=body.queue,
@@ -262,15 +270,8 @@ def create_app(
                         reviewer=material.reviewer,
                         reviewed_at=material.reviewed_at,
                         source_captured_at=material.source_captured_at,
-                        # ⚠️ **素材自己的 `source_kind` 优先**（审计 **BI1** 的「同类漏传」）：
-                        # 旧写法**只**用请求级的那一份 → 素材里带的那一份被**静默丢弃**
-                        # （收下了但不落库 = 本项目最贵那类洞）→ 现在**取不到就回落**，
-                        # **两份都在时以素材自己的为准**（更具体的那一份）。
-                        source_kind=(
-                            material.source_kind
-                            if material.source_kind is not None
-                            else body.source_kind
-                        ),
+                        # ⚠️ **与作业行同值**（审计 **BK1** · **P2**）→ 两行**不许各说各话**。
+                        source_kind=resolved_source_kind,
                         stage_rotation=material.stage_rotation,
                     ),
                     now=moment,

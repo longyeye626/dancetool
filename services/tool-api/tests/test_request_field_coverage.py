@@ -260,10 +260,12 @@ def test_the_import_path_stores_every_field_it_accepted(
 
     ⚠️ **反例**：把导入路由里的 `artist=material.artist` 删掉 → 本用例**红**。
     """
+    # ⚠️ **素材自带的 `source_kind` 必须与请求级的一致**（审计 **BK1** · **P2**）：
+    # 旧写法让「素材那份优先」→ 两行可以各落各的 → 来源记录被**静默改写**。
     material = _registration_body(
         material_payload,
         artist="NewJeans",
-        source_kind="local",
+        source_kind="url",
         stage_rotation=-0.5,
     )
     response = client.post(
@@ -286,8 +288,9 @@ def test_the_import_path_stores_every_field_it_accepted(
     assert row["reviewer"] == material["reviewer"]
     assert row["reviewed_at"] == material["reviewed_at"]
     assert row["source_captured_at"] == material["source_captured_at"]
-    # ⚠️ **素材自己带的那一份优先**（请求级的那一份只当回落）→ 不许被静默丢弃。
-    assert row["source_kind"] == "local"
+    # ⚠️ **两行同值**（审计 **BK1** · **P2**）→ 素材自带的那一份**不许**被静默丢弃，
+    # 也不许与请求级**各说各话**（不一致 → **当场拒**）。
+    assert row["source_kind"] == "url"
     assert float(row["stage_rotation"]) == -0.5
 
 

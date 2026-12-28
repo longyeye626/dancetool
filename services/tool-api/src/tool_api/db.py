@@ -18,6 +18,13 @@
 ⚠️ **受控列的取值机写进库里的 CHECK 约束** → **不可能**存进非法值（不止靠应用层自觉）。
 （审计 **BC3** · P3：**受控列 = 应用层有取值机的列** → 每一列都要有 CHECK
 → `jobs.source_kind` 与 `materials.stage_rotation` 原来**漏了** → 本版补上。）
+
+⚠️ **`source_kind` 的取值机 = `stages.SOURCE_KINDS`**（审计 **BK1** · **P2**）：
+`jobs.source_kind` 与 `materials.source_kind` **共用同一份** → 不许各写一份
+（各写一份 = 「几层各说各话」：一列受约束、另一列落**任意字符串** → 来源记录被静默改写）。
+⚠️ **`materials.source_kind` 可空**（登记时来源类型**可以还没定** → NULL）→ CHECK 对 NULL 放行。
+⚠️ **建表语句里不许在「带 CHECK 的列」**前面**插 `--` 注释行** —— 那会让列名解析成 `--`
+（守门 `test_plan_contract.py` 按列名读 CHECK）→ 注释写在**建表语句之外**。
 ⚠️ **stage 机的并发保护**（审计 **BA4**）：`jobs.stage` 的回写走**比较并交换**
 （`UPDATE … WHERE id = ? AND stage = ?` + **检查受影响行数**）→ 并发回退**影响 0 行**
 → **当场拒绝**（不是静默覆盖）。
@@ -33,6 +40,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
+
+from .stages import SOURCE_KINDS
 
 __all__ = ["SCHEMA", "connect", "init_db", "session"]
 
@@ -155,7 +164,7 @@ SCHEMA: Final[str] = f"""
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '',
-    source_kind TEXT NOT NULL CHECK ({_in_clause("source_kind", ("url", "local"))}),
+    source_kind TEXT NOT NULL CHECK ({_in_clause("source_kind", SOURCE_KINDS)}),
     source TEXT NOT NULL,
     queue TEXT NOT NULL CHECK ({_in_clause("queue", ("inference", "export"))}),
     status TEXT NOT NULL CHECK (
@@ -188,7 +197,7 @@ CREATE TABLE IF NOT EXISTS materials (
     license_evidence TEXT NOT NULL,
     reviewer TEXT NOT NULL,
     reviewed_at TEXT NOT NULL,
-    source_kind TEXT,
+    source_kind TEXT CHECK ({_in_clause("source_kind", SOURCE_KINDS)}),
     source_captured_at TEXT NOT NULL,
     stage_rotation REAL NOT NULL DEFAULT 0 CHECK (
         stage_rotation >= -{_TWO_PI} AND stage_rotation <= {_TWO_PI}

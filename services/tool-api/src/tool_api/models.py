@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .stages import SOURCE_KINDS
+
 #: 一整圈（弧度）—— `stage_rotation` 的取值域是 ±2π。
 TWO_PI: float = 6.283185307179586
 
@@ -61,8 +63,11 @@ MaterialStatusName = Literal["draft", "reviewed", "exported", "published", "take
 #: `requests.status` 的取值机。
 RequestStatusName = Literal["open", "planned", "fulfilled", "declined"]
 
-#: `jobs.source_kind` 的取值机。
-SourceKindName = Literal["url", "local"]
+#: `source_kind` 的取值机（**来源类型**）。
+#:
+#: ⚠️ **从 `stages.SOURCE_KINDS` 派生**（审计 **BK1** · **P2**）：**不另抄一份**
+#: → 抄一份 = 两处各说各话（改了一处、另一处还在）→ 素材那一侧就会落**任意字符串**。
+SourceKindName = Literal[tuple(SOURCE_KINDS)]
 
 
 class Health(BaseModel):
@@ -172,7 +177,10 @@ class MaterialRegister(BaseModel):
     license_evidence_base64: str = Field(min_length=1)
     reviewer: str = Field(min_length=1)
     reviewed_at: str = Field(min_length=1)
-    source_kind: str | None = None
+    # ⚠️ **取值机与 `ImportRequest.source_kind` 同一份**（审计 **BK1** · **P2**）：
+    # 旧写法这里是**自由 `str`** → 素材自带的 `source_kind` **不受约束**
+    # → 来源记录可落**任意字符串**（**不报错**）→ 现在**非法值进不来**（422）。
+    source_kind: SourceKindName | None = None
     source_captured_at: str = Field(min_length=1)
     # ⚠️ **取值域 = ±2π**（审计 **BA9**）：它是**机位角** → 施加错 = **8 点方位系统性错位且不报错**。
     stage_rotation: float = Field(default=0.0, ge=-TWO_PI, le=TWO_PI)

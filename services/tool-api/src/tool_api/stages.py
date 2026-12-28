@@ -45,6 +45,7 @@ __all__ = [
     "REVIEW_FIELDS",
     "REVIEW_FIELD_KINDS",
     "REVIEW_FIELD_LABELS",
+    "SOURCE_KINDS",
     "STAGES",
     "JobStatusTransitionError",
     "StageTransitionError",
@@ -53,6 +54,7 @@ __all__ = [
     "assert_stage_transition",
     "assert_status_transition",
     "next_stage",
+    "resolve_source_kind",
     "stage_index",
 ]
 
@@ -74,6 +76,16 @@ CONFLICT_REASON_STATUS_TRANSITION_INVALID: Final[str] = "status_transition_inval
 
 #: `jobs.queue` 的取值机（**两条轨**）。
 QUEUES: Final[tuple[str, ...]] = ("inference", "export")
+
+#: `source_kind` 的取值机（**来源类型** · `url` / `local`）—— **唯一真相源**。
+#:
+#: ⚠️ **为什么单独登记一份**（审计 **BK1** · **P2**）：这一列的**取值域**曾经
+#: **从未被登记成口径** → `materials.source_kind` 是**自由文本** → 来源记录可落
+#: **任意字符串**（**不报错**）→ 而 `jobs.source_kind` **有** CHECK
+#: → **两列的口径不同** = 「几层各说各话」（审计 BK1 的原话）。
+#: → 现在**两列共用这一份**：库层的 CHECK 与 API 层的 `Literal` **都从它派生**
+#: → 改口径只改**这一处**（不许各写一份）。
+SOURCE_KINDS: Final[tuple[str, ...]] = ("url", "local")
 
 #: `jobs.status` 的取值机。
 JOB_STATUSES: Final[tuple[str, ...]] = ("queued", "running", "done", "failed", "canceled")
@@ -179,6 +191,42 @@ MATERIAL_STATUSES: Final[tuple[str, ...]] = (
     "published",
     "taken_down",
 )
+
+
+def resolve_source_kind(
+    request_source_kind: str,
+    material_source_kind: str | None,
+) -> str:
+    """**解析出「两行一致」的 `source_kind`**（审计 **BK1** · **P2**）。
+
+    ⚠️ **口径（写死）**：**素材自带的那一份必须与请求级的一致**；
+    素材**没带**（`None`）→ 回落**请求级**那份；
+    **不一致** → **当场拒**（不许「一个取 A 一个取 B」· 不许静默取其一）。
+
+    ⚠️ **为什么不一致要拒而不是「取其一」**：作业行的 `source` 是**这次导入要处理的来源**
+    （URL 或本地路径）→ 把它标成另一种来源类型 = **状态标签与事实不符**（**不报错**）
+    → 而 `AGENTS.md` §5 规则 4 的「来源记录」正是这条链 → **当场拒**才是对的。
+
+    ⚠️ **取值机校验也在这一层**（**当场拒** · 不许静默落库）：库层的 CHECK 是第二道防线。
+
+    :param request_source_kind: **请求级**的来源类型（`ImportRequest.source_kind`）
+    :param material_source_kind: **素材自带的**来源类型（可空）
+    :returns: **两行都该落的**那个值
+    :raises ValueError: 取值机外的值 / 两份不一致时
+    """
+    if request_source_kind not in SOURCE_KINDS:
+        raise ValueError(f"source_kind 不合法：{request_source_kind!r}（取值机 = {SOURCE_KINDS}）")
+    if material_source_kind is None:
+        return request_source_kind
+    if material_source_kind not in SOURCE_KINDS:
+        raise ValueError(f"source_kind 不合法：{material_source_kind!r}（取值机 = {SOURCE_KINDS}）")
+    if material_source_kind != request_source_kind:
+        raise ValueError(
+            "素材自带的 source_kind 与请求级的不一致"
+            f"（素材 = {material_source_kind!r} · 请求级 = {request_source_kind!r}）"
+            "（审计 BK1：同一次导入的作业行与素材行必须一致 → 不许一个取 A 一个取 B）"
+        )
+    return material_source_kind
 
 
 class StageTransitionError(ValueError):
