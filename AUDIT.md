@@ -18698,3 +18698,121 @@ schema_version：仍为 1（schema/material.schema.json 的 $defs 只有 v1）
 | `node scripts/check.mjs` | **`=== 汇总：21 通过 / 2 跳过 / 0 失败 ===`**（退出码 0）；门禁 ⑳「[`通过`] `AUDIT.md` 的段号占用无重名（核对 **318** 个带编号的二级标题；按完整标识分组）」→ 本轮新增的 `§0.83` / `7BD` / `附录 ZAJ` **未与任何既有段号重名**（写入前已全仓扫描确认未占用） |
 | `uv run --no-sync pytest -q -rs` | **`903 passed, 5 skipped, 26 warnings in 36.04s`** → **本轮新增的文档内容与计划头部指针行没有触发任何文档一致性 / 计划契约守门**（含 BM6 的「头部不许写死版本日期」与 BM5 的「未关闭任务号清单双向核对」） |
 | `git diff --name-status`（落盘后） | 仅 **`M AUDIT.md`**（**纯追加**）+ **`M 后台工具实施计划.md`**（**头部一行**）→ **无任何实现代码 / schema / 生成物 / fixture / 锁文件被改** |
+
+## 7BE 实施方**闭环台账**（第六十四轮审计新发现的两条 · `BM` 段 · 2026-12-28）
+
+> 📌 **本节由实施方创建**（第六十四轮实施审计 `AUDIT.md` **§0.83 / §7BD / 附录 ZAJ** 新开的
+> **BM9 / BM8** 的整改批次）。
+> 审计方的**复审结论**在 **§0.83 / 附录 ZAJ**（本节**不覆盖**它 —— 审计方的原文**一字未改**，
+> 本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」→ **实施方不自批**。
+>
+> 📌 **编号对照**：审计方的编号是 **BM9 / BM8** → 本节**直接沿用**该编号（**无第二套叫法**）。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BM9** | **P2** | `AGENTS.md` §4 明文禁止的「**判断当前是工具端还是产品端**」与「**只有工具端才用的分支**」—— **共享层全量**（core / player / tool）**没有任何守门**；审计方的注入（**类型完全合法**）→ **门禁 / 类型检查 / 单测三链全绿** | ① `scripts/check.mjs` 的 `SHARED_LAYER_FORBIDDEN` 补**十条**宿主判定规则：宿主标志位（`__IS_TOOL__` 之类）· 宿主种类标志位（`HOST_KIND` 之类）· `import.meta.env` · `process.env` · 宿主判定标识符（`isTool` / `isProduct`）· 宿主种类标识符（`hostKind` / `runtimeKind`）· 工具端专属 handle（`JointHandle` / `MarkerHandle`）· 工具端专属标记（`toolOnly`）· 宿主取值分支（`host === 'tool'`，**保留字符串**模式）② **适用范围分两档**（`scope`）：**读宿主的通道 = 三个子路径都判红**；**标识符判定 / 工具端专属分支 = 只对 core / player 判**（`@material/tool` **本身就是工具端专用代码** → 那儿合法）③ 新增 `SHARED_LAYER_HOST_EXEMPTIONS` **豁免登记表**（与 `COLOR_EXEMPTIONS` 同款：四字段 + **fail-closed** + **打印条数**）④ 判据抽成 `findForbiddenHits()` → **自带 11 条反例用例**（三类形态各 ≥1 + 4 条**负控制**）· 每条反例带 `expectLabel`（**必须由它自己那条规则抓住**）⑤ 计划 §12.1 第 13 条口径同步 | **BM9-M1 ~ M4**（把四条规则的判据改成「永不匹配」）→ 🔴 **门禁 ⑬ 红**（**反例用例失败**）· **实测三步**：往 core / player / tool 各注入一条宿主判定 → 🔴 **红并报出 `file:line`** → 备份式还原（**sha256 前后一致**）→ 🟢 **绿** | ✅ **已清**（**待审计方复审**） |
+| **BM8** | **P3** | 发布前置只验「产物在位」，**不验「包本身合法」** → 垃圾包（`{}`）与「包内 id 与素材 id 不一致」**都能发布成功**；审计方要求「**T21-B1 / T28 接线当天必须补**」 | ① **规格先行**：`实施方案.md` §5.4「发布前置」补第 ③ 条（**包过 schema 校验** + **包内 `id` == 素材 id**）② `pipeline/assemble.py` 的 `assert_material_artifacts` **复用 `validate_package`**（**唯一真相源** · **不另写一份校验**）+ **比对包内 `id`** ③ `services/tool-api/tests/test_materials_api.py` 的产物助手改成**手写一份合法的包**（原先写的是 `{"id": …}` —— 那**正是** BM8 的洞）④ 附录 B 的 **T21-B1 / T28** 落点表改成「**已补**」（**不留下「接线当天还要再补一次」的悬账**） | **BM8-M1**（去掉 schema 校验）→ 🔴 **红**（2 个用例）· **BM8-M2**（去掉 id 比对）→ 🔴 **红**（2 个用例）· 还原后 **sha256 一致** + 🟢 全绿 | ✅ **已清**（**待审计方复审**） |
+
+> 📌 **两个裁决**（题面授权实施方裁决 · 理由与后果**一并写死**在 `后台工具实施计划.md` 的
+> 「✅ BM8 / BM9 整改批次实施记录」与 `实施方案.md` §13.22 里）：
+> · **裁决一 · 宿主判定禁令的「适用范围」分两档** —— **读宿主的通道**（宿主标志位 / 宿主环境）
+>   在**三个子路径**都判红（连 `src/tool` 也不许问「我是不是工具端」）；**标识符层面的判定**与
+>   **工具端专属分支**（`JointHandle` / `toolOnly`）**只对 core / player 判**
+>   → **后果**：审计方「往 core / player / tool 各注入一条宿主判定 → 门禁必须红」的验收口径**成立**；
+>   而 `@material/tool` 里合法的工具端专用代码**不误报**。
+> · **裁决二 · BM8 的两条校验落在 `assert_material_artifacts`** —— 那一层**已经是**发布前置的执行点
+>   → 加在这里 = **发布路径与写入侧共用一条判据** → **后果**：接线当天**不必再补**，
+>   且**不另写第二份校验**（两份校验迟早分叉 = 「两套真相源」）。
+>
+> 📌 **页脚**：**BM9 / BM8 两条已由实施方于 2026-12-28 清完**；
+> 实施方的**自建变异 6 条 → 6 红**（**每条都真改过** · 备份式还原 + sha256 校验 + 清 `__pycache__`）；
+> 门禁 / pytest / ruff / 契约零变化的**实测**见 **附录 ZAK**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §0.83 / §7BD / 附录 ZAJ** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 ZAK：**第六十四轮 · 实施方执行记录**（BM8 / BM9 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 门禁、pytest、ruff、**自建变异**、
+> **全部由实施方自己跑**。
+
+### ZAK.1 范围 · 纪律
+
+· 分支 `feat/t16-formation`；**只 commit、未 push**。
+· **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/src/**` **未动**
+  · `packages/material/fixtures/**` **未动** · 生成物**未重生成** · `schema_version` 仍为 **1**
+  · `uv.lock` / `pnpm-lock.yaml` **未动** · **零新增依赖**（Python 与 npm 两侧）。
+· `AGENTS.md` **未动** —— BM9 是**补守门**（§4 早已写明那条禁令），**不是红线变更**。
+· 变异口径：**备份式还原 + sha256 逐字节校验 + 清 `services/**/__pycache__`** + **锚点恰好命中 1 次**；
+  **绝不用** `git checkout -- .`。
+
+### ZAK.2 BM9 的**实测三步**（注入 → 红 → 还原 → 绿）
+
+注入内容**类型完全合法**（`globalThis` 上的宿主标记 + 类型断言）→ **红在门禁**而不是红在类型检查：
+
+| 落点 | 门禁输出 | 还原 |
+|---|---|---|
+| `packages/material/src/core/model.ts` | 🔴 `共享层出现红线禁止项（AGENTS.md §4）：packages/material/src/core/model.ts:86 宿主标志位（__IS_TOOL__ / __IS_PRODUCT__ 之类）` | **sha256 一致**（`a642aba191111f6b…`） |
+| `packages/material/src/player/player.ts` | 🔴 `… packages/material/src/player/player.ts:584 宿主标志位（__IS_TOOL__ / __IS_PRODUCT__ 之类）` | **sha256 一致**（`d2cbd2c46a8f0deb…`） |
+| `packages/material/src/tool/index.ts` | 🔴 `… packages/material/src/tool/index.ts:10 宿主标志位（__IS_TOOL__ / __IS_PRODUCT__ 之类）` | **sha256 一致**（`93ae8929da34f217…`） |
+
+→ 三次注入**门禁退出码均为 1**（**报出 `file:line`**），三次还原后**门禁恢复绿**；
+⚠️ **`src/tool` 也在其列** —— 审计方的验收口径（「往 core / player / tool 各注入一条 → 门禁必须红」）**成立**。
+
+### ZAK.3 BM9 的**反例用例**（守门自带 · 每次跑门禁都执行）
+
+| 形态 | 探针 | 期望 | 归属规则（`expectLabel`） |
+|---|---|---|---|
+| ① 宿主标志位 | `globalThis.__IS_TOOL__` | 判红 | 宿主标志位（`__IS_TOOL__` / `__IS_PRODUCT__` 之类） |
+| ① 宿主环境 | `import.meta.env` | 判红 | `import.meta.env`（构建期宿主环境） |
+| ① 宿主环境 | `process.env` | 判红 | `process.env`（宿主环境变量） |
+| ② 标识符判定 | `if (isTool)` | 判红 | 宿主判定标识符（`isTool` / `isProduct` 之类） |
+| ② 标识符判定 | `hostKind` | 判红 | 宿主种类标识符（`hostKind` / `runtimeKind` 之类） |
+| ③ 宿主分支 | `host === 'tool'` | 判红 | 宿主取值分支（`host === "tool"` 之类） |
+| 工具端专属 | `JointHandle` 出现在 core | 判红 | 工具端专属 handle（`JointHandle` / `MarkerHandle` 之类） |
+| 负控制 | 红线注释里提到宿主判定 | 放行 | —— |
+| 负控制 | 字符串里的 `'isTool'` | 放行 | —— |
+| 负控制 | `@material/tool` 子路径里的 `JointHandle` | 放行 | —— |
+| 负控制 | 普通标识符 `isTooling` | 放行 | —— |
+
+⚠️ **每条反例都标了 `expectLabel`** → **必须由它自己那条规则抓住** → 「被别的规则顺手抓住」
+不会掩盖「这一条规则被改弱」。**四条规则的判据改成「永不匹配」→ 门禁 ⑬ 立刻红**（变异实测见 §7BE）。
+
+### ZAK.4 BM8 的**守门断言**与变异
+
+· **拒绝型**：`test_the_material_artifacts_check_rejects_a_package_that_does_not_satisfy_the_schema`
+  · `test_a_package_that_does_not_satisfy_the_schema_can_never_be_published`
+  · `test_the_material_artifacts_check_rejects_a_package_whose_id_differs_from_the_material_id`
+  · `test_a_package_whose_id_differs_from_the_material_id_can_never_be_published`
+· **许可型（负控制）**：`test_the_material_artifacts_check_accepts_a_package_that_passes_the_schema_check`
+  —— 判据若写成「一律拒」，这一条会红（**守门不许退化成一刀切拒**）。
+· ⚠️ **反例必须「只咬一条判据」**：schema 那条用例**只把 `schema_version` 改坏**（**id 保持正确**）
+  → 否则「id 不一致」那条判据会先拒 → **用例就测不到 schema 校验了**（实施方**第一版就是这么写错的**，
+  变异实测**没红** → 改写后才红 —— **这正是「先造反例」的价值**）。
+
+### ZAK.5 门禁 / 工具链实测（**实施方亲自跑**）
+
+| 命令 | 结果 |
+|---|---|
+| `node scripts/check.mjs` | **全绿**（**跳过项均打印原因**）；门禁 ⑬ 的输出里**宿主判定禁令的规则条数 + 反例用例条数 + 两张豁免表的条数**都**打印出来** |
+| `uv run pytest -q -rs` | **全量通过** · **每条 skip 都打印了原因**（ffmpeg / MediaPipe / 真实素材镜像守门各需显式 env 开关） |
+| `uv run ruff format --check services scripts` | **全部已格式化** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `pnpm -r typecheck` / `pnpm -r test` / `pnpm install --frozen-lockfile` | **全过**（**锁文件未漂移**） |
+| **契约零变化** | `git diff --name-status ad17d2a HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` → **空输出** |
+
+### ZAK.6 未做 / 未验证（如实登记）
+
+· **前端界面未在浏览器人工看过**（沿用历轮）→ 本批**零前端改动**。
+· **未用真实素材 / MediaPipe 权重**跑过姿态与候选 → **门禁 ⑫ 层 2** 与 **⑥-c** 仍未验证。
+· **进程级并发**未用真 worker 复验；**本机真实的旧 `workspace/tool.db`** 仍**未重建**。
+· **`job_files` 仍未建表**（→ **T20-B1**）；**组包仍未接线**（→ **T21-B1**）→ 连带 **`published` 当前不可达**（**诚实的后果**）。
+· **导出的处理器仍未实现**（→ **T27**）；**发布脚本仍未写**（→ **T28**）。
+· **BM9 的每种写法未逐个穷举**（审计方 §0.83.11 的同款留白）：本棒覆盖 **宿主标志位 / 宿主环境 /
+  标识符判定 / 宿主取值分支 / 工具端专属 handle** 五类；**别的写法**（经由**函数参数**注入的宿主种类、
+  藏在**类字段**里的判定）**未逐个穷举** → 判据是**词边界 + 名单式**，**不是**语义分析。
+· **BM8 的畸形矩阵未逐个测**：只测了「id 正确但 schema 不合法」与「id 不一致」两类反例；
+  其余畸形（`package.json` 是数组 / 编码异常 / `derived` 非字典）**未逐个测**
+  （源码上：数组 → 「不是 JSON 对象」当场拒；编码异常 → 读不出当场拒）。
+· **审计方的复审尚未进行** → **BM8 / BM9 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。

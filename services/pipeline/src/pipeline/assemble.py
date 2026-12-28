@@ -468,19 +468,24 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
 
 
 def assert_material_artifacts(workspace: Workspace, material_id: str) -> None:
-    """断言这条素材的**组包产物在位**（**写入侧保证** · 审计 **BM1 / BM7**）。
+    """断言这条素材的**组包产物在位且包本身合法**（**写入侧保证** · 审计 **BM1 / BM7 / BM8**）。
 
     ⚠️ **为什么落在写入侧**：读侧（共享层）**禁止 IO**（`AGENTS.md` §4）
     → 读包路径**只校验「是包内相对路径」**、**不校验文件在不在**
     → 包里声明了不存在的 `derived.*` → 播放端取分享物料时 **404 且不报错**
     → 所以**写入侧必须保证**：① `package.json` 在；② 它声明的 `derived.*` 都真的落盘。
 
-    ⚠️ **它也是「发布前置」的一半**（审计 **BM1**）：`published` 要求**产物在位**
+    ⚠️ **它也是「发布前置」的全部**（审计 **BM1** / **BM8**）：`published` 要求
+    **产物在位** + **包本身合法**（过 schema 校验 + 包内 `id` 等于素材 id）
     → 组包**尚未接线**（`T21-B1`）时**没有素材过得了这一关** → **发布当前不可达**（诚实）。
+
+    ⚠️ **为什么复用 `validate_package`**（审计 **BM8**）：「组出来的包合不合法」**只有一个真相源**
+    （schema 生成的 Pydantic 模型）→ **不许另写一份校验**（两份校验迟早分叉）。
 
     :param workspace: 工作区（`workspace/` 的布局入口）
     :param material_id: 素材 id
-    :raises AssembleError: 产物缺失 / `package.json` 读不出 / `derived.*` 声明的文件不在时
+    :raises AssembleError: 产物缺失 / `package.json` 读不出 / **包不满足 schema 契约** /
+        **包内 id 与素材 id 不一致** / `derived.*` 声明的文件不在时
     """
     material_root = material_dir(workspace.root, material_id)
     package_path = material_root / PACKAGE_FILE_NAME
@@ -498,6 +503,22 @@ def assert_material_artifacts(workspace: Workspace, material_id: str) -> None:
         ) from exc
     if not isinstance(package, dict):
         raise AssembleError(f"素材 {material_id} 的 {PACKAGE_FILE_NAME} 不是 JSON 对象")
+    # ⚠️ **包本身必须合法**（审计 BM8 · P3）：此前这里只查「产物在位」
+    #    → 垃圾包（`{}`）/ 包内 id 与素材 id 不一致**都能发布成功**
+    #    → 播放端解析失败被推迟到 CDN 侧，**发布当时不报错**。
+    try:
+        validate_package(package)
+    except AssembleError as exc:
+        raise AssembleError(
+            f"素材 {material_id} 的 {PACKAGE_FILE_NAME} 不满足 schema 契约：{exc}"
+            " → 不许发布（审计 BM8：发布前置要验「包本身合法」）"
+        ) from exc
+    package_id = package.get("id")
+    if package_id != material_id:
+        raise AssembleError(
+            f"素材 {material_id} 的 {PACKAGE_FILE_NAME} 里 id = {package_id!r}，"
+            "与素材 id 不一致 → 不许发布（审计 BM8：包内自指必须与外部索引一致）"
+        )
     derived = package.get("derived")
     if not isinstance(derived, dict):
         return

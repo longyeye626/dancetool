@@ -104,16 +104,54 @@ def test_the_license_evidence_never_lands_in_the_jobs_directory(
 
 
 def _write_package(
-    workspace_root: Path, material_id: str, *, derived: dict[str, str] | None = None
+    workspace_root: Path,
+    material_id: str,
+    *,
+    derived: dict[str, str] | None = None,
+    package_id: str | None = None,
 ) -> Path:
-    """在产物目录里落一份**最小的** `package.json`（模拟组包已接线）。
+    """在产物目录里落一份**合法的** `package.json`（模拟组包已接线）。
+
+    ⚠️ **为什么必须是一份「合法的包」**（审计 **BM8** · P3）：发布前置现在**验「包本身合法」**
+    （过 schema 校验 + 包内 `id` 等于素材 id）→ 手写的 `{"id": …}` **过不了 schema 校验**
+    → 会被当场拒（**这正是 BM8 要堵的洞**）→ 这里的产物必须**真的是一个包**。
 
     ⚠️ **为什么手写而不调 `assemble_package`**：这里要守的是**发布前置**
-    （「产物在不在」）→ 只需要**产物在位**这一件事 → 手写最小产物**更直白**。
+    （「产物在不在」+「包合不合法」）→ 手写最小产物**更直白**（形状照 schema 的必填项）。
     """
     material_dir = workspace_root / "materials" / material_id
     material_dir.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, object] = {"id": material_id}
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "id": material_id if package_id is None else package_id,
+        "song": {"version_type": "music_show"},
+        "source": {
+            "kind": "editorial",
+            "url": f"https://example.com/materials/{material_id}",
+            "license": "owned",
+        },
+        "beats": {
+            "bpm": 120,
+            "offset": 0,
+            "beats": [0, 0.5],
+            "downbeats": [0],
+            "eight_counts": [],
+        },
+        "choreo": {
+            "fps": 30,
+            "frame_count": 2,
+            "tracks": [
+                {
+                    "member_id": "solo",
+                    "kind": "root",
+                    "root_format": "bin_root_f32_v1",
+                    "root_layout": "xz_facing",
+                    "data": "motion/solo.bin",
+                    "start_index": 0,
+                }
+            ],
+        },
+    }
     if derived is not None:
         payload["derived"] = derived
     package_path = material_dir / "package.json"
@@ -178,6 +216,48 @@ def test_a_material_without_an_assembled_package_can_never_be_published(
     """
     assert client.post("/api/materials", json=material_payload).status_code == 201
     material_id = material_payload["id"]
+    _walk_to_exported(client, material_id)
+    response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == "material_state_conflict"
+
+
+def test_a_package_that_does_not_satisfy_the_schema_can_never_be_published(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**包不满足 schema 契约 → 不许发布**（审计 **BM8** · P3 · **拒绝型**）。
+
+    ⚠️ **反例**：把发布前置里的 schema 校验去掉 → **id 正确但 schema 不合法的包能发布成功（200）**
+    → 播放端解析失败被推迟到 CDN 侧 → 本用例**红**。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    package_path = _write_package(settings.workspace_root, material_id)
+    package = json.loads(package_path.read_text(encoding="utf-8"))
+    # ⚠️ **只把 schema_version 改坏**（**id 保持正确**）→ 这条用例**只**咬 schema 校验
+    #    （若整包写成 `{}`，id 不一致那条判据会先拒 → 本用例就**测不到 schema 校验**了）。
+    package["schema_version"] = 2
+    package_path.write_text(json.dumps(package, ensure_ascii=False), encoding="utf-8")
+
+    _walk_to_exported(client, material_id)
+    response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == "material_state_conflict"
+
+
+def test_a_package_whose_id_differs_from_the_material_id_can_never_be_published(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**包内 id 与素材 id 不一致 → 不许发布**（审计 **BM8** · P3 · **拒绝型**）。
+
+    ⚠️ **反例**：把 id 比对去掉 → 「包内自指」与「外部索引」打架 → 本用例**红**。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    _write_package(settings.workspace_root, material_id, package_id="other_song__fancam__edit01")
+
     _walk_to_exported(client, material_id)
     response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
     assert response.status_code == 409, response.text

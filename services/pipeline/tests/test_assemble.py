@@ -913,3 +913,56 @@ def test_the_assembled_package_satisfies_the_material_artifacts_check(tmp_path: 
     assemble_package(_spec(), workspace=workspace)
 
     assert_material_artifacts(workspace, MATERIAL_ID)
+
+
+def test_the_material_artifacts_check_rejects_a_package_that_does_not_satisfy_the_schema(
+    tmp_path: Path,
+) -> None:
+    """**包不满足 schema 契约 → 不许发布**（审计 **BM8** · P3 · **拒绝型**）。
+
+    ⚠️ **反例**：把发布前置里的 schema 校验去掉 → **id 正确但 schema 不合法的包能发布成功**
+    → 播放端解析失败被推迟到 CDN 侧 → **发布当时不报错** → 本用例**红**。
+    """
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    package = json.loads(result.package_path.read_text(encoding="utf-8"))
+    # ⚠️ **只把 schema_version 改坏**（**id 保持正确**）→ 这条用例**只**咬 schema 校验
+    #    （若整包写成 `{}`，id 不一致那条判据会先拒 → 本用例就**测不到 schema 校验**了）。
+    package["schema_version"] = 2
+    result.package_path.write_text(json.dumps(package, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(AssembleError):
+        assert_material_artifacts(workspace, MATERIAL_ID)
+
+
+def test_the_material_artifacts_check_rejects_a_package_whose_id_differs_from_the_material_id(
+    tmp_path: Path,
+) -> None:
+    """**包内 id 与素材 id 不一致 → 不许发布**（审计 **BM8** · P3 · **拒绝型**）。
+
+    ⚠️ **反例**：把 id 比对去掉 → 「包内自指」与「外部索引」打架 → 本用例**红**。
+    """
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    package = json.loads(result.package_path.read_text(encoding="utf-8"))
+    package["id"] = "other_song__music_show__edit01"
+    result.package_path.write_text(json.dumps(package, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(AssembleError):
+        assert_material_artifacts(workspace, MATERIAL_ID)
+
+
+def test_the_material_artifacts_check_accepts_a_package_that_passes_the_schema_check(
+    tmp_path: Path,
+) -> None:
+    """**负控制**：组出来的包（**过 schema** · id 对得上）→ 产物断言**必须放行**。
+
+    ⚠️ **BM8 的对照面**：前两条是「拒绝型」，这一条是「许可型」——
+    判据若写成「一律拒」，本条会红（**守门不许退化成一刀切拒**）。
+    """
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    package = json.loads(result.package_path.read_text(encoding="utf-8"))
+    validate_package(package)
+
+    assert_material_artifacts(workspace, MATERIAL_ID)
