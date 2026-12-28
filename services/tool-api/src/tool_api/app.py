@@ -70,6 +70,7 @@ from .stages import (
     REVIEW_FIELD_LABELS,
     REVIEW_FIELDS,
     JobStatusTransitionError,
+    MaterialStatusTransitionError,
     StageTransitionError,
     UnknownLicenseError,
     resolve_source_kind,
@@ -153,6 +154,10 @@ def _http_error(exc: Exception) -> HTTPException:
         # 以前 stage 类 409 **一个码都没有** → 前端只能按**中文措辞**分流
         # （「别人改过」与「你写错了阶段」分不开）→ 现在打**码**（**不锁措辞**）。
         # ⚠️ **响应体是结构化的**（审计 **BK3** · P3）→ `reason` **单独成字段**。
+        return ConflictError(f"[{exc.reason}] {exc}", reason=exc.reason)
+    if isinstance(exc, MaterialStatusTransitionError):
+        # ⚠️ **素材状态的迁移不合法**（跳级 / 回退 / 复活）→ **409** + 机器可读的拒因码
+        # （审计 **BM1** · 与 `jobs.status` 族**分开** → 前端能分辨两族语义）。
         return ConflictError(f"[{exc.reason}] {exc}", reason=exc.reason)
     if isinstance(exc, JobStatusTransitionError):
         # ⚠️ **status 迁移不合法也要有语义**（审计 **BD1** · P2）：
@@ -586,11 +591,22 @@ def create_app(
     def set_material_status(
         material_id: str, body: MaterialStatusUpdate, request: Request
     ) -> dict[str, Any]:
-        """**改状态位**（发布 / 下架）—— **许可未知不许发布**。"""
+        """**改状态位**（发布 / 下架）—— **状态机** + **发布前置**（审计 **BM1**）。
+
+        ⚠️ **跳级 / 回退 / 复活** → **409**（`material_status_transition_invalid`）。
+        ⚠️ **许可未知 / 审核字段缺失 / 组包产物不在位** → **409**（不许发布）。
+        """
         current_settings = _settings(request)
+        workspace = Workspace(root=current_settings.workspace_root)
         try:
             with db.session(current_settings.db_path) as conn:
-                return repository.set_material_status(conn, material_id, body.status, _now(request))
+                return repository.set_material_status(
+                    conn,
+                    material_id,
+                    body.status,
+                    _now(request),
+                    workspace=workspace,
+                )
         except Exception as exc:
             raise _http_error(exc) from exc
 

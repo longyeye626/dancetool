@@ -43,6 +43,7 @@ from pipeline.assemble import (
     MemberSpec,
     PackageSpec,
     assemble_package,
+    assert_material_artifacts,
     build_package_json,
     pack_full_track,
     pack_root_track,
@@ -856,3 +857,59 @@ def test_the_cross_layer_probe_uses_no_experimental_node_flag() -> None:
     for args in (CORE_READ_PROBE_ARGS, CAMERA_POSE_PROBE_ARGS):
         experimental = list(experimental_node_flags(args))
         assert experimental == [], f"跨层探针不许用实验性 node 标志：{experimental}"
+
+
+def test_the_material_artifacts_check_rejects_a_material_without_an_assembled_package(
+    tmp_path: Path,
+) -> None:
+    """**没有组包产物 → 不许发布**（审计 **BM1** · **发布前置**的一半）。
+
+    ⚠️ **反例**：把产物存在性检查去掉 → 素材能被标成 `published` 而产物是空的
+    → **状态位与事实不符**（**不报错**）→ 本用例**红**。
+    """
+    workspace = Workspace(root=tmp_path)
+
+    with pytest.raises(AssembleError):
+        assert_material_artifacts(workspace, MATERIAL_ID)
+
+
+def test_the_material_artifacts_check_rejects_a_package_whose_derived_file_is_missing(
+    tmp_path: Path,
+) -> None:
+    """**包声明了不存在的 `derived.*` → 写入侧必须拒**（审计 **BM7**）。
+
+    ⚠️ **读侧不校验存在性**（共享层禁止 IO）→ 缺文件 → 播放端 **404 且不报错**
+    → **写入侧**（组包 / 发布）必须保证落盘。
+
+    **若把 `derived.*` 的存在性检查去掉**，这条立刻变红。
+    """
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    package = json.loads(result.package_path.read_text(encoding="utf-8"))
+    package["derived"] = {"landscape_video": "landscape.mp4"}
+    result.package_path.write_text(json.dumps(package, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(AssembleError):
+        assert_material_artifacts(workspace, MATERIAL_ID)
+
+
+def test_the_material_artifacts_check_accepts_a_package_whose_derived_files_exist(
+    tmp_path: Path,
+) -> None:
+    """**负控制**：`derived.*` **真的落盘** → 产物断言**必须放行**。"""
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    (result.material_dir / "landscape.mp4").write_bytes(b"fake")
+    package = json.loads(result.package_path.read_text(encoding="utf-8"))
+    package["derived"] = {"landscape_video": "landscape.mp4"}
+    result.package_path.write_text(json.dumps(package, ensure_ascii=False), encoding="utf-8")
+
+    assert_material_artifacts(workspace, MATERIAL_ID)
+
+
+def test_the_assembled_package_satisfies_the_material_artifacts_check(tmp_path: Path) -> None:
+    """**组包产物自证在位**（审计 **BM1 / BM7**）：刚组出来的包必须过产物断言。"""
+    workspace = Workspace(root=tmp_path)
+    assemble_package(_spec(), workspace=workspace)
+
+    assert_material_artifacts(workspace, MATERIAL_ID)

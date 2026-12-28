@@ -74,7 +74,7 @@ from pipeline.formation import (
 )
 from pipeline.generated.material_models import Material
 from pipeline.joints import JOINT_NAMES, JOINT_PARENTS, JOINT_ROLES
-from pipeline.store import Workspace, validate_material_id
+from pipeline.store import Workspace, material_dir, validate_material_id
 
 __all__ = [
     "FULL_FORMAT",
@@ -90,6 +90,7 @@ __all__ = [
     "MemberSpec",
     "PackageSpec",
     "assemble_package",
+    "assert_material_artifacts",
     "build_package_json",
     "pack_full_track",
     "pack_root_track",
@@ -464,6 +465,56 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
         track_paths=tuple(track_paths),
         warnings=tuple(warnings),
     )
+
+
+def assert_material_artifacts(workspace: Workspace, material_id: str) -> None:
+    """断言这条素材的**组包产物在位**（**写入侧保证** · 审计 **BM1 / BM7**）。
+
+    ⚠️ **为什么落在写入侧**：读侧（共享层）**禁止 IO**（`AGENTS.md` §4）
+    → 读包路径**只校验「是包内相对路径」**、**不校验文件在不在**
+    → 包里声明了不存在的 `derived.*` → 播放端取分享物料时 **404 且不报错**
+    → 所以**写入侧必须保证**：① `package.json` 在；② 它声明的 `derived.*` 都真的落盘。
+
+    ⚠️ **它也是「发布前置」的一半**（审计 **BM1**）：`published` 要求**产物在位**
+    → 组包**尚未接线**（`T21-B1`）时**没有素材过得了这一关** → **发布当前不可达**（诚实）。
+
+    :param workspace: 工作区（`workspace/` 的布局入口）
+    :param material_id: 素材 id
+    :raises AssembleError: 产物缺失 / `package.json` 读不出 / `derived.*` 声明的文件不在时
+    """
+    material_root = material_dir(workspace.root, material_id)
+    package_path = material_root / PACKAGE_FILE_NAME
+    if not package_path.is_file():
+        raise AssembleError(
+            f"素材 {material_id} 的组包产物不存在：{package_path}"
+            "（组包未接线 → 不许发布；审计 BM1：发布前置 = 产物在位）"
+        )
+    try:
+        raw = package_path.read_text(encoding="utf-8")
+        package = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise AssembleError(
+            f"素材 {material_id} 的 {PACKAGE_FILE_NAME} 读不出 / 不是合法 JSON：{exc}"
+        ) from exc
+    if not isinstance(package, dict):
+        raise AssembleError(f"素材 {material_id} 的 {PACKAGE_FILE_NAME} 不是 JSON 对象")
+    derived = package.get("derived")
+    if not isinstance(derived, dict):
+        return
+    for key, relative in derived.items():
+        if not isinstance(relative, str) or not relative:
+            continue
+        target = (material_root / relative).resolve()
+        if not target.is_relative_to(material_root.resolve()):
+            raise AssembleError(
+                f"素材 {material_id} 的包声明了 derived.{key} = {relative!r}，"
+                "它不在产物目录内 → 不许发布"
+            )
+        if not target.is_file():
+            raise AssembleError(
+                f"素材 {material_id} 的包声明了 derived.{key} = {relative!r}，"
+                "但产物目录里没有这个文件（写入侧必须保证落盘 · 审计 BM7）"
+            )
 
 
 def _package_bytes(package: Mapping[str, object]) -> bytes:

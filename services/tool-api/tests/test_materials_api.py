@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -102,17 +103,189 @@ def test_the_license_evidence_never_lands_in_the_jobs_directory(
     assert offenders == []
 
 
-def test_the_material_status_can_be_moved_to_published(
+def _write_package(
+    workspace_root: Path, material_id: str, *, derived: dict[str, str] | None = None
+) -> Path:
+    """在产物目录里落一份**最小的** `package.json`（模拟组包已接线）。
+
+    ⚠️ **为什么手写而不调 `assemble_package`**：这里要守的是**发布前置**
+    （「产物在不在」）→ 只需要**产物在位**这一件事 → 手写最小产物**更直白**。
+    """
+    material_dir = workspace_root / "materials" / material_id
+    material_dir.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, object] = {"id": material_id}
+    if derived is not None:
+        payload["derived"] = derived
+    package_path = material_dir / "package.json"
+    package_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return package_path
+
+
+def _walk_to_exported(client: TestClient, material_id: str) -> None:
+    """把素材**沿合法链路**走到 `exported`（发布前的最后一格）。
+
+    ⚠️ **为什么必须先走链路**：`published` 只许从 `exported` 来（审计 **BM1**）
+    → 直接 PATCH `published` 会**先撞状态机** → 守不到后面那条判据。
+    """
+    for status in ("reviewed", "exported"):
+        response = client.patch(f"/api/materials/{material_id}/status", json={"status": status})
+        assert response.status_code == 200, response.text
+
+
+def test_the_material_status_jump_from_draft_to_published_is_refused(
     client: TestClient, material_payload: dict[str, str]
 ) -> None:
-    """**发布**（状态位 `published` · §5 规则 5 的下架能力依赖它）。"""
-    client.post("/api/materials", json=material_payload)
+    """**跳级被拒**（审计 **BM1** · P2 · **拒绝型**）。
+
+    ⚠️ **反例**：把 `assert_material_status_transition` 的调用删掉
+    → 刚登记的素材一步 `published` → **200** → 本用例**红**。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
     response = client.patch(
         f"/api/materials/{material_payload['id']}/status", json={"status": "published"}
     )
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == "material_status_transition_invalid"
+    assert client.get(f"/api/materials/{material_payload['id']}").json()["status"] == "draft"
+
+
+def test_the_material_status_walks_the_whole_legal_chain(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**合法链路走到底** = `draft → reviewed → exported → published`（审计 **BM1**）。
+
+    ⚠️ **产物在位**是**发布前置**的一半 → 这里必须先落一份 `package.json`。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    _write_package(settings.workspace_root, material_id)
+
+    _walk_to_exported(client, material_id)
+    response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "published"
     assert response.json()["published_at"] is not None
+
+
+def test_a_material_without_an_assembled_package_can_never_be_published(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**没有组包产物 → 不许发布**（审计 **BM1** · **发布前置**）。
+
+    ⚠️ **这是诚实的结果**：组包未接线（`T21-B1`）→ **没有任何素材能发布**
+    → 「发布能力」当前**不可达**（而不是「发布出一个空包」）。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    _walk_to_exported(client, material_id)
+    response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == "material_state_conflict"
+
+
+def test_a_package_that_declares_a_missing_derived_file_can_never_be_published(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**包声明了不存在的 `derived.*` → 不许发布**（审计 **BM7** · **写入侧保证**）。
+
+    ⚠️ **读侧不校验存在性**（共享层禁止 IO）→ 缺文件 → 播放端 **404 且不报错**
+    → **写入侧**必须保证落盘。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    _write_package(
+        settings.workspace_root, material_id, derived={"landscape_video": "landscape.mp4"}
+    )
+
+    _walk_to_exported(client, material_id)
+    response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == "material_state_conflict"
+
+
+def test_a_taken_down_material_can_never_be_revived(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**下架后不许复活**（审计 **BM1** · `taken_down` 是**终态**）。
+
+    ⚠️ **复活必须走显式入口并留痕** → 当前**不提供**该入口 → 普通回写**当场被拒**。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    _write_package(settings.workspace_root, material_id)
+    _walk_to_exported(client, material_id)
+    published = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    assert published.status_code == 200, published.text
+
+    down = client.patch(f"/api/materials/{material_id}/status", json={"status": "taken_down"})
+    assert down.status_code == 200, down.text
+
+    revived = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    assert revived.status_code == 409, revived.text
+    assert revived.json()["reason"] == "material_status_transition_invalid"
+
+
+def test_the_published_at_stamp_follows_the_published_state(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**`published_at` = 「当前处于已发布状态的时间戳」**（审计 **BM1**）。
+
+    ⚠️ **下架后必须清空** → 否则状态位与事实不符（**不报错**）。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    _write_package(settings.workspace_root, material_id)
+    _walk_to_exported(client, material_id)
+    client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    published = client.get(f"/api/materials/{material_id}").json()
+    assert published["published_at"] is not None
+
+    client.patch(f"/api/materials/{material_id}/status", json={"status": "taken_down"})
+    taken_down = client.get(f"/api/materials/{material_id}").json()
+    assert taken_down["status"] == "taken_down"
+    assert taken_down["published_at"] is None, "下架后还留着发布时间戳 → 状态位与事实不符"
+
+
+def test_a_refused_material_status_leaves_no_trace(
+    client: TestClient, material_payload: dict[str, str]
+) -> None:
+    """**被拒的迁移不许留痕**（审计 **BM1** · **逐列比对**）。
+
+    ⚠️ **反例**：在拒之前先把 `status` 改了再抛错 → 库里留下半截状态 → 本用例**红**。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    material_id = material_payload["id"]
+    before = client.get(f"/api/materials/{material_id}").json()
+    response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
+    assert response.status_code == 409, response.text
+    after = client.get(f"/api/materials/{material_id}").json()
+    assert before == after, f"被拒的迁移改了库：{before} → {after}"
+
+
+def test_the_material_status_machine_has_exactly_one_terminal_state() -> None:
+    """**状态机本身**（审计 **BM1** · **对集合守**）。
+
+    ⚠️ **为什么守「集合」而不是「几条边」**：只守某几条边 → 放宽**别的**边照样全绿
+    → 这里守：① 迁移表的键**恰好** = 取值机；② 终态**恰好**一个；③ 终态出边**皆空**；
+    ④ 每个迁移的目标**都在取值机里**；⑤ 每个未终态**至少有一条出边**。
+    """
+    from tool_api.stages import (
+        MATERIAL_STATUS_TAKEDOWN,
+        MATERIAL_STATUS_TRANSITIONS,
+        MATERIAL_STATUSES,
+    )
+
+    assert set(MATERIAL_STATUS_TRANSITIONS) == set(MATERIAL_STATUSES)
+    terminal = {status for status, targets in MATERIAL_STATUS_TRANSITIONS.items() if not targets}
+    assert terminal == {MATERIAL_STATUS_TAKEDOWN}
+    for status, targets in MATERIAL_STATUS_TRANSITIONS.items():
+        assert set(targets) <= set(MATERIAL_STATUSES), f"{status} 的出边里有取值机外的状态"
+        if status not in terminal:
+            assert targets, f"{status} 不是终态却一条出边都没有"
 
 
 def test_a_material_with_an_unknown_license_can_never_be_published(
@@ -130,9 +303,9 @@ def test_a_material_with_an_unknown_license_can_never_be_published(
         conn.execute(
             "UPDATE materials SET license = 'unknown' WHERE id = ?", (material_payload["id"],)
         )
-    response = client.patch(
-        f"/api/materials/{material_payload['id']}/status", json={"status": "published"}
-    )
+    material_id = material_payload["id"]
+    _walk_to_exported(client, material_id)
+    response = client.patch(f"/api/materials/{material_id}/status", json={"status": "published"})
     assert response.status_code == 409, response.text
     assert "unknown" in response.json()["detail"]
 
@@ -336,6 +509,9 @@ def test_a_material_with_an_empty_version_type_can_never_be_published(
             "UPDATE materials SET version_type = '' WHERE id = ?", (material_payload["id"],)
         )
 
+    # ⚠️ **先沿合法链路走到 `exported`**（审计 BM1）→ 否则会**先撞状态机**，
+    # → 守不到「发布前的必查字段」这一条。
+    _walk_to_exported(client, material_payload["id"])
     response = client.patch(
         f"/api/materials/{material_payload['id']}/status", json={"status": "published"}
     )
@@ -361,6 +537,8 @@ def test_a_material_with_an_empty_capture_date_can_never_be_published(
             (material_payload["id"],),
         )
 
+    # ⚠️ **先沿合法链路走到 `exported`**（审计 BM1）→ 否则会**先撞状态机**。
+    _walk_to_exported(client, material_payload["id"])
     response = client.patch(
         f"/api/materials/{material_payload['id']}/status", json={"status": "published"}
     )

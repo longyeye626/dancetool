@@ -24,6 +24,13 @@
 ⚠️ **`running → queued` 是唯一被例外的迁移**（计划 §6.2 的**崩溃恢复**合法地要退回 `queued`）
 → 它**只许**走**显式的独立入口**（`repository.recover_stale_jobs`）
 → 「status 一律不许倒退」是**错的守卫**（审计 BD1 的提醒）→ 所以这里放行那一条、其余全拒。
+
+**素材状态机（`materials.status` · 审计 **BM1** · P2）**：这一列曾经**只有取值机、没有迁移表**
+→ 一条刚登记（`draft`）的素材能被一步 `PATCH` 成 `published` 并落 `published_at`；
+`taken_down` 之后也能一条 `PATCH` 复活 → **状态标签与事实不符**（**不报错**）
+→ 现在有**合法迁移表**（`MATERIAL_STATUS_TRANSITIONS` + `assert_material_status_transition`）：
+跳级 / 回退 / 复活**一律当场拒**；**下架永远合法**（法务应急）；
+**`taken_down` 是终态**（复活只许走显式入口）。
 """
 
 from __future__ import annotations
@@ -58,6 +65,7 @@ __all__ = [
     "CONFLICT_REASON_LEASE_GENERATION_MISMATCH",
     "CONFLICT_REASON_LICENSE_UNKNOWN",
     "CONFLICT_REASON_MATERIAL_STATE_CONFLICT",
+    "CONFLICT_REASON_MATERIAL_STATUS_TRANSITION_INVALID",
     "CONFLICT_REASON_MISSING_CREDENTIAL",
     "CONFLICT_REASON_STAGE_CONFLICT",
     "CONFLICT_REASON_STAGE_TRANSITION_INVALID",
@@ -70,6 +78,8 @@ __all__ = [
     "JOB_STATUS_CANCELLED",
     "JOB_STATUS_TRANSITIONS",
     "MATERIAL_STATUSES",
+    "MATERIAL_STATUS_TAKEDOWN",
+    "MATERIAL_STATUS_TRANSITIONS",
     "QUEUES",
     "REQUEUE_SOURCES",
     "REVIEW_FIELDS",
@@ -78,8 +88,10 @@ __all__ = [
     "SOURCE_KINDS",
     "STAGES",
     "JobStatusTransitionError",
+    "MaterialStatusTransitionError",
     "StageTransitionError",
     "UnknownLicenseError",
+    "assert_material_status_transition",
     "assert_publishable",
     "assert_stage_transition",
     "assert_status_transition",
@@ -103,6 +115,11 @@ CONFLICT_REASON_STAGE_CONFLICT: Final[str] = "stage_conflict"
 CONFLICT_REASON_STAGE_TRANSITION_INVALID: Final[str] = "stage_transition_invalid"
 #: **`jobs.status` 的迁移不合法**（把终态覆盖成别的状态）—— 与 stage 族**分开**。
 CONFLICT_REASON_STATUS_TRANSITION_INVALID: Final[str] = "status_transition_invalid"
+#: **`materials.status` 的迁移不合法**（跳级 / 回退 / 复活）—— 与 `jobs.status` 族**分开**
+#: （审计 **BM1** · P2 · 前端要能分辨「作业的状态」与「素材的状态」两族拒因）。
+CONFLICT_REASON_MATERIAL_STATUS_TRANSITION_INVALID: Final[str] = (
+    "material_status_transition_invalid"
+)
 
 #: **status 族**的拒因码（审计 **BH2** · **守门断言的锚点**）。
 #:
@@ -143,6 +160,7 @@ CONFLICT_REASON_CATEGORIES: Final[dict[str, str]] = {
     CONFLICT_REASON_MISSING_CREDENTIAL: CONFLICT_CATEGORY_STALE,
     CONFLICT_REASON_STAGE_TRANSITION_INVALID: CONFLICT_CATEGORY_INVALID,
     CONFLICT_REASON_STATUS_TRANSITION_INVALID: CONFLICT_CATEGORY_INVALID,
+    CONFLICT_REASON_MATERIAL_STATUS_TRANSITION_INVALID: CONFLICT_CATEGORY_INVALID,
     CONFLICT_REASON_DUPLICATE_MATERIAL: CONFLICT_CATEGORY_STATE,
     CONFLICT_REASON_MATERIAL_STATE_CONFLICT: CONFLICT_CATEGORY_STATE,
     CONFLICT_REASON_LICENSE_UNKNOWN: CONFLICT_CATEGORY_STATE,
@@ -264,14 +282,40 @@ STAGES: Final[tuple[str, ...]] = (
     "exported",
 )
 
+#: **「下架」写入的目标状态**（**唯一出处** · 审计 **BM1** · P2）。
+#:
+#: ⚠️ **为什么要单独登记**：下架是**法务应急动作**（`AGENTS.md` §5 规则 5）
+#: → 它在状态机里**出现在每一个未终态的出边上** → 写多处 = 几处各说各话。
+MATERIAL_STATUS_TAKEDOWN: Final[str] = "taken_down"
+
 #: `materials.status` 的取值机。
 MATERIAL_STATUSES: Final[tuple[str, ...]] = (
     "draft",
     "reviewed",
     "exported",
     "published",
-    "taken_down",
+    MATERIAL_STATUS_TAKEDOWN,
 )
+
+#: **`materials.status` 的合法迁移**（**状态机** · 审计 **BM1** · P2）。
+#:
+#: 📌 **为什么要有这一层**：这一列曾经**只有取值机、没有迁移表**
+#: → 一条刚登记（`draft`）的素材能被一步 `PATCH` 成 `published` 并落 `published_at`
+#: → `taken_down` 之后也能一条 `PATCH` 复活 → **状态标签与事实不符**（**不报错**）
+#: → 而 `AGENTS.md` §5 规则 5 的**下架能力**可被这样绕过（**且无留痕**）。
+#:
+#: ⚠️ **下架永远合法**（法务应急 · `AGENTS.md` §5 规则 5）：任何未终态 → `taken_down` 都合法
+#: → **批量下架**是**显式入口**（与 `jobs` 的「重试 / 崩溃恢复」同款）→ 急诊时**不许**被守卫挡住。
+#:
+#: ⚠️ **`taken_down` 是终态**（出边为空）→ **复活不许走普通回写**
+#: → 将来若要复活，必须走**显式入口**并**留痕**（谁 / 何时 / 为什么）→ 当前**不提供**该入口。
+MATERIAL_STATUS_TRANSITIONS: Final[dict[str, tuple[str, ...]]] = {
+    "draft": ("reviewed", MATERIAL_STATUS_TAKEDOWN),
+    "reviewed": ("exported", MATERIAL_STATUS_TAKEDOWN),
+    "exported": ("published", MATERIAL_STATUS_TAKEDOWN),
+    "published": (MATERIAL_STATUS_TAKEDOWN,),
+    MATERIAL_STATUS_TAKEDOWN: (),
+}
 
 
 def resolve_source_kind(
@@ -351,6 +395,33 @@ class JobStatusTransitionError(RuntimeError):
         reason: str = CONFLICT_REASON_STATUS_TRANSITION_INVALID,
     ) -> None:
         """建一条 status 拒因。
+
+        :param message: 诊断正文（**给人看** · 措辞可以改）
+        :param reason: **拒因码**（**给机器看** · 守门断言打它）
+        """
+        super().__init__(message)
+        self.reason = reason
+
+
+class MaterialStatusTransitionError(RuntimeError):
+    """**`materials.status` 的迁移不合法** → 拒绝（不静默改写 · 审计 **BM1** · P2）。
+
+    ⚠️ **谁抛它**：`repository.set_material_status` 的**素材状态机**
+    （`assert_material_status_transition`）。典型场景 =
+    ① 跳级（刚登记的 `draft` → `published`）② 回退（`published` → `draft`）
+    ③ **复活**（`taken_down` → `published`）→ 三者都是**状态标签与事实不符**。
+
+    ⚠️ **`reason` = 拒因的机器可读码**（审计 **BI2** · P3 的同款口径）
+    → 409 的响应体里**带结构化的 `reason`** → 前端**读字段**、**不解析字符串**。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = CONFLICT_REASON_MATERIAL_STATUS_TRANSITION_INVALID,
+    ) -> None:
+        """建一条素材状态拒因。
 
         :param message: 诊断正文（**给人看** · 措辞可以改）
         :param reason: **拒因码**（**给机器看** · 守门断言打它）
@@ -444,6 +515,34 @@ def assert_status_transition(current: str, target: str) -> None:
         f"status 不许迁移：{current!r} → {target!r}（合法迁移 = {legal}）"
         "（审计 BD1：状态只许沿合法方向走；"
         "『running → queued』只许走显式的崩溃恢复入口 repository.recover_stale_jobs）"
+    )
+
+
+def assert_material_status_transition(current: str, target: str) -> None:
+    """断言 `materials.status` 的迁移**合法**（审计 **BM1** · P2）。
+
+    ⚠️ **它守的是「哪些迁移合法」**（与 `jobs.status` 的 `assert_status_transition` **同款**）：
+    跳级 / 回退 / 复活**一律当场拒** → **状态标签不许与事实不符**。
+
+    ⚠️ **同状态 = 允许**（幂等重写不算非法迁移）。
+
+    :param current: **当前**状态
+    :param target: 目标状态
+    :raises MaterialStatusTransitionError: 迁移不合法时（跳级 / 回退 / 复活）
+    :raises ValueError: `current` 不在取值机里时
+    """
+    if current == target:
+        return
+    if current not in MATERIAL_STATUS_TRANSITIONS:
+        raise ValueError(f"素材状态不合法：{current!r}（取值机 = {MATERIAL_STATUSES}）")
+    allowed = MATERIAL_STATUS_TRANSITIONS[current]
+    if target in allowed:
+        return
+    legal = "、".join(allowed) if allowed else "（终态 · 不许再改）"
+    raise MaterialStatusTransitionError(
+        f"素材状态不许迁移：{current!r} → {target!r}（合法迁移 = {legal}）"
+        "（审计 BM1：素材状态只许沿合法方向走；"
+        "『taken_down → …』的复活只许走显式的复活入口 —— 当前不提供）"
     )
 
 

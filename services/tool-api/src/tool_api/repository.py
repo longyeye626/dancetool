@@ -34,6 +34,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from pipeline.assemble import AssembleError, assert_material_artifacts
 from pipeline.store import (
     InvalidIdentifierError,
     NonAsciiFilenameError,
@@ -56,13 +57,16 @@ from .stages import (
     EXPORTABLE_MATERIAL_STATUSES,
     JOB_LOG_LEVELS,
     JOB_STATUSES,
+    MATERIAL_STATUS_TAKEDOWN,
     QUEUES,
     REQUEUE_SOURCES,
     REVIEW_FIELDS,
     SOURCE_KINDS,
     STAGES,
     JobStatusTransitionError,
+    MaterialStatusTransitionError,
     StageTransitionError,
+    assert_material_status_transition,
     assert_publishable,
     assert_stage_transition,
     assert_status_transition,
@@ -84,6 +88,7 @@ __all__ = [
     "JobStatusTransitionError",
     "MaterialNotFoundError",
     "MaterialStateConflictError",
+    "MaterialStatusTransitionError",
     "ReviewFieldMissingError",
     "claim_next_job",
     "clear_job_error",
@@ -1199,25 +1204,52 @@ def set_material_status(
     material_id: str,
     status: str,
     now: str,
+    *,
+    workspace: Workspace,
 ) -> dict[str, Any]:
-    """改素材的状态位（**发布 / 下架**）。
+    """改素材的状态位（**状态机** · 审计 **BM1** · P2）。
 
-    ⚠️ **发布前必须过 `assert_publishable`** → 许可未知 / 审核字段缺失 → **拒绝**
-    （`AGENTS.md` §5.4 + §5 规则 5）。
+    ⚠️ **状态机**：合法迁移只有 `MATERIAL_STATUS_TRANSITIONS` 里的那些
+    → **跳级**（`draft → published`）· **回退**（`published → draft`）· **复活**
+    （`taken_down → published`）**一律当场拒**（`MaterialStatusTransitionError` → **409**）
+    → 状态标签不许与事实不符（**不报错**就会静默发生）。
+
+    ⚠️ **发布前置**（进入 `published` 时）：① 审核字段齐全 + 许可已知（`assert_publishable`）
+    ② **组包产物在位**（`assert_material_artifacts`：`package.json` 在 +
+    它声明的 `derived.*` 都落盘）→ 组包**未接线**（`T21-B1`）时**没有任何素材能发布**
+    → **发布当前不可达**（诚实，不是「空发布」）。
+
+    ⚠️ **`published_at` 的语义 = 「当前处于已发布状态的时间戳」**：进入时写、离开时**清空**
+    → 恒有 `status == "published"` ⟺ `published_at` 非空。
 
     :param conn: 数据库连接
     :param material_id: 素材 id
     :param status: 目标状态
     :param now: 时间戳（**由调用方注入**）
+    :param workspace: 工作区（**发布前置**要查产物在不在）
     :returns: 更新后的素材行
     :raises MaterialNotFoundError: 素材不存在时
+    :raises MaterialStatusTransitionError: 状态迁移不合法时（跳级 / 回退 / 复活）
+    :raises UnknownLicenseError: 许可未知 / 审核字段缺失时
+    :raises MaterialStateConflictError: **组包产物不在位**时
     """
     material = get_material(conn, material_id)
     if material is None:
         raise MaterialNotFoundError(f"素材不存在：{material_id}")
-    published_at = now if status == "published" else material["published_at"]
+    current = str(material["status"])
+    assert_material_status_transition(current, status)
     if status == "published":
         assert_publishable(material)
+        try:
+            assert_material_artifacts(workspace, material_id)
+        except AssembleError as exc:
+            raise MaterialStateConflictError(str(exc)) from exc
+    if status == "published":
+        published_at: str | None = now
+    elif current == "published":
+        published_at = None
+    else:
+        published_at = material["published_at"]
     conn.execute(
         "UPDATE materials SET status = ?, published_at = ?, updated_at = ? WHERE id = ?",
         (status, published_at, now, material_id),
@@ -1258,9 +1290,19 @@ def takedown_materials(
                 "素材不存在：" + "、".join(missing) + "（**整批未生效** · 审计 BA1）"
             )
         for material_id in material_ids:
+            # ⚠️ **状态机**：批量下架是**显式入口**（法务应急 · `AGENTS.md` §5 规则 5）
+            # → 但它**走同一份迁移表**（「下架永远合法」这条口径**只有一处**）。
+            row = get_material(conn, material_id)
+            if row is None:
+                raise MaterialNotFoundError(
+                    f"素材不存在：{material_id}（**整批未生效** · 审计 BC5：并发下已被删掉）"
+                )
+            assert_material_status_transition(str(row["status"]), MATERIAL_STATUS_TAKEDOWN)
+            # ⚠️ **`published_at` 一并清空**：它的语义 = 「当前处于已发布状态的时间戳」
+            # → 下架之后**不许**留着旧时间戳（状态位与事实必须一致 · 审计 BM1）。
             cursor = conn.execute(
-                "UPDATE materials SET status = 'taken_down', updated_at = ? WHERE id = ?",
-                (now, material_id),
+                "UPDATE materials SET status = ?, published_at = NULL, updated_at = ? WHERE id = ?",
+                (MATERIAL_STATUS_TAKEDOWN, now, material_id),
             )
             # ⚠️ **检查受影响行数**（审计 **BC5** · P3）：并发下这一条可能已经被别的连接删掉
             # → UPDATE **影响 0 行** → **当场抛错** → 整批回滚 → **`count` 不虚报**。

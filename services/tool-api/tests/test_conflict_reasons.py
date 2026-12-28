@@ -27,6 +27,7 @@ from tool_api.stages import (
     CONFLICT_REASON_LEASE_GENERATION_MISMATCH,
     CONFLICT_REASON_LICENSE_UNKNOWN,
     CONFLICT_REASON_MATERIAL_STATE_CONFLICT,
+    CONFLICT_REASON_MATERIAL_STATUS_TRANSITION_INVALID,
     CONFLICT_REASON_MISSING_CREDENTIAL,
     CONFLICT_REASON_STAGE_CONFLICT,
     CONFLICT_REASON_STAGE_TRANSITION_INVALID,
@@ -46,6 +47,7 @@ ALL_REASONS: tuple[str, ...] = (
     CONFLICT_REASON_MISSING_CREDENTIAL,
     CONFLICT_REASON_DUPLICATE_MATERIAL,
     CONFLICT_REASON_MATERIAL_STATE_CONFLICT,
+    CONFLICT_REASON_MATERIAL_STATUS_TRANSITION_INVALID,
     CONFLICT_REASON_LICENSE_UNKNOWN,
     CONFLICT_REASON_INTEGRITY_CONFLICT,
 )
@@ -141,6 +143,7 @@ EXPECTED_REASON_CATEGORIES: dict[str, str] = {
     # —— 「**你写错了**」（请求本身不合法）—— 前端提示「按当前状态重试」
     "stage_transition_invalid": "invalid",
     "status_transition_invalid": "invalid",
+    "material_status_transition_invalid": "invalid",
     # —— 「**状态 / 内容冲突**」（换个对象或先解决前置条件）
     "duplicate_material": "state",
     "material_state_conflict": "state",
@@ -273,12 +276,38 @@ def test_the_conflict_reason_of_an_unknown_license_is_reported(
             ),
         )
 
+    # ⚠️ **先沿合法链路走到 `exported`**（审计 **BM1**）→ 否则会**先撞状态机**，
+    # → 守不到「许可未知」这一条。
+    for status in ("reviewed", "exported"):
+        walk = client.patch(
+            f"/api/materials/{material_payload['id']}/status", json={"status": status}
+        )
+        assert walk.status_code == 200, walk.text
+
     response = client.patch(
         f"/api/materials/{material_payload['id']}/status",
         json={"status": "published"},
     )
     assert response.status_code == 409, response.text
     assert response.json()["reason"] == CONFLICT_REASON_LICENSE_UNKNOWN
+
+
+def test_the_conflict_reason_of_an_invalid_material_status_transition_is_reported(
+    client: TestClient,
+    material_payload: dict[str, str],
+) -> None:
+    """**素材状态的迁移不合法**的 409 带**自己的**码（审计 **BM1** · P2）。
+
+    ⚠️ **反例**：把 `MaterialStatusTransitionError` 的 `reason` 去掉
+    → 409 的 `detail` 里**没有码** → 前端分不开「你写错了状态」→ 本用例**红**。
+    """
+    assert client.post("/api/materials", json=material_payload).status_code == 201
+    response = client.patch(
+        f"/api/materials/{material_payload['id']}/status",
+        json={"status": "published"},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == CONFLICT_REASON_MATERIAL_STATUS_TRANSITION_INVALID
 
 
 def test_the_conflict_reason_of_an_integrity_error_is_reported(
