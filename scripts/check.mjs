@@ -646,6 +646,24 @@ function ruleAppliesToFile(rule, file) {
 }
 
 /**
+ * 把**下标取时钟**的写法归一成**点号写法**（`Date['now']()` → `Date.now()`）。
+ *
+ * ⚠️ **为什么需要它**（审计 **BN3 · P3** 的实测根因）：判据是「**先剥注释与字符串再匹配**」
+ *   → 下标写法里的 `'now'` **是字符串字面量** → 剥字符串时**被抹掉** → 匹配不到
+ *   → `Date['now']()` 与 `Date.now()` **同族却判红口径不同**（漏报）。
+ *   归一后交给**同一族判据** → **一处口径**（点号 / 下标写法判红结果一致）。
+ * ⚠️ **归一不引入假红**：归一后的文本若落在**字符串 / 注释 / 模板文本**里
+ *   → 仍会被「剥注释与字符串」抹掉 → **不会**被误报（负控制 `'performance.now()'` 仍放行）。
+ * ⚠️ **行结构不变**（归一只换字符、不动换行）→ 报出的行号仍准。
+ *
+ * @param {string} raw 源码原文
+ * @returns {string} 归一后的源码
+ */
+function normalizeClockBracketAccess(raw) {
+  return raw.replace(/\b(Date|performance)\s*\[\s*(['"])now\2\s*\]/g, '$1.now');
+}
+
+/**
  * 在一段源码里找**共享层禁止项**的命中。
  *
  * ⚠️ **判据不能绑死在磁盘文件上**（审计 **AF1 · P2** 的同款要求）→ 反例用例
@@ -658,8 +676,10 @@ function ruleAppliesToFile(rule, file) {
  */
 function findForbiddenHits(raw, file, options = {}) {
   const startLine = options.startLine ?? 1;
-  const code = stripCommentsAndStrings(raw);
-  const codeWithStrings = stripCommentsAndStrings(raw, { keepStrings: true });
+  const code = stripCommentsAndStrings(normalizeClockBracketAccess(raw));
+  const codeWithStrings = stripCommentsAndStrings(normalizeClockBracketAccess(raw), {
+    keepStrings: true,
+  });
   const hits = [];
   for (const rule of SHARED_LAYER_FORBIDDEN) {
     if (!ruleAppliesToFile(rule, file)) continue;
@@ -782,24 +802,37 @@ const SHARED_LAYER_HOST_EXEMPTIONS = [];
 const HOST_UI_SCAN_DIRS = ['tool-web/src'];
 
 /**
- * **累加式状态推进**的**状态量名单**（对这些名字用 `+=` / `-=` / `*=` → 判红）。
+ * **累加式状态推进**的**判据口径**（**一句话**）：
+ * 「**对动画状态槽位的累积推进**」= `+=` / `-=` / `*=` 的**左端（累加目标）带着状态名**。
  *
- * ⚠️ **名单写死在这里**（**可扩，但扩了要写理由**）—— 判据是「**名单式**」，**不是**语义分析：
- *   名单外的量（如 `count` / `x`）**一律放行**（普通计数器不是动画状态）。
- * ⚠️ **为什么要有这一族**：只禁「读时钟」不禁「累加」→ 时间轴照样会**漂**
- *   （`AGENTS.md` §9 第一条 checklist 的原话）。
+ * ⚠️ **判据分两档**（**可解释 · 可复述** —— 写进计划 §12.1 第 ⑬ 条）：
+ * · **强状态名**（`position` / `rotation` / `heading` / `yaw` / `currentTime` / `playhead` / `frameIndex`）
+ *   —— 累加目标的**任意一段**（裸标识符或成员属性）**含**该名 → **判红**；
+ *   （**子串 · 大小写不敏感** → `positionRef` / `state.position.x` / `currentTime` 全中；
+ *   ⚠️ **已知假红面**：普通单词恰好含该子串的标识符（如 `composition` 含 `position`）——
+ *   **取舍理由**：**漏报方向比误报方向危险**（本项目的老教训）→ 宁可误报、不可漏报。）
+ * · **弱状态名**（`pos` / `angle`）—— **只在成员属性位**（`state.angle` / `obj.pos`）判红；
+ *   **裸标识符形态放行**（`pos += 1` 纯循环计数器 · `angle += v` 纯求和 → 帧内局部量，
+ *   **不是**跨帧保留的状态槽位 → 判红就是**假红**）。
+ *
+ * 📌 **判红 / 放行对照**：
+ * · **判红**：`position += v` · `state.position.x += 1` · `positionRef.current += v` ·
+ *   `position`⏎`+= v`（跨行）· `state.angle += v` · `mesh.rotation.y += 0.1`；
+ * · **放行**：`pos += 1`（纯循环计数器）· `angle += v`（纯求和）· `x += 1`（普通计数器）·
+ *   `sum += value`（普通求和）。
  */
-const HOST_UI_STATE_NAMES = [
+const HOST_UI_STRONG_STATE_NAMES = [
   'position',
-  'pos',
-  'angle',
   'rotation',
   'heading',
   'yaw',
-  'frameIndex',
   'currentTime',
   'playhead',
+  'frameIndex',
 ];
+
+/** **弱状态名**（裸标识符形态放行 —— 见上方口径说明）。 */
+const HOST_UI_WEAK_STATE_NAMES = ['pos', 'angle'];
 
 /**
  * **工具端 UI 的禁止项**（只两族：**时钟** + **累加**）。
@@ -811,12 +844,14 @@ const HOST_UI_STATE_NAMES = [
  */
 const HOST_UI_FORBIDDEN = [
   {
-    re: /\bperformance\s*\.\s*now\s*\(/,
+    // ⚠️ **下标写法同族**（审计 **BN3 · P3**）：`Date['now']()` 与 `Date.now()` 是**同一族**
+    //   （宿主自取时钟）→ 判红口径必须**一样**（否则换个写法就绕过去了）。
+    re: /\bperformance\s*(?:\.\s*now|\[\s*['"]now['"]\s*\])\s*\(/,
     label: 'performance.now()',
     rule: '宿主自取时钟（AGENTS.md §9 · 时钟由宿主注入）',
   },
   {
-    re: /\bDate\s*\.\s*now\s*\(/,
+    re: /\bDate\s*(?:\.\s*now|\[\s*['"]now['"]\s*\])\s*\(/,
     label: 'Date.now()',
     rule: '宿主自取时钟（AGENTS.md §9 · 时钟由宿主注入）',
   },
@@ -825,11 +860,12 @@ const HOST_UI_FORBIDDEN = [
     label: 'new Date()（无参）',
     rule: '读当前时刻（AGENTS.md §9 · 时钟由宿主注入）',
   },
-  ...HOST_UI_STATE_NAMES.map((name) => ({
-    re: new RegExp(`\\b${name}\\b\\s*(?:\\+=|\\-=|\\*=)`),
-    label: `累加式状态推进（${name} += …）`,
+  {
+    // 累加族 = **函数式判据**（不看名字清单的逐行正则）—— 见 findAccumulationHits()
+    match: (code) => findAccumulationHits(code),
+    label: '累加式状态推进',
     rule: '动画状态必须由 t 推导，不许累加（AGENTS.md §9 · 第一条 checklist）',
-  })),
+  },
 ];
 
 /**
@@ -844,6 +880,100 @@ const HOST_UI_FORBIDDEN = [
 const HOST_UI_EXEMPTIONS = [];
 
 /**
+ * **累加式状态推进**的匹配器（**整段文本**匹配 —— 不是逐行）。
+ *
+ * ⚠️ **为什么不再逐行**（审计 **BN1 · P2**）：逐行匹配对三种写法**全部漏报** ——
+ *   ① **成员表达式**（`state.position.x += 1`）→ 行内虽有 `position`，但 `+=` 不在它旁边；
+ *   ② **跨行**（`position`⏎`+= v`）→ 两行各命中一半；
+ *   ③ **`.current` ref**（`positionRef.current += v`）→ `position` 后面跟的是 `Ref`（词边界不成立）。
+ *   → 守门在 **T22 最可能出现的写法上没牙** → 现在改成「**整段文本 + 偏移量 → 行号**」。
+ *
+ * 📌 **判红 / 放行的口径**（与上方 `HOST_UI_STRONG_STATE_NAMES` 的注释同款）：
+ * · **强状态名**：累加目标的**任意一段**（裸标识符 / 成员属性）**含**它 → 判红（子串 · 大小写不敏感）；
+ * · **弱状态名**（`pos` / `angle`）：**只在成员属性位**判红；**裸标识符放行**。
+ *
+ * ⚠️ **已知边界**（如实登记，不假装没有）：
+ *   · `arr[0] += 1`（下标形态）**不判红**（判据只认标识符与属性链）；
+ *   · `++` / `--` **不判红**（本族只覆盖 `+=` / `-=` / `*=`）；
+ *   · 别名转写（`const p = state.position; p += 1`）**不判红**（静态判据做不到数据流分析）。
+ *
+ * @param {string} code 已剥注释与字符串的源码
+ * @returns {{ index: number, label: string, rule: string }[]} 命中（index = 字符偏移）
+ */
+function findAccumulationHits(code) {
+  const hits = [];
+  const chainRe = /([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\+=|-\=|\*=)/g;
+  let match;
+  while ((match = chainRe.exec(code)) !== null) {
+    const parts = match[1].split('.').map((part) => part.trim());
+    const isMember = parts.length >= 2;
+    let hitName = null;
+    // 强状态名：任意一段**含**它 → 判红
+    for (const part of parts) {
+      const lower = part.toLowerCase();
+      const strong = HOST_UI_STRONG_STATE_NAMES.find((name) => lower.includes(name.toLowerCase()));
+      if (strong !== undefined) {
+        hitName = strong;
+        break;
+      }
+    }
+    // 弱状态名：**只在成员属性位**判红（裸标识符 = 帧内局部量 → 放行）
+    if (hitName === null && isMember) {
+      const weak = HOST_UI_WEAK_STATE_NAMES.find((name) =>
+        parts.some((part) => part.toLowerCase() === name.toLowerCase()),
+      );
+      if (weak !== undefined) hitName = weak;
+    }
+    if (hitName === null) continue;
+    hits.push({
+      index: match.index,
+      label: `累加式状态推进（${hitName} += …）`,
+      rule: '动画状态必须由 t 推导，不许累加（AGENTS.md §9 · 第一条 checklist）',
+    });
+  }
+  return hits;
+}
+
+/**
+ * 在**已剥注释与字符串**的源码里找工具端 UI 禁令的命中（**整段文本**）。
+ *
+ * @param {string} code 已剥注释与字符串的源码
+ * @returns {{ index: number, label: string, rule: string }[]} 命中（index = 字符偏移）
+ */
+function matchHostUiRules(code) {
+  const hits = [];
+  for (const rule of HOST_UI_FORBIDDEN) {
+    if (rule.match !== undefined) {
+      hits.push(...rule.match(code));
+      continue;
+    }
+    const re = new RegExp(rule.re.source, 'g');
+    let match;
+    while ((match = re.exec(code)) !== null) {
+      hits.push({ index: match.index, label: rule.label, rule: rule.rule });
+      if (match[0].length === 0) re.lastIndex += 1;
+    }
+  }
+  return hits;
+}
+
+/**
+ * 把**字符偏移**换算成**行号**（1 起）。
+ *
+ * @param {string} code 源码（行结构与原文一致 —— `stripCommentsAndStrings` 保证这一点）
+ * @param {number} index 字符偏移
+ * @returns {number} 行号（1 起）
+ */
+function lineNumberAt(code, index) {
+  let line = 1;
+  const limit = Math.min(index, code.length);
+  for (let i = 0; i < limit; i += 1) {
+    if (code[i] === '\n') line += 1;
+  }
+  return line;
+}
+
+/**
  * 在一段源码里找**工具端 UI 禁止项**的命中。
  *
  * ⚠️ **判据不能绑死在磁盘文件上**（审计 AF1 的同款要求）→ 反例探针可以直接喂**合成源码**。
@@ -852,16 +982,12 @@ const HOST_UI_EXEMPTIONS = [];
  * @returns {{ line: number, label: string, rule: string }[]} 命中
  */
 function findHostUiForbiddenHits(raw) {
-  const code = stripCommentsAndStrings(raw);
-  const hits = [];
-  for (const rule of HOST_UI_FORBIDDEN) {
-    const lines = code.split(/\r?\n/);
-    lines.forEach((line, index) => {
-      if (!rule.re.test(line)) return;
-      hits.push({ line: index + 1, label: rule.label, rule: rule.rule });
-    });
-  }
-  return hits;
+  const code = stripCommentsAndStrings(normalizeClockBracketAccess(raw));
+  return matchHostUiRules(code).map((hit) => ({
+    line: lineNumberAt(code, hit.index),
+    label: hit.label,
+    rule: hit.rule,
+  }));
 }
 
 /**
@@ -887,6 +1013,18 @@ const HOST_UI_PROBES = [
     expectLabel: 'Date.now()',
   },
   {
+    label: '① 宿主自取时钟（Date[\'now\']() —— 下标写法 · 审计 BN3）',
+    source: "const t0 = Date['now']();\n",
+    expectBlocked: true,
+    expectLabel: 'Date.now()',
+  },
+  {
+    label: '① 宿主自取时钟（performance[\'now\']() —— 下标写法 · 审计 BN3）',
+    source: "const t0 = performance['now']();\n",
+    expectBlocked: true,
+    expectLabel: 'performance.now()',
+  },
+  {
     label: '① 读当前时刻（new Date() 无参）',
     source: 'const now = new Date();\n',
     expectBlocked: true,
@@ -899,6 +1037,30 @@ const HOST_UI_PROBES = [
     expectLabel: '累加式状态推进（position += …）',
   },
   {
+    label: '② 累加式动画（成员表达式 state.position.x += 1 · 审计 BN1）',
+    source: 'state.position.x += 1;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（position += …）',
+  },
+  {
+    label: '② 累加式动画（跨行 position ⏎ += v · 审计 BN1）',
+    source: 'position\n  += v;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（position += …）',
+  },
+  {
+    label: '② 累加式动画（.current ref positionRef.current += v · 审计 BN1）',
+    source: 'positionRef.current += v;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（position += …）',
+  },
+  {
+    label: '② 累加式动画（成员属性位 state.angle += v —— 弱状态名在属性位判红）',
+    source: 'state.angle += v;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（angle += …）',
+  },
+  {
     label: '负控制：new Date(createdAt)（解析给定时刻 —— 合法）',
     source: 'const parsed = new Date(createdAt);\n',
     expectBlocked: false,
@@ -906,6 +1068,21 @@ const HOST_UI_PROBES = [
   {
     label: '负控制：普通计数器累加（x += 1）',
     source: 'x += 1;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：纯循环计数器（pos += 1 · 审计 BN2 —— 弱状态名裸写放行）',
+    source: 'pos += 1;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：纯求和（angle += v · 审计 BN2 —— 弱状态名裸写放行）',
+    source: 'angle += v;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通求和（sum += value）',
+    source: 'sum += value;\n',
     expectBlocked: false,
   },
   {
@@ -2602,8 +2779,10 @@ function stepSharedLayerRedLines() {
         // ⚠️ 审计 O3：行号取**插值自己所在的那一行**，不是模板起始行
         //    （多行模板时，模板起始行会把人指到错误的地方）。
         const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
-        const exprCode = stripCommentsAndStrings(expr.text);
-        const exprWithStrings = stripCommentsAndStrings(expr.text, { keepStrings: true });
+        const exprCode = stripCommentsAndStrings(normalizeClockBracketAccess(expr.text));
+        const exprWithStrings = stripCommentsAndStrings(normalizeClockBracketAccess(expr.text), {
+          keepStrings: true,
+        });
         for (const rule of SHARED_LAYER_FORBIDDEN) {
           if (!ruleAppliesToFile(rule, file)) continue;
           const text = rule.mode === 'strings' ? exprWithStrings : exprCode;
@@ -2674,11 +2853,10 @@ function stepSharedLayerRedLines() {
       const templateStartLine = raw.slice(0, template.index).split('\n').length;
       for (const expr of extractTemplateInterpolations(template.text)) {
         const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
-        const exprCode = stripCommentsAndStrings(expr.text);
-        for (const rule of HOST_UI_FORBIDDEN) {
-          if (!rule.re.test(exprCode)) continue;
+        const exprCode = stripCommentsAndStrings(normalizeClockBracketAccess(expr.text));
+        for (const hit of matchHostUiRules(exprCode)) {
           if (scope !== undefined && isExemptLine(scope, line)) continue;
-          addHostUiHit(file, line, rule, `模板插值：${rule.rule}`);
+          addHostUiHit(file, line, { label: hit.label }, `模板插值：${hit.rule}`);
         }
       }
     }

@@ -25,11 +25,11 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pipeline.ingest import STAGE_ROTATION_PRESETS
 from pipeline.store import InvalidIdentifierError, NonAsciiFilenameError, Workspace
 
-from . import db, repository
+from . import db, editor, repository
 from .clock import Clock, SystemClock, iso_timestamp
 from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
@@ -102,6 +102,47 @@ class ConflictError(HTTPException):
         """
         super().__init__(status_code=status.HTTP_409_CONFLICT, detail=detail)
         self.reason = reason
+
+
+class ReasonedError(HTTPException):
+    """**带机器可读拒因码**的 HTTP 错误（**响应体 = `{detail, reason}`**）。
+
+    ⚠️ **为什么要码**：前端要**按码分流**（「素材没了」/「包还没组好」/「源视频被清理了」
+    是三件不同的事）→ 只给一句中文措辞 → 改文案就**静默打断**分流（审计 **BK3** 的同款口径）。
+    """
+
+    def __init__(self, status_code: int, detail: str, *, reason: str) -> None:
+        """建一条带拒因码的错误。
+
+        :param status_code: HTTP 状态码
+        :param detail: 诊断正文（**给人看** · 措辞可以改）
+        :param reason: **拒因码**（**给机器看** · 前端按它分流）
+        """
+        super().__init__(status_code=status_code, detail=detail)
+        self.reason = reason
+
+
+class NotFoundError(ReasonedError):
+    """**404**（**带拒因码** · 编辑台的只读端点）。"""
+
+    def __init__(self, detail: str, *, reason: str) -> None:
+        """建一条带拒因码的 404。
+
+        :param detail: 诊断正文（**给人看** · 措辞可以改）
+        :param reason: **拒因码**（**给机器看** · 前端按它分流）
+        """
+        super().__init__(status.HTTP_404_NOT_FOUND, detail, reason=reason)
+
+
+def _read_error(exc: editor.EditorReadError) -> HTTPException:
+    """把编辑台只读端点的读取失败映射成 HTTP 响应（**带拒因码**）。
+
+    :param exc: 读取失败
+    :returns: HTTP 异常
+    """
+    if exc.status_code == status.HTTP_404_NOT_FOUND:
+        return NotFoundError(exc.detail, reason=exc.reason)
+    return ReasonedError(exc.status_code, exc.detail, reason=exc.reason)
 
 
 def _settings(request: Request) -> Settings:
@@ -226,6 +267,19 @@ def create_app(
 
     # ⚠️ **409 的响应体 = 结构化**（审计 **BK3** · P3）：
     # `{"detail": "…", "reason": "<码>"}` → 前端**读字段**、**不解析字符串**。
+    @app.exception_handler(ReasonedError)
+    async def _handle_reasoned(_request: Request, exc: ReasonedError) -> JSONResponse:
+        """把一条带拒因码的错误渲染成**结构化**的响应体。
+
+        :param _request: 请求（**不用**）
+        :param exc: 带拒因码的错误
+        :returns: 响应
+        """
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "reason": exc.reason},
+        )
+
     @app.exception_handler(ConflictError)
     async def _handle_conflict(_request: Request, exc: ConflictError) -> JSONResponse:
         """把一条带拒因码的冲突渲染成**结构化**的响应体。
@@ -586,6 +640,74 @@ def create_app(
                 status_code=status.HTTP_404_NOT_FOUND, detail=f"素材不存在：{material_id}"
             )
         return material
+
+    @app.get("/api/materials/{material_id}/package")
+    def read_material_package(material_id: str, request: Request) -> Response:
+        """**取素材包**（**原样**返回 `package.json`）—— 编辑台的数据来源（**只读**）。
+
+        ⚠️ **不许返回空包**：素材不存在 / 包不在位 → **404 + 拒因码**
+        （返回一个空壳包 = 前端拿到「看起来正常」的数据 → 后面每一步都错、且**不报错**）。
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=editor.READ_REASON_MATERIAL_NOT_FOUND,
+                )
+        try:
+            raw = editor.read_package_bytes(current_settings.workspace_root, material_id)
+        except editor.EditorReadError as exc:
+            raise _read_error(exc) from exc
+        return Response(content=raw, media_type="application/json")
+
+    @app.get("/api/materials/{material_id}/motion/{member_id}")
+    def read_material_motion(material_id: str, member_id: str, request: Request) -> Response:
+        """**取某成员的运动二进制**（`application/octet-stream`）—— **只读**。
+
+        ⚠️ **路径只由包内容推导**（`choreo.tracks[].data`）→ 解算后**必须仍在素材目录内**
+        → 客户端**不能**借这个端点读工作区里的任意文件。
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=editor.READ_REASON_MATERIAL_NOT_FOUND,
+                )
+        try:
+            payload, _relative = editor.read_motion_bytes(
+                current_settings.workspace_root, material_id, member_id
+            )
+        except editor.EditorReadError as exc:
+            raise _read_error(exc) from exc
+        return Response(content=payload, media_type="application/octet-stream")
+
+    @app.get("/api/materials/{material_id}/proxy")
+    def read_material_proxy(material_id: str, request: Request) -> FileResponse:
+        """**取代理视频**（**流式**）—— 编辑台的源视频面板用（**只读**）。
+
+        ⚠️ **代理视频在 `jobs/<job_id>/proxy.mp4`**（**按 `jobs.material_id` 反查**）
+        → **绝不**把它复制进 `materials/`（源片不进长期库 · `AGENTS.md` §5 规则 2 / 6）。
+        ⚠️ **作业目录已清理** → **404 + 拒因码**（源视频不可用）→ 界面据此提示重导入。
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=editor.READ_REASON_MATERIAL_NOT_FOUND,
+                )
+            job = repository.find_latest_job_for_material(conn, material_id)
+        proxy_path = editor.read_proxy_path(
+            current_settings.workspace_root, job["id"] if job is not None else None
+        )
+        if proxy_path is None:
+            raise NotFoundError(
+                "源视频不可用（作业产物已清理）",
+                reason=editor.READ_REASON_PROXY_UNAVAILABLE,
+            )
+        return FileResponse(proxy_path, media_type="video/mp4")
 
     @app.patch("/api/materials/{material_id}/status", response_model=MaterialOut)
     def set_material_status(

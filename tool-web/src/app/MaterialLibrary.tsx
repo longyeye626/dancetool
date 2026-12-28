@@ -13,6 +13,8 @@ interface Props {
   readonly materials: readonly Material[];
   /** **后端给的**可导出状态集合（唯一真相源 = 后端 · 审计 **BI5**）。 */
   readonly exportableStatuses: readonly string[];
+  /** 进**编辑台**（实施计划 **T22** · 只读骨架）。 */
+  readonly onEdit: (material: Material) => void;
   readonly onExport: (material: Material) => void;
 }
 
@@ -22,7 +24,12 @@ interface Props {
  * @param props 组件属性
  * @returns 组件
  */
-export function MaterialLibrary({ materials, exportableStatuses, onExport }: Props) {
+export function MaterialLibrary({
+  materials,
+  exportableStatuses,
+  onEdit,
+  onExport,
+}: Props) {
   const [status, setStatus] = useState('');
   const [versionType, setVersionType] = useState('');
   const [query, setQuery] = useState('');
@@ -123,6 +130,19 @@ export function MaterialLibrary({ materials, exportableStatuses, onExport }: Pro
                   <td>{row.status}</td>
                   <td>{row.updated_at}</td>
                   <td>
+                    <button
+                      type="button"
+                      className="button"
+                      // ⚠️ **进编辑台**（实施计划 **T22**）：只读骨架 ——
+                      //   拖拽 / 快捷键 / Undo 属 **T23**。
+                      onClick={() => {
+                        if (material) {
+                          onEdit(material);
+                        }
+                      }}
+                    >
+                      编辑
+                    </button>
                     <button
                       type="button"
                       className="button"

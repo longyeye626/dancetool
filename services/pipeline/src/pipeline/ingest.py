@@ -67,6 +67,7 @@ from pipeline.store import (
 __all__ = [
     "HIGH_FPS_TARGET",
     "HIGH_FPS_THRESHOLD",
+    "PROXY_FILENAME",
     "SOURCE_KINDS",
     "STAGE_ROTATION_PRESETS",
     "FfmpegNotFoundError",
@@ -99,6 +100,12 @@ TARGET_CRF: Final[str] = "18"
 HIGH_FPS_THRESHOLD: Final[float] = 50.0
 #: 高帧率源统一转成的包内帧率（方案 §5.5.0；**整数** —— `choreo.fps` 是整数契约）。
 HIGH_FPS_TARGET: Final[int] = 60
+#: **代理视频的文件名**（落在 `jobs/<job_id>/` 下 · 方案 §5.3）。
+#:
+#: ⚠️ **唯一出处**：写入侧（这里）与读取侧（`tool-api` 的编辑台代理视频端点）
+#:   **必须**是同一个文件名 → 两处各写一份字面量 → 改名时**读取侧静默 404**
+#:   （界面只显示「源视频不可用」，**不报错**）→ 所以立成常量、由两侧共同引用。
+PROXY_FILENAME: Final[str] = "proxy.mp4"
 
 
 class FfmpegNotFoundError(RuntimeError):
@@ -523,7 +530,7 @@ def transcode_to_proxy(
     """
     target_fps = resolve_target_fps(source_fps)
     ffmpeg_path = resolve_ffmpeg_path(ffmpeg)
-    proxy = workspace.job_file(job_id, "proxy.mp4")
+    proxy = workspace.job_file(job_id, PROXY_FILENAME)
     argv = build_transcode_argv(
         ffmpeg=ffmpeg_path, source=source_path, target=proxy, target_fps=target_fps
     )

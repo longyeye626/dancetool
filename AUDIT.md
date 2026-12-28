@@ -19317,3 +19317,213 @@ material 全量：`Test Files 16 passed (16)` / `Tests 312 passed (312)`。
 
 **🚧 有条件通过** —— 前置清单第 1 / 4 / 5 / 6 条**真闭环**；**T22 可开工**，条件见 **§0.85.13**；
 新开 **BN1〔P2〕/ BN2〔P3〕/ BN3〔P3〕**（落点见 §7BG.3）。**只 commit、未 push**。
+---
+
+## 7BH 实施方**闭环台账**（BN1 / BN2 / BN3 判据加固 + T22 编辑台骨架 · 2026-12-29）
+
+> 📌 **纪律**：本节是**实施方自己**写的闭环台账 —— **不采信任何历史数字**
+> （门禁 / pytest / ruff / **自建变异**全部由实施方**亲手跑**）；**判定归审计方**。
+> ⚠️ **本节不覆盖 §0.85 的任何段落** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+### 7BH.1 范围 · 纪律
+
+· 分支 `feat/t16-formation`；**只 commit、未 push**。
+· **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/src/**` **未动** ·
+  `packages/material/fixtures/**` **未动** · `services/pipeline/src/pipeline/generated/**` **未动** ·
+  `schema_version` 仍为 **1** · `uv.lock` / `pnpm-lock.yaml` **未动** ·
+  **零新增依赖**（Python 与 npm 两侧）。
+· `AGENTS.md` **未动**（受保护路径）→ `AGENTS.md` §11 的红线三步顺序**不触发**；
+  本批扩的是**门禁登记 + 门禁实现**，**不是红线**。
+· 变异口径：**备份式还原 + sha256 逐字节校验** + **锚点恰好命中 1 次**；
+  **绝不用** `git checkout -- .`。
+· `AUDIT.md`：**只追加**（**§7BH** + **附录 ZAN**）→ **§0.x 任何段落一字未改**；
+  字节级校验见 **ZAN.8**。
+
+### 7BH.2 BN1 / BN2 / BN3 逐条闭环
+
+**BN1〔P2〕· 累加判据在「成员表达式 / 跨行 / `.current` ref」上漏报** —— **已清**
+
+| 落点（`scripts/check.mjs` · 门禁 ⑬ 内部） | 内容 |
+|---|---|
+| `HOST_UI_STRONG_STATE_NAMES` | **7 个**强状态名（`position` / `rotation` / `heading` / `yaw` / `currentTime` / `playhead` / `frameIndex`） |
+| `HOST_UI_WEAK_STATE_NAMES` | **2 个**弱状态名（`pos` / `angle`）—— **裸标识符形态放行**（见 BN2） |
+| `findAccumulationHits()` | **整段文本**匹配（**不再是逐行**）→ 累加目标 = `+=` / `-=` / `*=` 的**左端**（标识符或属性链）→ 成员表达式 / 跨行 / `.current` ref **三种写法一次抓住** |
+| `matchHostUiRules()` + `lineNumberAt()` | 整段命中 → **字符偏移换算行号**（`stripCommentsAndStrings` 保持行结构 → 行号仍准） |
+| `HOST_UI_PROBES` | **17 条**（**正例 10 + 负控制 7**）—— 三种漏报写法**各有专属探针**（改弱 → **当场红**） |
+
+**BN2〔P3〕· 名单式判据过宽（普通计数器**误报**）** —— **已清**
+
+判据口径（**可复述 · 可解释**）：「**对动画状态槽位的累积推进**」= `+=` / `-=` / `*=` 的
+**左端带着状态名**。
+
+· **强状态名**：累加目标的**任意一段**（裸标识符或成员属性）**含**它 → **判红**
+  （**子串 · 大小写不敏感** → `state.position.x` / `positionRef.current` / `statePosition` 全中）；
+· **弱状态名**（`pos` / `angle`）：**只在成员属性位**判红（`state.angle += v` → 判红）；
+  **裸标识符形态放行**（`pos += 1` 纯循环计数器 · `angle += v` 纯求和 → **帧内局部量**，
+  **不是**跨帧保留的状态槽位 → 判红就是**假红**）。
+
+· **放行 / 判红对照**已写进**计划 §12.1 第 13 条**（口径 + 已知边界）→ **一处真相源**。
+· ⚠️ **已知边界（如实登记）**：`arr[0] += 1`（下标形态）**不判红** · `++` / `--` **不判红** ·
+  别名转写（`const p = state.position; p += 1`）**不判红**（静态判据做不到数据流分析）·
+  普通单词恰好含强状态名子串的标识符（如 `composition` 含 `position`）**会误报**
+  —— 取舍理由 = **漏报方向比误报方向危险**（本项目的老教训）。
+
+**BN3〔P3〕· `Date['now']()` 漏报** —— **已清**
+
+· **根因**：判据是「**先剥注释与字符串再匹配**」→ 下标写法里的 `'now'` **是字符串字面量**
+  → 剥字符串时**被抹掉** → 匹配不到 → **与 `Date.now()` 同族却判红口径不同**。
+· **修法**：`normalizeClockBracketAccess()` —— 匹配前把 `Date['now']()` / `performance['now']()`
+  **归一**成点号写法 → 交给**同一族判据** → **一处口径**。
+· ⚠️ **归一不引入假红**：归一后的文本若落在**字符串 / 注释 / 模板文本**里 → 仍会被剥掉 → 不会误报
+  （负控制 `'performance.now()'` 仍放行）。
+
+### 7BH.3 T22 编辑台骨架 · 逐件落点
+
+**后端（三个**只读**端点 · `services/tool-api/src/tool_api/editor.py` + `app.py`）**
+
+| 端点 | 口径 |
+|---|---|
+| `GET /api/materials/{id}/package` | **原样**返回 `package.json`（**不重新序列化** → 可逐字节比对）；素材不存在 → **404 + `material_not_found`**；包不在位 → **404 + `material_package_missing`**（**不许返回空包**） |
+| `GET /api/materials/{id}/motion/{member_id}` | `application/octet-stream`；**路径只由包内相对路径推导**（`choreo.tracks[].data`）+ **解算后必须仍在素材目录之内**（→ 防目录穿越，实测 **400**）；成员不存在 → **404 + `material_member_not_found`**；文件不在位 → **404 + `material_motion_missing`** |
+| `GET /api/materials/{id}/proxy` | **流式**返回代理视频（**按 `jobs.material_id` 反查** `jobs/<job_id>/proxy.mp4`）；作业目录已清理 → **404 + `material_proxy_unavailable`**（「源视频不可用（作业产物已清理）」）；**绝不**把视频复制进 `materials/`（`AGENTS.md` §5 规则 2 / 6） |
+
+· **三个端点只读**：**不写库、不改状态位、不碰状态机**。
+· **拒因码结构化**：新增 `ReasonedError`（响应体 = `{detail, reason}`）→ **404 / 400 都带码** → 前端**读字段**分流。
+
+**前端（`tool-web`）**
+
+· `src/views/EditorView.tsx` + `src/panes/{ToolbarPane,SourceVideoPane,PlayerPane,FormationPane,TimelinePane}.tsx`
+  + `src/editor/**`（工具私有）+ `api/client.ts` 的三个只读调用 + 素材库每行的「**编辑**」入口。
+· **统一 t**：**单一 Transport + 一个 Player**（`src/editor/use-editor-session.ts`）·
+  播放循环 = **宿主 rAF** → `transport.tick(dt)` → `player.renderAt(transport.time)` ·
+  **宿主时钟只从 rAF 回调的 `timestamp` 参数取**（`src/editor/clock.ts`）·
+  **帧号换算统一走共享层 `frameAt`**（`src/editor/timeline-model.ts`）·
+  **动画状态一律由 `t` 推导** → 源码里**没有任何 `+=`**（门禁 ⑬ 的「累加」族当场把住）。
+· **读什么一律从素材包读**：拍点 / downbeat / 8 拍组 / 段落 / point part / cue / 队形变化点 /
+  低置信度段（**阈值 = 共享层 `DEFAULT_CONFIDENCE_THRESHOLD`**）。
+· **俯视队形图只做外壳**：方向写清（**+Z 在下 / +X 在右 / 非镜像**）+ 成员走位**从 root 轨读出**
+  （`getRoot`）+ 明确的「**待 T25 落地**」占位 → **不在 `tool-web` 另写一份绘制**（R10）。
+
+### 7BH.4 未做 / 未验证（如实登记）
+
+· ⚠️ **前端界面未在浏览器人工看过**（本机浏览器 MCP 不可用）→ 证据只有
+  **纯逻辑单测（tool-web 10 文件 / 88 例）+ 类型检查 + 构建**。
+· ⚠️ **真实素材的手性仍未验证**（门禁 ⑫ 层 2 未启用 → 本仓无 MediaPipe 权重 + 无真实源视频）。
+· ⚠️ **时间轴不拖拽**（属 **T23**）· **`src/tool` 的红线复验**（属 **T24**）·
+  **队形图的真正绘制**（属 **T25**）· **导出处理器未实现**（属 **T27**）→ `published` 仍不可达。
+· ⚠️ 本批**没有**改动 `AGENTS.md` / `实施方案.md` / `schema/` → **红线与数据契约零变化**。
+
+> 📌 **页脚**：**BN1 / BN2 / BN3 三条已由实施方于 2026-12-29 清完**（**门禁总数不变** ·
+> `EXPECTED_GATE_IDS` / `GATE_REGISTRY` / 计划 §12.1 的**机器可读计数行三处一致**）；
+> **T22 编辑台骨架已落地**。**变异实测**（注入 → 红 → 还原 → 绿；负控制 → 保持绿 → 还原）
+> 与**全部验收命令的实际输出**见 **附录 ZAN**（**实施方亲自跑**，非采信任何历史数字）。
+
+---
+
+## 附录 ZAN：**BN1 / BN2 / BN3 判据加固 + T22 编辑台骨架 · 实施方执行记录**（2026-12-29）
+
+> **纪律**：**不采信任何历史数字** —— 门禁、pytest、ruff、vitest、**自建变异**、
+> **全部由实施方自己跑**。
+
+### ZAN.1 判据加固的落点与口径
+
+| 落点（`scripts/check.mjs`） | 改前 | 改后 |
+|---|---|---|
+| 累加匹配 | **逐行**正则（`\\b${name}\\b\\s*(?:\\+=|…)`） | **整段文本** + **左端属性链**（`findAccumulationHits()`） |
+| 状态名 | **9 个名字一张平表**（`pos` / `angle` 与 `position` 同权） | **强 7 个**（含它即判红）+ **弱 2 个**（只在成员属性位判红 · 裸写放行） |
+| 时钟匹配 | `Date.now()` / `performance.now()` | **同族**：点号 + **下标写法**（先 `normalizeClockBracketAccess()` 归一） |
+| 探针 | **8 条** | **17 条**（正例 10 + 负控制 7） |
+
+**放行 / 判红对照（与计划 §12.1 第 13 条同款）**
+
+| 形态 | 结论 |
+|---|---|
+| `position += v` · `state.position.x += 1` · `positionRef.current += v` · `position`⏎`+= v` · `state.angle += v` | **判红** |
+| `pos += 1`（纯循环计数器）· `angle += v`（纯求和）· `x += 1` · `sum += value` · `new Date(createdAt)` · 注释 / 字符串里的 `performance.now()` | **放行** |
+
+### ZAN.2 变异实测（注入 → 红 → 还原 → 绿；负控制 → 保持绿 → 还原）
+
+注入物**类型完全合法** → **红在门禁**而不是红在类型检查；
+**备份式还原 + sha256 逐字节校验**（**绝不用** `git checkout -- .`）。
+
+**基线**：`tool-web/src/api/client.ts` 的 sha256 = `705a945de79691d5b805c10269342a91f8870018d6a7ab59239ce36be827289c`。
+
+| # | 注入物（临时） | 门禁输出（实测） | 还原 |
+|---|---|---|---|
+| 1 | `__gateMutationMember.position.x += 1;`（**成员表达式**） | 🔴 `tool-web/src/api/client.ts:329 累加式状态推进（position += …）` | sha256 **一致** |
+| 2 | `__gateMutationCrossLine.position`⏎`  += 1;`（**跨行**） | 🔴 `tool-web/src/api/client.ts:331 累加式状态推进（position += …）` | sha256 **一致** |
+| 3 | `positionRef.current += 1;`（**`.current` ref**） | 🔴 `tool-web/src/api/client.ts:334 累加式状态推进（position += …）` | sha256 **一致** |
+| 4 | `Date['now']();`（**下标写法**） | 🔴 `tool-web/src/api/client.ts:335 Date.now()（宿主自取时钟…）` | sha256 **一致** |
+| 5 | `let pos = 0; pos += 1; let angle = 0; angle += value;`（**负控制**） | 🟢 **保持绿**（`21 通过 / 2 跳过 / 0 失败`） | sha256 **一致** |
+
+→ 违规注入那次门禁**退出码 1**（汇总 `20 通过 / 2 跳过 / 1 失败`）；
+四次还原后**门禁恢复绿**（`21 通过 / 2 跳过 / 0 失败`）。
+
+### ZAN.3 T22 的落点 · 契约测试 · 单测
+
+**后端契约测试（`services/tool-api/tests/test_editor_endpoints.py` · 9 例 · 临时工作区自建库与素材）**
+
+| # | 用例 | 断言 |
+|---|---|---|
+| 1 | 包**原样**返回 | `response.content == 包文件字节` |
+| 2 | 素材不存在 | **404** + `material_not_found` |
+| 3 | 包不在位 | **404** + `material_package_missing` |
+| 4 | 轨二进制 | **200** + `application/octet-stream` + 字节相等 |
+| 5 | 成员不存在 | **404** + `material_member_not_found` |
+| 6 | 轨文件不在位 | **404** + `material_motion_missing` |
+| 7 | **目录穿越**（`data = "../secret.bin"`） | **400** + `material_motion_missing` |
+| 8 | 代理视频 | **200** + `video/mp4` + 字节相等 |
+| 9 | 作业产物已清理 | **404** + `material_proxy_unavailable` + 文案含「源视频不可用」 |
+
+**前端单测（纯逻辑 · 本仓**无 jsdom** 且**不新增依赖**）**
+
+· `tool-web/test/editor-clock.test.ts`（**5 例**）：首帧 0 / 时间戳差 ÷ 1000 / 回拨 0 / 相同戳 0 / 非有限 0；
+· `tool-web/test/editor-formation.test.ts`（**6 例**）：**+X 在右 · +Z 在下 · 非镜像** / 中心 → 中心 /
+  四角 → 四边 / 越界夹取 / 保序；
+· `tool-web/test/editor-timeline.test.ts`（**12 例**）：**帧号换算走共享层 `frameAt`** /
+  超时长夹到最后一帧 / 八类元素**全部搬进模型** / 帧 ÷ fps / **坏标注丢弃而不是炸掉** /
+  **低置信度帧合并成段**（结束帧是开区间）/ 阈值用**传进来的那一份**。
+
+### ZAN.4 验收实测（全部由实施方亲手跑）
+
+| 项 | 实测 |
+|---|---|
+| `node scripts/check.mjs`（整条） | **21 通过 / 2 跳过 / 0 失败**（跳过项**均打印原因**：产品端 `web/` 未实现） |
+| 门禁 ⑬ detail | `扫描 26 个文件：tool-web/src；……自带反例用例 17 条；显式豁免 0 条` |
+| 门禁 ⑲（实读计划 §12.1） | `17 道（常开 15 / 条件启用 2 / 待落地 0），……一致` |
+| 门禁 ⑳（段号占用） | `段号占用无重名` |
+| `uv run --no-sync pytest -q` | **917 passed, 5 skipped**（新增 **9 例**后端契约测试） |
+| `uv run ruff format --check services scripts` | **92 files already formatted** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `pnpm -r typecheck` | **两个包全过** |
+| `pnpm -r test` | material **16 文件 / 312 例** · tool-web **10 文件 / 88 例**（基线已同批更新） |
+| 受保护路径 diff（vs HEAD） | **空**（`schema/` · `packages/material/src/` · `packages/material/fixtures/` · `services/pipeline/src/pipeline/generated/` · `uv.lock` · `pnpm-lock.yaml` · `AGENTS.md`） |
+| `git status --short --untracked-files=all` | **空**（提交后） |
+
+### ZAN.5 未做 / 未验证（如实登记）
+
+· **前端界面未在浏览器人工看过**（本机浏览器 MCP 不可用）→ 证据只有
+  **纯逻辑单测 + 类型检查 + 构建**；
+· **真实素材的手性仍未验证**（门禁 ⑫ 层 2 未启用）；
+· **时间轴不拖拽**（**T23**）· **`src/tool` 的红线复验**（**T24**）· **队形图的真正绘制**（**T25**）·
+  **导出处理器未实现**（**T27**）→ `published` 仍不可达；
+· **本批零红线改动** → `AGENTS.md` / `实施方案.md` / `schema/` **一字未动**。
+
+### ZAN.6 `AUDIT.md` 字节级校验（追加前后）
+
+| 检查项 | 追加前 | 追加后 |
+|---|---|---|
+| 字节数 | 2466836 | **2482424** |
+| **前缀逐字节未变**（只追加） | — | `new.startswith(base)` = **True** |
+| **全 CRLF**（工作树） | CRLF 19318 / 孤立 LF **0** | CRLF **19529** / 孤立 LF **0** |
+| **U+FFFD** | **2** 枚（基线既有） | **2** 枚（**未被「修掉」**） |
+| sha256（追加前） | `4e6354ca5b50fcf379d086ce0584c7ae8dcb55c17ab8bd1b33e1bb158867fdff` | **追加后的 sha256 记在交付记录里**（文件里写自己的摘要 = **自指** → 那个数字必然过期） |
+
+⚠️ **如实登记**：**git 仓库里存的是 LF**（工作树是 CRLF）→「全 CRLF」这条**只在工作树成立**
+（既有机制 · 非本批引入）。
+
+### ZAN.7 结论
+
+**BN1 / BN2 / BN3 三条判据缺口已清**（门禁总数不变 · 契约零变化 · 自带反例 17 条 · 变异实测 4 红 1 绿）；
+**T22 编辑台骨架已落地**（后端三个只读端点 + 前端编辑台 + 统一 `t`）；**只 commit、未 push**。
+

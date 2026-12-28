@@ -134,12 +134,26 @@ export class ApiError extends Error {
   readonly status: number;
   /** **拒因码**（409 时有；其余状态为 `null`）。 */
   readonly reason: string | null;
+  /**
+   * 后端给的**诊断正文**（`detail` 字段；读不到时为 `null`）。
+   *
+   * ⚠️ **为什么单独留一份**：错误响应的**原始 body** 是 JSON 文本 → 界面要显示
+   *   「人话」就得把 `detail` 字段**解出来** → 解一次、存一次（别处直接用）。
+   */
+  readonly serverDetail: string | null;
 
-  constructor(status: number, path: string, detail: string, reason: string | null) {
+  constructor(
+    status: number,
+    path: string,
+    detail: string,
+    reason: string | null,
+    serverDetail: string | null = null,
+  ) {
     super(`${status} ${path}：${detail}`);
     this.name = 'ApiError';
     this.status = status;
     this.reason = reason;
+    this.serverDetail = serverDetail;
   }
 }
 
@@ -167,6 +181,26 @@ function extractReason(body: string): string | null {
 }
 
 /**
+ * 从**错误响应体**里读出后端的**诊断正文**（`detail` 字段）。
+ *
+ * @param body 错误响应体（**原始文本**）
+ * @returns 诊断正文（读不到时为 `null`）
+ */
+function extractServerDetail(body: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || !('detail' in parsed)) {
+    return null;
+  }
+  const detail = (parsed as { detail: unknown }).detail;
+  return typeof detail === 'string' ? detail : null;
+}
+
+/**
  * 发一次请求并把响应体解成 `T`。
  *
  * ⚠️ **失败不许静默**：非 2xx → 抛错（带状态码与响应体）→ 界面显示给用户。
@@ -179,9 +213,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init);
   if (!response.ok) {
     const body = await response.text();
-    throw new ApiError(response.status, path, body, extractReason(body));
+    throw new ApiError(
+      response.status,
+      path,
+      body,
+      extractReason(body),
+      extractServerDetail(body),
+    );
   }
   return (await response.json()) as T;
+}
+
+/**
+ * 发一次请求并把响应体读成**二进制**（运动数据用）。
+ *
+ * ⚠️ **为什么单独一个**：`request` 走 `response.json()` → 运动数据是 **f32 裸字节**
+ *   → 走 JSON 解析会**静默损坏**（二进制被当 UTF-8 文本解码）→ 必须单独一条路径。
+ *
+ * @param path 路径（相对 `API_BASE`）
+ * @returns 响应体字节
+ */
+async function requestBinary(path: string): Promise<ArrayBuffer> {
+  const response = await fetch(`${API_BASE}${path}`);
+  if (!response.ok) {
+    const body = await response.text();
+    throw new ApiError(
+      response.status,
+      path,
+      body,
+      extractReason(body),
+      extractServerDetail(body),
+    );
+  }
+  return await response.arrayBuffer();
 }
 
 /**
@@ -312,6 +376,50 @@ export function cancelJob(job: Job, cancelStatus: string): Promise<Job> {
       expected_lease_epoch: job.lease_epoch,
     }),
   });
+}
+
+/**
+ * 取**素材包**（**原样**的 `package.json`）—— **编辑台的数据来源**（实施计划 **T22**）。
+ *
+ * ⚠️ **只读**：这个调用**不改**任何状态（后端那两个端点都是只读的）。
+ * ⚠️ **失败不许静默**：素材不存在 / 包不在位 → 后端给 **404 + 拒因码**
+ *   → 这里抛 {@link ApiError}（**带 `reason`**）→ 界面据此提示，**不返回空包**。
+ *
+ * @param materialId 素材 id
+ * @returns 包 JSON（**未经信任** → 下游须自己收窄）
+ */
+export function fetchMaterialPackage(materialId: string): Promise<unknown> {
+  return request<unknown>(`/api/materials/${materialId}/package`);
+}
+
+/**
+ * 取**某成员的运动二进制**（实施计划 **T22**）。
+ *
+ * ⚠️ **路径由后端按包内容推导**（客户端**不能**指定路径）→ 目录穿越在后端就被拒。
+ *
+ * @param materialId 素材 id
+ * @param memberId 成员 id
+ * @returns 轨数据字节
+ */
+export function fetchMaterialMotion(materialId: string, memberId: string): Promise<ArrayBuffer> {
+  return requestBinary(
+    `/api/materials/${materialId}/motion/${encodeURIComponent(memberId)}`,
+  );
+}
+
+/**
+ * **代理视频**的 URL（给 `<video src>` 用 · 实施计划 **T22**）。
+ *
+ * ⚠️ **为什么给 URL 而不是 blob**：代理视频是**流式**端点 → `<video>` 自己拉
+ *   → 不必把整段视频搬进内存 → 也天然支持**拖动进度条**（Range 请求）。
+ * ⚠️ **代理视频在 `jobs/<job_id>/proxy.mp4`**（作业目录 · **用完即删**）
+ *   → 作业被清理后这个 URL 会 **404** → 界面据此提示「源视频不可用」。
+ *
+ * @param materialId 素材 id
+ * @returns 代理视频 URL
+ */
+export function materialProxyUrl(materialId: string): string {
+  return `${API_BASE}/api/materials/${materialId}/proxy`;
 }
 
 /**

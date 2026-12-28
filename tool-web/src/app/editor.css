@@ -1,0 +1,206 @@
+
+/* ── 编辑台（实施计划 T22）────────────────────────────────────────── */
+
+.editor {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.toolbar__id,
+.toolbar__readout {
+  font-family: ui-monospace, 'Cascadia Mono', monospace;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.toolbar__hint {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.toolbar__camera {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.editor__grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr) minmax(240px, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 960px) {
+  .editor__grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pane {
+  border: 1px solid #2a2a34;
+  border-radius: 8px;
+  padding: 10px;
+  background: #16161d;
+}
+
+.pane__head {
+  font-size: 12px;
+  opacity: 0.75;
+  margin-bottom: 8px;
+}
+
+.pane__note {
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.72;
+  margin: 8px 0 0;
+}
+
+.pane__video {
+  width: 100%;
+  border-radius: 6px;
+  background: #000;
+}
+
+.pane__stage {
+  min-height: 260px;
+  background: #000;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.formation__axes {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.formation__axis {
+  padding: 2px 6px;
+  border: 1px solid #2f2f3a;
+  border-radius: 4px;
+}
+
+.formation__members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.formation__empty {
+  opacity: 0.7;
+}
+
+.timeline {
+  position: relative;
+  margin-top: 10px;
+}
+
+.timeline__row {
+  position: relative;
+  height: 22px;
+  margin-bottom: 4px;
+  background: #101016;
+  border-radius: 4px;
+}
+
+.timeline__row--beats,
+.timeline__row--events {
+  height: 16px;
+}
+
+.timeline__tick {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 100%;
+  background: #3d4a63;
+}
+
+.timeline__tick--down {
+  width: 2px;
+  background: #7ea2ff;
+}
+
+.timeline__band {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  font-size: 10px;
+  line-height: 16px;
+  overflow: hidden;
+  white-space: nowrap;
+  padding-left: 2px;
+}
+
+.timeline__band--eight {
+  background: #23324a;
+  color: #a9c2ff;
+}
+
+.timeline__band--section {
+  background: #263a2c;
+  color: #a6e0b4;
+}
+
+.timeline__band--point {
+  background: #4a3a1f;
+  color: #ffd79a;
+}
+
+.timeline__band--low {
+  background: #4a1f22;
+}
+
+.timeline__marker {
+  position: absolute;
+  top: 2px;
+  width: 8px;
+  height: 12px;
+  margin-left: -4px;
+  border-radius: 2px;
+}
+
+.timeline__marker--cue {
+  background: #ffd79a;
+}
+
+.timeline__marker--formation {
+  background: #d59bff;
+}
+
+.timeline__playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #ff6b6b;
+}
+
+.timeline__legend {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  opacity: 0.75;
+  margin-top: 6px;
+}
+
+.timeline__note {
+  opacity: 0.6;
+}

@@ -328,6 +328,29 @@ def list_jobs(
     return [dict(row) for row in rows]
 
 
+def find_latest_job_for_material(
+    conn: sqlite3.Connection, material_id: str
+) -> dict[str, Any] | None:
+    """找出**最近一条**与该素材关联的作业（编辑台的代理视频端点用）。
+
+    ⚠️ **为什么按 `material_id` 反查**：代理视频落在 `jobs/<job_id>/proxy.mp4`
+    （**作业目录**，不是素材目录）→ 要拿到它就得先知道**哪条作业**做的这条素材
+    → `jobs.material_id` 就是那条连接线（`AGENTS.md` §5 规则 2：源片不进素材库）。
+
+    ⚠️ **次序**：`created_at` 倒序 → 取**最近**那条（同秒内按 `rowid` 倒序
+    → 后插入的在前）→ 与 `list_jobs` 的 FIFO 口径相反是**故意的**（这里要「最新的那次」）。
+
+    :param conn: 数据库连接
+    :param material_id: 素材 id
+    :returns: 作业行（没有关联作业时为 `None`）
+    """
+    row = conn.execute(
+        "SELECT * FROM jobs WHERE material_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (material_id,),
+    ).fetchone()
+    return _row_to_dict(row)
+
+
 def update_job(
     conn: sqlite3.Connection,
     job_id: str,

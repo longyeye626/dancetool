@@ -20,6 +20,7 @@ import {
   type JobStatusRules,
   type Material,
 } from '../api/client';
+import { EditorView } from '../views/EditorView';
 import { describeApiError } from './conflictNotice';
 import { ImportDialog } from './ImportDialog';
 import { JobQueue } from './JobQueue';
@@ -65,6 +66,9 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // ⚠️ **编辑台**：本棒只做**只读**的编辑台骨架（实施计划 **T22**）——
+  //   拖拽 / 快捷键 / Undo 属 **T23**，共享层的队形图绘制属 **T25**。
+  const [editingMaterialId, setEditingMaterialId] = useState<string | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -123,6 +127,17 @@ export function App() {
     }
   };
 
+  if (editingMaterialId !== null) {
+    return (
+      <EditorView
+        materialId={editingMaterialId}
+        onClose={() => {
+          setEditingMaterialId(null);
+        }}
+      />
+    );
+  }
+
   return (
     <main className="app">
       <header className="app__header">
@@ -150,6 +165,9 @@ export function App() {
       <MaterialLibrary
         materials={materials}
         exportableStatuses={exportableStatuses}
+        onEdit={(material) => {
+          setEditingMaterialId(material.id);
+        }}
         onExport={(material) => {
           void onExport(material);
         }}
