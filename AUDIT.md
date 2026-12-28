@@ -17539,3 +17539,101 @@ $ git diff --name-status fd7b004 HEAD -- schema packages/material/src packages/m
 本机真实旧库未重建 · `job_files` 未建表 · 组包未接线 · worktree 内 23 条环境性失败 · 前端逐提交未核对）。
 
 ---
+
+## 7AY 实施方**闭环台账**（第六十二轮的 `BK` 段 · 2026-12-28）
+
+> 📌 **本节由实施方创建**（第六十二轮 **BK1 ~ BK6** 的整改批次）。
+> 审计方的**第六十二轮台账**在 **§0.80** / **附录 ZAD**（本节**不覆盖**它 —— 审计方的原文**一字未改**，
+> 本节只登记**实施方自己的动作**）。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」→ **实施方不自批**。
+>
+> 📌 **编号对照**：审计方的编号是 **BK1 ~ BK6** → 本节**直接沿用**该编号（**无第二套叫法**）。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **BK1** | **P2** | `materials.source_kind` **不受取值机约束** → 来源记录可落任意字符串；补**取值域**与**两行一致**的守门 | ① `stages.py` 登记 **`SOURCE_KINDS = ('url','local')`**（**唯一真相源**）+ `resolve_source_kind()`（**两行一致**的口径**只写一处**）② `db.py`：`jobs.source_kind` 与 `materials.source_kind` **共用同一份 CHECK** ③ `models.py`：`SourceKindName = Literal[tuple(SOURCE_KINDS)]`（**模型层与库层同源**）④ `repository.py`：`register_material` **代码层校验**（当场拒）· `create_import` **两行落同一个值** ⑤ `app.py`：导入路由按 `resolve_source_kind` 解析 → **两份不一致 → 400 当场拒** ⑥ **取值域落规格**：`实施方案.md` §5.4 + 计划 §6.1 | **BK1-M1**（去掉 `materials.source_kind` 的 CHECK）→ 🔴 **1 条**红 · **BK1-M2**（去掉两行一致约束）→ 🔴 **1 条**红 | ✅ **已清**（**待审计方复审**） |
+| **BK2** | P3 | AST 守门只验「字段**被读到**」→ 读到却**传了个别的值**照样过；补「**真的进了仓储调用的实参**」的判据 | ① AST 判据从「读到」补到「**实参**」（追**一层**局部变量 → 不误报 `resolved_source_kind = resolve_source_kind(...)` 这类写法）② 另加**运行期逐字段落库断言**（**全部路由 × 全部字段** · 逐字段**从库里读回**） | **BK2-M-A**（**审计方的 M-A 形态**：读 `body.title` 却传 `title=""`）→ 🔴 **2 条**红（**新守门**转红 · **旧守门仍绿** = 那个洞正是本条要补的） | ✅ **已清**（**待审计方复审**） |
+| **BK3** | P3 | 拒因码**只活在中文文案里** → 前端**无法分流**；补**结构化拒因码**并让前端**真的消费** | ① `stages.py` **全部**拒因码**集中登记** + `CONFLICT_REASON_CATEGORIES`（码 → 类别 stale / invalid / state）② `app.py`：`ConflictError` → 409 的响应体 = **结构化**（`{"detail": …, "reason": "<码>"}`）· `detail` 里的 `[<码>]` 前缀**保留**（不破坏 BI2 的既有守门）③ 新端点 `GET /api/conflict-reasons`（分流依据**由后端给**）④ 前端：`ApiError`（带 `reason`）· `conflictNotice.ts`（**纯函数**）· `App.tsx` / `ImportDialog.tsx` **真的分流** | **BK3-M1**（409 响应体**去掉** `reason` 字段）→ 🔴 **10 条**红 · **BK3-M2**（前端**去掉分流逻辑**）→ 🔴 **vitest 4 例**红 | ✅ **已清**（**待审计方复审**） |
+| **BK4** | P3 | 源码级扫描**覆盖面太窄** + 前端**自带**作业状态字面量 → 界面比后端宽（失败作业的「取消」**以前可点** → 点了必得 409） | ① 新端点 `GET /api/job-statuses`（状态集合 + 可重试 / 可取消 + 「取消」的**目标状态** · **全部派生自状态机**）② 前端新建 `jobStatus.ts`（**纯函数**）· `JobQueue.tsx` / `App.tsx` **不再自带**状态字面量 ③ **源码级扫描扩到全部 `tool-web/src/**`** · 扫描器**能区分注释与代码** · **覆盖反引号** · **自带反例** | **BK4-M1**（`JobQueue.tsx` 写回 `job.status === 'failed'`）→ 🔴 **1 条**红 · **BK4-M2**（**新增**一个前端文件里写死状态字面量）→ 🔴 **1 条**红（报出**文件 + 行号**） | ✅ **已清**（**待审计方复审**） |
+| **BK5** | P3 | 旧库缺「**被索引引用的列**」→ **建表阶段**才炸（裸 `sqlite3` 报错）；列核对要**提前**并给**可读**报错 | ① `db.py`：`_assert_columns_are_current` **挪到 `executescript` 之前**（表不存在 → `continue`）② `executescript` 的 `sqlite3.OperationalError` **重抛成** `OutdatedDatabaseError` ③ `app.py` 的 `run()` **兜住** → **中文提示 + 出路**（**不许**裸 traceback） | **BK5-M2**（**还原成审计方抓到的原始形态**：列核对挪后 + 去掉兜底重抛）→ 🔴 **3 条**红 · ⚠️ **BK5-M1**（只把列核对挪后、**保留**兜底重抛）→ 🟢 **存活** —— **如实登记**：兜底重抛**本身已把结局兜住** → **两条防线都在**（顺序更干净 · 兜底更彻底） | ✅ **已清**（**待审计方复审**） |
+| **BK6** | P3 | 计划里那句「**漂移不可能**」是**说过头**的断言（第三种字段形态就会漂）→ 订正 + 补**抗漂移**的守门 | ① 计划 T21 记录表那一格**订正**成与 §6.3 / §6.4 一致的口径（「**清单驱动的这三件事不会漂**」+ 仍可能要为第三种形态扩展派生规则）② 守门：那句**从 `实施方案.md` 现取**（正则取**最长的**那个「不会漂」短语 → **不写死整句**）· 另加「**说过头的话不许被当结论断言**」（±3 行窗口 + **订正标记词**） | **BK6-M1**（把 T21 那一格**改回**「漂移不可能」）→ 🔴 **2 条**红 | ✅ **已清**（**待审计方复审**） |
+
+> 📌 **页脚**：**第六十二轮的 BK1 ~ BK6 六条已由实施方于 2026-12-28 清完**；
+> 实施方的**自建变异 10 条 → 9 红 / 1 存活**（**存活的那条已如实登记**，理由见上表 **BK5** 行）；
+> 门禁 / pytest / ruff / 契约零变化的**实测**见 **附录 ZAE**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §0.80 / 附录 ZAD** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+
+---
+
+## 附录 ZAE：**第六十二轮 · 实施方执行记录**（BK1 ~ BK6 · 2026-12-28）
+
+> **纪律**：**不采信任何历史数字** —— 四道门禁、**自建变异**、
+> **全部由实施方自己跑**。
+
+### ZAE.1 落点清单
+
+| 文件 | 改了什么 |
+|---|---|
+| `services/tool-api/src/tool_api/stages.py` | **`SOURCE_KINDS`**（**唯一真相源**）+ `resolve_source_kind()`（**BK1**）· **全部**拒因码**集中登记** + `CONFLICT_REASON_CATEGORIES` + `JOB_STATUS_CANCELLED` + `CANCELLABLE_JOB_STATUSES`（**BK3 / BK4**） |
+| `services/tool-api/src/tool_api/db.py` | `jobs.source_kind` 与 `materials.source_kind` **共用同一份 CHECK**（**BK1**）· 列核对**挪到建表之前** + `OperationalError` **重抛**成 `OutdatedDatabaseError`（**BK5**） |
+| `services/tool-api/src/tool_api/models.py` | `SourceKindName = Literal[tuple(SOURCE_KINDS)]`（**BK1**）· `JobStatusName = Literal[tuple(JOB_STATUSES)]` + `JobStatusRulesOut`（**BK4**） |
+| `services/tool-api/src/tool_api/repository.py` | `register_material` **代码层校验** · `create_import` **两行落同一个值**（**BK1**）· 拒因码**改为 import**（不再本地重复定义）· `DuplicateMaterialError` / `MaterialStateConflictError` **带 `reason`**（**BK3**） |
+| `services/tool-api/src/tool_api/app.py` | 导入路由按 `resolve_source_kind` 解析（不一致 → **400**）（**BK1**）· `ConflictError` + `@app.exception_handler` → 409 **结构化响应体** + 新端点 `GET /api/conflict-reasons` / `GET /api/job-statuses`（**BK3 / BK4**）· `run()` 兜住 `sqlite3.OperationalError` → **中文提示 + 出路**（**BK5**） |
+| `services/tool-api/tests/test_source_kind.py` | **新建**：**BK1** 的 **7 条**（取值机 · 两行一致 · 回落 · 模型与库同源） |
+| `services/tool-api/tests/test_request_field_coverage.py` | **BK2**：AST 判据**扩到实参** + **11 条**运行期逐字段落库断言 |
+| `services/tool-api/tests/test_conflict_reasons.py` | **新建**：**BK3** 的 **13 条**（结构化响应体 · 端点 · 码 → 类别 · 每个码都真被报出来） |
+| `services/tool-api/tests/test_frontend_status_literals.py` | **新建**：**BK4** 的 **3 条**（**自带 TS 词法扫描器** · 跳过注释 · 覆盖反引号与插值 · 逐段记准文字） |
+| `services/tool-api/tests/test_db_outdated_shapes.py` | **新建**：**BK5** 的 **5 条**（缺索引列当场拒 · 只建了 `jobs` 表的旧库 · 启动失败给可读消息 · 新库照常起） |
+| `services/tool-api/tests/test_plan_contract.py` | **BK6**：`test_the_plan_quotes_the_canonical_no_drift_claim` · `test_the_plan_never_asserts_the_overclaim` · `test_the_t21_decision_row_quotes_the_canonical_claim` |
+| `services/tool-api/tests/test_value_domains.py` | **BK1**：库层拒非法 `materials.source_kind` |
+| `tool-web/src/api/client.ts` | `ApiError`（带 `status` / `reason`）+ `extractReason` + `listConflictReasons()`（**BK3**）· `retryJob` / `cancelJob` **带状态参数**（**BK4**） |
+| `tool-web/src/app/conflictNotice.ts` | **新建**：**BK3** 的**纯函数** `conflictNotice` / `describeApiError`（三类文案） |
+| `tool-web/src/app/jobStatus.ts` | **新建**：**BK4** 的**纯函数** `canRetry` / `canCancel` / `isKnownJobStatus` |
+| `tool-web/src/app/{App,ImportDialog,JobQueue}.tsx` | **BK3**：**真的分流**（按 `reason` → 类别 → 文案）· **BK4**：**不再自带**状态字面量 |
+| `tool-web/test/{conflict-notice,job-status}.test.ts` | **新建**：**BK3** 的 **9 例** + **BK4** 的 **6 例**（**只测纯逻辑层** —— 本仓**无 jsdom**，**不新增依赖**） |
+| `scripts/gate-baseline.json` | tool-web 的**用例数**基线同步（**少了 = 测试被删 · 多了 = 基线过期**） |
+| `后台工具实施计划.md` | 头部指针 + 实施记录 + 附录 B（**T19 / T21** 条目登记）+ **§6.1** 的 `source_kind` 取值域 + **BK6** 的口径订正 |
+| `实施方案.md` | **§5.4**：`materials.source_kind` 的**取值域**与**两行一致**口径落进规格 |
+| `README.md` | 审计轮次指针 + 本批登记 |
+| `AUDIT.md` | **§7AY**（本节）· **附录 ZAE**（本节）—— 审计方的 **§0.80 / 附录 ZAD** 一字未改 |
+
+### ZAE.2 逐条：改法 · 守门 · 变异
+
+| 编号 | 守门断言（测试名） | 变异实测（**由存活转红**） |
+|---|---|---|
+| **BK1** | `test_the_database_refuses_an_illegal_material_source_kind` · `test_the_material_source_kind_must_be_in_the_value_machine` · `test_the_import_material_source_kind_must_be_in_the_value_machine` · `test_the_import_refuses_a_material_source_kind_that_contradicts_the_request` · `test_the_job_row_and_the_material_row_agree_on_the_source_kind` · `test_the_import_falls_back_to_the_request_source_kind` · `test_the_source_kind_value_machine_is_shared_by_the_model_and_the_database`（+ 既有的 `test_the_plan_and_the_code_agree_on_every_value_domain` **自动覆盖** `materials.source_kind`） | **BK1-M1**（去掉库层 CHECK）→ 🔴 **1 条**红 · **BK1-M2**（去掉两行一致约束）→ 🔴 **1 条**红 |
+| **BK2** | `test_every_field_of_the_request_model_reaches_the_repository_call`（**12 个参数**）+ **11 条**运行期逐字段落库断言 | **BK2-M-A**（读 `body.title` 却传 `title=""`）→ 🔴 **2 条**红 |
+| **BK3** | `test_the_conflict_body_carries_a_structured_reason_field` · `test_the_conflict_reasons_endpoint_returns_the_backend_mapping` · `test_every_registered_reason_has_exactly_one_category` · `test_the_reason_codes_are_stable_machine_readable_strings` · **7 条**「每个码都真被报出来」· `test_every_conflict_reason_is_reported_with_the_same_status` · `test_the_conflict_body_never_leaks_the_raw_database_error` + `tool-web/test/conflict-notice.test.ts`（**9 例**） | **BK3-M1**（去掉 `reason` 字段）→ 🔴 **10 条**红 · **BK3-M2**（前端去掉分流）→ 🔴 **vitest 4 例**红 |
+| **BK4** | `test_no_frontend_source_hardcodes_a_status_literal` · `test_the_scanner_sees_code_but_ignores_comments` · `test_the_scan_covers_every_frontend_source_file` + `tool-web/test/job-status.test.ts`（**6 例**） | **BK4-M1** → 🔴 **1 条**红 · **BK4-M2** → 🔴 **1 条**红（报出**文件 + 行号**） |
+| **BK5** | `test_an_old_database_missing_an_indexed_column_is_refused` · `test_an_old_database_with_only_the_jobs_table_is_refused` · `test_the_app_refuses_to_start_on_an_old_database_missing_an_indexed_column` · `test_the_startup_turns_a_database_error_into_a_readable_message` · `test_a_fresh_database_still_starts` | **BK5-M2** → 🔴 **3 条**红 · ⚠️ **BK5-M1** → 🟢 **存活**（**如实登记**） |
+| **BK6** | `test_the_plan_quotes_the_canonical_no_drift_claim` · `test_the_plan_never_asserts_the_overclaim` · `test_the_t21_decision_row_quotes_the_canonical_claim` | **BK6-M1** → 🔴 **2 条**红 |
+
+> 📌 **变异方法**：**备份式还原 + sha256 校验 + 清 `__pycache__`**（**不用** `git checkout -- .`）·
+> 每个锚点**恰好命中 1 次**（命中数不为 1 → 判据无效）。
+
+### ZAE.3 门禁实测（**实施方亲自跑**）
+
+| 门禁 | 实测（**口径**） |
+|---|---|
+| `node scripts/check.mjs` | **全绿**；**跳过项均打印原因**（跨宿主 parity · 线上渲染器校验 —— 两者都因**产品端未实现**而跳过） |
+| `uv run pytest -q`（另跑 `-rs` 复核） | **全量**通过；**每条 skip 都打印了原因** |
+| `uv run ruff format --check services scripts` / `uv run ruff check services scripts` | **全部已格式化** / **All checks passed!** |
+| `pnpm -r typecheck` / `pnpm -r test` / `pnpm install --frozen-lockfile` | **全过**；**锁文件未漂移**（`uv.lock` / `pnpm-lock.yaml` **零改动**） |
+| **契约零变化** | `git diff --name-status` 对 `schema` / `packages/material/src` / `packages/material/fixtures` / `services/pipeline/src/pipeline/generated` / `uv.lock` / `pnpm-lock.yaml` / `AGENTS.md` **全为空**；**零新增依赖**；`schema_version` 仍为 **1** |
+
+### ZAE.4 本轮的「未验证项」清单
+
+- **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 前端只有 **vitest（纯逻辑）+ `tsc --noEmit`** 两项证据 →
+  **不许**承诺截图 / 像素级验证；
+- **前端组件本身没有单测**（本仓**无 jsdom** → **不新增依赖**）→「前端不许自带状态清单」那条**只能源码级守**；
+- **旧库里 `materials.source_kind` 的 CHECK 缺失**（`CREATE TABLE IF NOT EXISTS` 对已存在的表是空操作 → **本仓没有迁移机制**）
+  → 旧库**只有 API 层那道防线** → **重建库**后才有库层防线；
+- **本机真实的旧 `workspace/tool.db`** 仍**未重建**（重建后旧素材需重新登记）；
+- **stage 并发冲突**的守门用**模拟**制造那个并发窗口 → **进程级**真并发**仍未复验**；
+- **姿态 / 候选两格仍未用真实素材跑过**（本机**无 MediaPipe 权重**）→ **门禁 ⑫ 层 2** 与 **⑥-c** 仍未验证；
+- **`job_files` 仍未建表**（→ **T20-B1**，**尚未关闭**）；
+- **组包仍未接线**（**BI4** / `[ ] T21-B1`）→ 「素材登记 ≠ 已组包」这条缺口**依然存在**；
+- **导出的处理器仍未实现**（属 **T27**）→ 撞上**明确失败**并留痕（**不谎报完成**）；
+- **审计方的复审尚未进行** → **BK1 ~ BK6 的闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。
+
+---
