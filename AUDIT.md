@@ -18866,3 +18866,128 @@ schema_version：仍为 1（schema/material.schema.json 的 $defs 只有 v1）
 · **T22 → 🚧 有条件通过**：**可以开工**，**但前置清单第 1 条〔P2〕必须在开工前清**（工具端 UI 的时钟 / 累加式动画**无守门** → T22 正是要写时间轴的那一棒 → 这条缺口与 T22 同批发生）。其余几条是「开工时顺手做掉」的低成本项（第 2 条除外，它属 T24）。
 · **T24 / T25 / T27 / T28**：不因本节受阻；**T24 开工前**按前置清单第 2 条复验 `src/tool` 的真实代码。
 · **本节未改任何实现代码**（注入实验当场还原 + sha256 校验）；**只写本文件 + 计划头部一行指针**；**只 commit、未 push**。
+
+---
+
+## 7BF 实施方**闭环台账**（T22 开工前置清单第 1 / 4 / 5 / 6 条 · 2026-12-29）
+
+> 📌 **本节由实施方创建**（`AUDIT.md` **§0.84**「T22 开工前定向守卫核对」的
+> **§0.84.2「T22 开工前置清单」**）。
+> 审计方的原文（**§0.84 的任何段落**）**一字未改** —— 本节只登记**实施方自己的动作**。
+> ⚠️ 台账的**判定**仍归审计方 → 本节只登记「实施方做了什么 + 自测结果」→ **实施方不自批**。
+>
+> 📌 **编号对照**：审计方的前置清单用「**第 1 / 4 / 5 / 6 条**」编号 → 本节**直接沿用**（**无第二套叫法**）。
+
+| 编号 | 级别 | 审计方要求 | 实施方怎么做 | 自测（变异实测） | 状态 |
+|---|---|---|---|---|---|
+| **第 1 条** | **P2** | 给「工具端 UI」补一条时钟守门：门禁 ⑬ 的扫描范围从 `packages/material/**` 扩到 `tool-web/src/**`；同时把红线**写死**（「扩红线」与「在门禁登记里指明依据段 = §9」**二选一**）；⚠️ **必须同时钉住「动画状态一律由 `t` 推导、禁 `position += velocity` 累加」** —— 只禁读时钟、不禁累加 → 时间轴照样会漂。验收：注入**类型完全合法**的 `performance.now()` → **门禁红并报 `file:line`** → 备份式还原 + sha256 一致 → **绿**；再造一条「`position += velocity` 累加」的变异 → **红** | **不扩 `AGENTS.md` §4 的红线文本**（受保护路径）→ **红线文本零改动**，扩的是**门禁登记表 + 门禁实现**：① `scripts/check.mjs` 新增 `HOST_UI_SCAN_DIRS`（= `tool-web/src`）② 新增 `HOST_UI_FORBIDDEN`（**只两族**：**时钟** 3 条 = `performance.now()` / `Date.now()` / `new Date()`（**无参**）；**累加** = 状态量名单的 `+=` / `-=` / `*=`）③ 新增 `HOST_UI_EXEMPTIONS` **登记制豁免表**（当前**为空** · 与 `COLOR_EXEMPTIONS` **同款四字段** + **fail-closed** 校验）④ 判据抽成 `findHostUiForbiddenHits()` → **自带 8 条反例探针**（4 正例 + 4 负控制）⑤ 门禁 ⑬ 的 `title` / `note` + 计划 §12.1 第 13 条同步（**门禁总数不变**） | **两条注入**（**类型完全合法**）：① `performance.now()` → 🔴 `tool-web/src/app/jobStatus.ts:50 performance.now()` ② `position += velocity * dt` → 🔴 `tool-web/src/app/jobStatus.ts:52 累加式状态推进（position += …）` → 两次**门禁退出码 1**（汇总 20 通过 / 2 跳过 / 1 失败）→ 备份式还原（**sha256 前后一致**：`3e7598f3d13e389f…`）→ 🟢 绿 | ✅ **已清**（**待审计方复审**） |
+| **第 4 条** | **P3** | **时间轴帧号口径写死**：一律**全局帧号**（`tracks[].start_index` + 段内局部下标）；`start_index > 0` **先加偏移**；秒 = 全局帧号 / fps；走位与朝向登记**同一套基准**。验收：造一个 `start_index > 0` 的成员 → 标注必须落在**该轨的全局区间**内；错法（拿段内下标当帧号）→ 整段偏移 → 用例当场红 | **计划 §7.10**（新增「帧号口径（**一切以全局帧号登记**）」）—— 四条写死 + **落点**（写入侧 = core 的 `recordFacingOverride` / `flipFacing`；读侧 = core 的 `coveredFrameRanges`）+ **帧号换算统一走共享层 `frameAt(t, fps, frameCount)`**（**前端不许自己写换算**） | 由**第 5 条**的回归用例承重（文档条目本身无可变异对象） | ✅ **已清**（**待审计方复审**） |
+| **第 5 条** | **P3** | **core 侧补一条「`start_index > 0` 的轨 + 朝向登记」用例**（TS 侧此前全是 0 → 无回归）。验收：造一条 `start_index = 50` 的轨 + 登记 → 读侧还原出的全局帧区间 = `[50, 50+n)`；**删掉偏移 → 用例红** | **新增** `packages/material/test/facing-start-index.test.ts`（**6 例**）—— **不碰 `packages/material/src/**`**：轨的 `startIndex` / `frameCount` 按全局帧算 · 覆盖还原成**全局帧** `[50, 55)`（逐帧核对）· 全局帧 50 读的是**轨内第 0 帧** · 全局帧 49 越界被拒 · 按**全局帧**登记 → 落进包里 · **拿段内局部下标当帧号 → 当场被拒**且**不留半条记录** | **两条变异**：① `core/track.ts` 的 `localFrame = frame - startIndex` → `local = frame` → 🔴 **1 failed / 5 passed**（`TrackAccessError: 成员 center 的帧号 50 越界`）② `core/facing.ts` 的 `last = track.startIndex + track.frameCount` → `last = track.frameCount` → 🔴 **1 failed / 5 passed**（`区间 [50, 55) 越界 —— 该轨覆盖全局帧 [50, 10)`）→ 两次**备份式还原**（**sha256 前后一致**）→ 🟢 全绿 | ✅ **已清**（**待审计方复审**） |
+| **第 6 条** | **P3** | **前端来源类型去重**：来源类型字面量**只留一份**（其余引用它）。验收：两处字面量合并成一处后 BM4 扫描器**仍 0 命中**；新增一种来源类型 → **只改一处**即生效（断言「字面量只出现一次」） | ① `tool-web/src/api/client.ts`：**唯一**的 `SourceKind` 类型 + `SOURCE_KINDS` 取值机数组 + **编译期穷尽性断言**（类型 ↔ 取值机不许分叉，漏改 → **编译红**）② `tool-web/src/app/importForm.ts`：改成 `import type { SourceKind } from '../api/client'` ③ `tool-web/src/app/ImportDialog.tsx`：改成从 `api/client` 取 ④ **新增** `tool-web/test/source-kind.test.ts`（**4 例** · **实读源文件**扫描全仓 TS/TSX） | BM4 扫描器（`services/tool-api/tests/test_frontend_status_literals.py`）**仍 0 命中**；新用例断言：联合类型字面量**全仓只出现一次**（唯一出处 = `tool-web/src/api/client.ts`）· 双引号写法**零出现** · 取值机数组 = 那一份的取值 · `importForm.ts` **不再**自己定义 | ✅ **已清**（**待审计方复审**） |
+
+> 📌 **口径裁决**（题面已拍板 · 理由与后果**一并写死**在 `后台工具实施计划.md` 的
+> 「✅ T22 开工前置清单整改批次实施记录」与本文件附录 **ZAL**）：
+> · **不扩 `AGENTS.md` §4 的红线文本** —— `AGENTS.md` 是**受保护路径**（改它要按 §11 三步顺序牵动 `实施方案.md`）
+>   → **红线文本零改动**；扩的是**门禁登记表 + 门禁实现**；
+> · **依据段 = `AGENTS.md` §9**（常见陷阱 Checklist → 渲染的前两条：动画状态由 `t` 推导 · 时钟由宿主注入）；
+> · **只扫「时钟」与「累加」两族** —— `tool-web` **本身就是宿主** → `fetch` / 持久化 / 写死色值 /
+>   宿主判定对它**合法** → **不许**把共享层那几族搬过来；
+> · **门禁总数不变** → `EXPECTED_GATE_IDS` 不动 → 计划 §12.1 的**机器可读计数行**不动。
+>
+> 📌 **页脚**：**前置清单第 1 / 4 / 5 / 6 条已由实施方于 2026-12-29 清完**；
+> 实施方的**自建变异 4 条 → 4 红**（**每条都真改过** · 备份式还原 + sha256 校验）；
+> 门禁 / pytest / ruff / 契约零变化的**实测**见 **附录 ZAL**（**实施方亲自跑**，非采信任何历史数字）。
+> ⚠️ **本节不覆盖 §0.84 的任何段落** —— 审计方的原文**一字未改**（**状态列归审计方**）。
+> ⚠️ **第 2 / 3 条未做**（`src/tool` 的红线复验 → **T24** · 占位队形面板 → **T22** 本体）→ 见 **附录 ZAL** 的「未做 / 未验证」。
+
+---
+
+## 附录 ZAL：**T22 开工前置清单整改批 · 实施方执行记录**（第 1 / 4 / 5 / 6 条 · 2026-12-29）
+
+> **纪律**：**不采信任何历史数字** —— 门禁、pytest、ruff、**自建变异**、
+> **全部由实施方自己跑**。
+
+### ZAL.1 范围 · 纪律
+
+· 分支 `feat/t16-formation`；**只 commit、未 push**。
+· **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/src/**` **未动**
+  （除**临时变异**外，见 ZAL.4；变异**当场还原 + sha256 校验**）· `packages/material/fixtures/**` **未动** ·
+  生成物**未重生成** · `schema_version` 仍为 **1** · `uv.lock` / `pnpm-lock.yaml` **未动** ·
+  **零新增依赖**（Python 与 npm 两侧）。
+· `AGENTS.md` **未动** —— 审计方给了「扩红线」与「在门禁登记里指明依据段」**二选一**，
+  实施方选**后者**（§9）→ **红线文本零改动**。
+· 变异口径：**备份式还原 + sha256 逐字节校验** + **锚点恰好命中 1 次**；**绝不用** `git checkout -- .`。
+· `AUDIT.md`：**只追加**（**§7BF** + **附录 ZAL**）→ **§0.x 任何段落一字未改**；
+  字节级校验见 **ZAL.6**。
+
+### ZAL.2 第 1 条〔P2〕· 工具端 UI 的「时钟 / 累加」守门
+
+**落点**（全部在 `scripts/check.mjs` 的**门禁 ⑬ 内部** → **门禁总数不变**）：
+
+| 落点 | 内容 |
+|---|---|
+| `HOST_UI_SCAN_DIRS` | = `['tool-web/src']`（宿主侧） |
+| `HOST_UI_FORBIDDEN` | **只两族**：**时钟**（`performance.now()` / `Date.now()` / `new Date()`（**无参**））· **累加**（状态量名单的 `+=` / `-=` / `*=`） |
+| `HOST_UI_STATE_NAMES` | **9 个**状态量名（`position` / `pos` / `angle` / `rotation` / `heading` / `yaw` / `frameIndex` / `currentTime` / `playhead`）—— **名单写死在代码里**（**可扩，但扩了要写理由**） |
+| `HOST_UI_EXEMPTIONS` | **登记制豁免表**（当前**为空**）· 与 `COLOR_EXEMPTIONS` **同款四字段** + **fail-closed**（缺字段 / 空理由 / 找不到标记 → **判红**） |
+| `findHostUiForbiddenHits()` | 判据抽成独立函数 → **反例探针与真实文件走同一条判据** |
+| `HOST_UI_PROBES` | **8 条自带反例探针**（4 正例 + 4 负控制） |
+
+**负控制（必须放行）**：`new Date(createdAt)`（**有参** = 解析给定时刻）· `x += 1`（普通计数器）·
+注释里的 `performance.now()` · 字符串里的 `performance.now()`
+（判据复用 `stripCommentsAndStrings()` → **注释与字符串先剥掉再匹配**）。
+
+### ZAL.3 第 1 条的**变异实测**（注入 → 红 → 还原 → 绿）
+
+注入物**类型完全合法** → **红在门禁**而不是红在类型检查：
+
+| 落点 | 门禁输出 | 还原 |
+|---|---|---|
+| `tool-web/src/app/jobStatus.ts` | 🔴 `工具端 UI 出现「时钟 / 累加」禁令（依据段 = AGENTS.md §9）：tool-web/src/app/jobStatus.ts:50 performance.now()（宿主自取时钟（AGENTS.md §9 · 时钟由宿主注入））` | **sha256 一致**（`3e7598f3d13e389f…`） |
+| `tool-web/src/app/jobStatus.ts` | 🔴 `… tool-web/src/app/jobStatus.ts:52 累加式状态推进（position += …）（动画状态必须由 t 推导，不许累加（AGENTS.md §9 · 第一条 checklist））` | **sha256 一致**（`3e7598f3d13e389f…`） |
+
+→ 两次注入**门禁退出码均为 1**（汇总 `20 通过 / 2 跳过 / 1 失败`）→ 两次还原后**门禁恢复绿**。
+
+### ZAL.4 第 5 条〔P3〕· core 侧 `start_index > 0` 的回归用例（**两条变异**）
+
+**新增文件**：`packages/material/test/facing-start-index.test.ts`（**6 例** · **未改 `packages/material/src/**`**）。
+
+| 变异 | 结果 | 还原 |
+|---|---|---|
+| `core/track.ts` 的 `localFrame`：`frame - this.startIndex` → `frame` | 🔴 **1 failed / 5 passed** —— `TrackAccessError: 轨道访问越界：成员 center 的帧号 50 越界 —— 该轨覆盖全局帧 [50, 60)` | **sha256 一致**（`b015e196073d2fa3d…`） |
+| `core/facing.ts` 的 `checkFacingFrameRange`：`track.startIndex + track.frameCount` → `track.frameCount` | 🔴 **1 failed / 5 passed** —— `TrackAccessError: 成员 center 的区间 [50, 55) 越界 —— 该轨覆盖全局帧 [50, 10)` | **sha256 一致**（`321ce3b1c7d36c3c…`） |
+
+→ 两条变异**分别**把**不同的**用例打红（一条打「读侧偏移」、一条打「区间上界」）→ **判据不是恒真断言**。
+
+### ZAL.5 门禁 / 工具链实测（**实施方亲自跑**）
+
+| 命令 | 结果 |
+|---|---|
+| `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（退出码 0）；跳过项**均打印原因**（产品端 `web/` 未实现） |
+| `uv run --no-sync pytest -q` | **908 passed / 5 skipped**（**不下降**） |
+| `uv run ruff format --check services scripts` | **全部已格式化** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `pnpm -r typecheck` | **全过** |
+| `pnpm -r test` | **全过** —— material **16 文件 / 312 例** · tool-web **7 文件 / 65 例** |
+| `git diff --name-status <基线> HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` | **空**（受保护路径**零改动**） |
+| `git status --short --untracked-files=all` | **空**（提交后） |
+
+### ZAL.6 `AUDIT.md` 的**字节级校验**（追加前后）
+
+| 项 | 追加前 | 追加后 |
+|---|---|---|
+| 原文件**前缀**逐字节 | —— | **未变**（新增块**只追加在末尾**） |
+| 换行 | **全 CRLF** | **全 CRLF**（**孤立 LF = 0**） |
+| U+FFFD | **2 枚**（**基线就有**，不许修） | **2 枚**（**未增未减**） |
+
+### ZAL.7 未做 / 未验证（如实登记）
+
+· **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 本批**零界面改动**，但工具端 UI 的**实际运行效果**未被人眼确认。
+· **真实素材的手性仍未验证**（门禁 ⑫ **层 2** 未启用：需 `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1` + MediaPipe 权重 + 真实源视频）。
+· **前置清单第 2 条**（`src/tool` 的红线复验）**未做** → 属 **T24**（`src/tool` 仍是空壳）。
+· **前置清单第 3 条**（占位队形面板）**未做** → 属 **T22** 本体（**只画占位框**；若画方向：**+Z 在下 / +X 在右 / 非镜像**）。
+· **累加式判据是「名单式」**：只认 `HOST_UI_STATE_NAMES` 里的 **9 个**名字
+  → **别的**状态量名（哪怕确实是动画状态）**不会被判红** → 名单**可扩，但扩了要写理由**。
+· **`new Date(<值>)` 一律放行** → 「有参 / 无参」的判据是**词法**的
+  → `new Date(a + b)` 这类**读当前时刻**的等价写法**不会被判红**（**已知留白**）。
+· **审计方的复审尚未进行** → **四条闭环结论以审计方下一轮的判定为准**（**实施方不自批**）。

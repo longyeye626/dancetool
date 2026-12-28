@@ -71,8 +71,40 @@ export interface ImportResult {
   readonly material: Material;
 }
 
-/** 来源类型（`url` / `local`）。 */
+/**
+ * 来源类型（`url` / `local`）—— **前端唯一的定义处**。
+ *
+ * ⚠️ **为什么只有一份**（审计 §0.84 前置清单第 6 条 · P3）：曾经 `api/client.ts` 与
+ *   `app/importForm.ts` **各写一份** → 新增来源类型时**两处都会漏**
+ *   → 两层各说各话、且**不报错** → 现在**只此一处**，其余引用它。
+ */
 export type SourceKind = 'url' | 'local';
+
+/**
+ * 来源类型的**取值机**（运行期数组）—— 与 {@link SourceKind} **同一份**。
+ *
+ * ⚠️ **为什么类型与数组放在一起**：类型是**编译期**的约束、数组是**运行期**的取值机
+ *   → 两者是**两处字面量** → 改一处忘了另一处 → 界面能选、后端不认（**不报错**）
+ *   → 下面的 {@link SourceKindSetIsExhaustive} 把这件事变成**编译错误**。
+ */
+export const SOURCE_KINDS = ['url', 'local'] as const satisfies readonly SourceKind[];
+
+/**
+ * **编译期断言**：`true` 当且仅当 `SourceKind` 的**每个**取值都列在 {@link SOURCE_KINDS} 里。
+ *
+ * ⚠️ **怎么用**：把 `false` 传给一个 `T extends true` 的别名 → **编译期直接报错**
+ *   （漏改 → 编译红，而不是运行时才发现）。
+ */
+type AssertExhaustive<T extends true> = T;
+
+/**
+ * **编译期穷尽性断言**（类型 ↔ 取值机不许分叉）。
+ *
+ * 📌 **导出**是为了不被 `noUnusedLocals` 当成未使用的局部量剔除掉。
+ */
+export type SourceKindSetIsExhaustive = AssertExhaustive<
+  Exclude<SourceKind, (typeof SOURCE_KINDS)[number]> extends never ? true : false
+>;
 
 /**
  * **作业状态的规则**（= 后端 `GET /api/job-statuses` 的响应形状）。

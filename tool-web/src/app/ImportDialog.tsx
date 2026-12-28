@@ -17,6 +17,7 @@ import {
   listImportFields,
   listStageRotationPresets,
   type ImportField,
+  type SourceKind,
   type StageRotationPreset,
 } from '../api/client';
 import {
@@ -27,7 +28,6 @@ import {
   missingRequiredFields,
   resolveStageRotation,
   type ImportFormState,
-  type SourceKind,
 } from './importForm';
 
 interface Props {

@@ -17,6 +17,14 @@
  * → 所以「漂移**不可能**」这句**说过头了**，准确说法是「**清单驱动的这三件事不会漂**」。
  */
 
+/**
+ * 来源类型 —— **唯一出处 = `api/client.ts`**（本文件**不再**另写一份）。
+ *
+ * ⚠️ 曾经这里与 `api/client.ts` **各有一份**（审计 §0.84 前置清单第 6 条 · P3）
+ *   → 新增来源类型时**两处都会漏** → 两层各说各话且**不报错** → 现在只从唯一出处 `import`。
+ */
+import type { SourceKind } from '../api/client';
+
 /** 后端给的「必填来源字段」一项。 */
 export interface ImportField {
   readonly name: string;
@@ -31,9 +39,6 @@ export interface StageRotationPreset {
   readonly label: string;
   readonly radians: number;
 }
-
-/** 来源类型。 */
-export type SourceKind = 'url' | 'local';
 
 /** 一整圈（弧度）—— `stage_rotation` 的取值域是 ±2π。 */
 export const TWO_PI = 6.283185307179586;

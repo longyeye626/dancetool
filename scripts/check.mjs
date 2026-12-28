@@ -294,7 +294,8 @@ const GATE_REGISTRY = [
     no: '⑬',
     id: 'shared-layer-redlines',
     title:
-      '共享层红线 grep（fetch / localStorage / Math.random / performance.now / Date.now / 硬编码色值 / 硬编码线宽 / 宿主判定）',
+      '共享层红线 grep（fetch / localStorage / Math.random / performance.now / Date.now / 硬编码色值 / 硬编码线宽 / 宿主判定）' +
+      ' + 工具端 UI 的「时钟 / 累加」禁令（扫描范围 = tool-web/src · 依据段 = AGENTS.md §9）',
     state: '常开',
     steps: ['gate-redlines'],
     note:
@@ -306,7 +307,13 @@ const GATE_REGISTRY = [
       '此前**无守门**）：三类形态（宿主标志位 / 宿主环境 / 标识符层面的判定 / 宿主取值分支）' +
       '+ 工具端专属分支（JointHandle 之类）；**读宿主的通道三个子路径都不许有**，' +
       '**工具端专属分支只在 core / player 判**（`@material/tool` 本身就是工具端专用代码 → 那儿合法）；' +
-      '**自带反例用例**（含负控制）→ 判据被改弱当场红。',
+      '**自带反例用例**（含负控制）→ 判据被改弱当场红。' +
+      '⚠️ **工具端 UI 的扫描范围 = `tool-web/src`**（宿主侧 · **只扫「时钟」与「累加」两族** —— ' +
+      '`tool-web` **本身就是宿主** → `fetch` / 持久化 / 写死色值 / 宿主判定那几族**对它合法**）；' +
+      '**依据段 = `AGENTS.md` §9「常见陷阱 Checklist → 渲染」的前两条**（动画状态由 `t` 推导 · 时钟由宿主注入）' +
+      '→ **红线文本零改动**（`AGENTS.md` 受保护）→ 扩的是**门禁登记**；' +
+      '豁免走**登记制**（`HOST_UI_EXEMPTIONS` · 缺字段 / 空理由 / 找不到标记 → 判红）；' +
+      '**自带反例用例**（含负控制）→ 判据被改弱当场红（审计 §0.84 前置清单第 1 条 · P2）。',
   },
   {
     no: '⑭',
@@ -753,6 +760,165 @@ const COLOR_EXEMPTIONS = [
  *    不是「还没来得及写」）。
  */
 const SHARED_LAYER_HOST_EXEMPTIONS = [];
+
+/* -------------------------------------------------------------------------- */
+/* 工具端 UI（宿主侧）的「时钟 / 累加」禁令                                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * **工具端 UI 的扫描范围** = `tool-web/src`（**宿主侧** · 工具前端）。
+ *
+ * ⚠️ **依据段 = `AGENTS.md` §9「常见陷阱 Checklist → 渲染」的前两条**：
+ *   · 「动画状态全部由 `t` 推导，没有 `position += velocity` 这类累加」；
+ *   · 「没有读 `performance.now()` 参与动画；**时钟由宿主注入**」。
+ *
+ * ⚠️ **为什么只扩这两族**：`tool-web` **本身就是宿主** → `fetch` / 持久化 / 写死色值 /
+ *   「判断当前是工具端还是产品端」这几族**对它合法**（`src/api/client.ts` 的 `fetch`、
+ *   `src/app/app.css` 的色值都是正常的）→ **不许**把共享层那几族搬过来。
+ *
+ * ⚠️ **红线文本零改动**：`AGENTS.md` §4 的清单**不扩**（受保护路径）→ 扩的是**门禁登记**
+ *   （本节 + `GATE_REGISTRY` 里 `shared-layer-redlines` 那条的 `title` / `note`）。
+ */
+const HOST_UI_SCAN_DIRS = ['tool-web/src'];
+
+/**
+ * **累加式状态推进**的**状态量名单**（对这些名字用 `+=` / `-=` / `*=` → 判红）。
+ *
+ * ⚠️ **名单写死在这里**（**可扩，但扩了要写理由**）—— 判据是「**名单式**」，**不是**语义分析：
+ *   名单外的量（如 `count` / `x`）**一律放行**（普通计数器不是动画状态）。
+ * ⚠️ **为什么要有这一族**：只禁「读时钟」不禁「累加」→ 时间轴照样会**漂**
+ *   （`AGENTS.md` §9 第一条 checklist 的原话）。
+ */
+const HOST_UI_STATE_NAMES = [
+  'position',
+  'pos',
+  'angle',
+  'rotation',
+  'heading',
+  'yaw',
+  'frameIndex',
+  'currentTime',
+  'playhead',
+];
+
+/**
+ * **工具端 UI 的禁止项**（只两族：**时钟** + **累加**）。
+ *
+ * ⚠️ **先剥注释与字符串再匹配**（复用 `stripCommentsAndStrings()`）—— 否则
+ *   注释 / 字符串 / 模板里的 `performance.now()` 会**误报**（审计 J4 的同款要求）。
+ * ⚠️ **`new Date()` 无参判红、有参放行**：无参 = **读当前时刻**（宿主自取时钟）；
+ *   有参 = **解析给定时刻**（例如解析包里的 `created_at`）→ 合法。
+ */
+const HOST_UI_FORBIDDEN = [
+  {
+    re: /\bperformance\s*\.\s*now\s*\(/,
+    label: 'performance.now()',
+    rule: '宿主自取时钟（AGENTS.md §9 · 时钟由宿主注入）',
+  },
+  {
+    re: /\bDate\s*\.\s*now\s*\(/,
+    label: 'Date.now()',
+    rule: '宿主自取时钟（AGENTS.md §9 · 时钟由宿主注入）',
+  },
+  {
+    re: /\bnew\s+Date\s*\(\s*\)/,
+    label: 'new Date()（无参）',
+    rule: '读当前时刻（AGENTS.md §9 · 时钟由宿主注入）',
+  },
+  ...HOST_UI_STATE_NAMES.map((name) => ({
+    re: new RegExp(`\\b${name}\\b\\s*(?:\\+=|\\-=|\\*=)`),
+    label: `累加式状态推进（${name} += …）`,
+    rule: '动画状态必须由 t 推导，不许累加（AGENTS.md §9 · 第一条 checklist）',
+  })),
+];
+
+/**
+ * **工具端 UI 禁令的显式豁免登记表**（当前**为空**）。
+ *
+ * ⚠️ **字段口径与 `COLOR_EXEMPTIONS` / `SHARED_LAYER_HOST_EXEMPTIONS` 同款**：
+ *   `file` / `reason` / `scopeStart` / `scopeEnd` —— 缺字段 / 空理由 / 找不到标记
+ *   → **门禁 ⑬ 判红**（fail-closed，审计 AE1 / AE2 / AE3 的同款口径）。
+ * 📌 **当前为空**：`tool-web/src/**` 里**没有**任何违反这两族的代码（这是实测事实，
+ *   不是「还没来得及写」）。
+ */
+const HOST_UI_EXEMPTIONS = [];
+
+/**
+ * 在一段源码里找**工具端 UI 禁止项**的命中。
+ *
+ * ⚠️ **判据不能绑死在磁盘文件上**（审计 AF1 的同款要求）→ 反例探针可以直接喂**合成源码**。
+ *
+ * @param {string} raw 源码原文
+ * @returns {{ line: number, label: string, rule: string }[]} 命中
+ */
+function findHostUiForbiddenHits(raw) {
+  const code = stripCommentsAndStrings(raw);
+  const hits = [];
+  for (const rule of HOST_UI_FORBIDDEN) {
+    const lines = code.split(/\r?\n/);
+    lines.forEach((line, index) => {
+      if (!rule.re.test(line)) return;
+      hits.push({ line: index + 1, label: rule.label, rule: rule.rule });
+    });
+  }
+  return hits;
+}
+
+/**
+ * **工具端 UI 禁令的反例探针**（审计 §0.84 前置清单第 1 条）。
+ *
+ * ⚠️ 它们**每次跑门禁都会执行** → 判据被改弱（哪怕只删掉一条分支）→ **门禁当场变红**
+ *   （不靠「读文档说通过」）。
+ * ⚠️ 探针**不落盘**（喂**合成源码**）→ 不污染工具端源码。
+ * 📌 **负控制同样重要**：`new Date(createdAt)`（解析给定时刻）· `x += 1`（普通计数器）·
+ *   注释 / 字符串里的 `performance.now()` **都不许**被误报。
+ */
+const HOST_UI_PROBES = [
+  {
+    label: '① 宿主自取时钟（performance.now()）',
+    source: 'const t0 = performance.now();\n',
+    expectBlocked: true,
+    expectLabel: 'performance.now()',
+  },
+  {
+    label: '① 宿主自取时钟（Date.now()）',
+    source: 'const t0 = Date.now();\n',
+    expectBlocked: true,
+    expectLabel: 'Date.now()',
+  },
+  {
+    label: '① 读当前时刻（new Date() 无参）',
+    source: 'const now = new Date();\n',
+    expectBlocked: true,
+    expectLabel: 'new Date()（无参）',
+  },
+  {
+    label: '② 累加式动画（position += velocity * dt）',
+    source: 'position += velocity * dt;\n',
+    expectBlocked: true,
+    expectLabel: '累加式状态推进（position += …）',
+  },
+  {
+    label: '负控制：new Date(createdAt)（解析给定时刻 —— 合法）',
+    source: 'const parsed = new Date(createdAt);\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通计数器累加（x += 1）',
+    source: 'x += 1;\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：注释里的 performance.now()',
+    source: '// 不用 performance.now()\n',
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：字符串里的 performance.now()',
+    source: "const tip = 'performance.now()';\n",
+    expectBlocked: false,
+  },
+];
 
 /**
  * 校验一张豁免登记表（审计 **AE1 / AE3**）—— **缺字段 / 空理由 → 判红**。
@@ -2334,6 +2500,7 @@ function stepSharedLayerRedLines() {
   const registryProblems = [
     ...validateExemptionRegistry(COLOR_EXEMPTIONS, 'COLOR_EXEMPTIONS'),
     ...validateExemptionRegistry(SHARED_LAYER_HOST_EXEMPTIONS, 'SHARED_LAYER_HOST_EXEMPTIONS'),
+    ...validateExemptionRegistry(HOST_UI_EXEMPTIONS, 'HOST_UI_EXEMPTIONS'),
   ];
   if (registryProblems.length > 0) {
     return {
@@ -2353,8 +2520,14 @@ function stepSharedLayerRedLines() {
   if (!hostScopes.ok) {
     return { status: 'fail', detail: hostScopes.detail };
   }
+  // ⚠️ **工具端 UI 的豁免表**（第三张）—— 同样的 fail-closed 口径（缺字段 / 空理由 → 判红）。
+  const hostUiScopes = buildExemptionScopes(HOST_UI_EXEMPTIONS, 'HOST_UI_EXEMPTIONS');
+  if (!hostUiScopes.ok) {
+    return { status: 'fail', detail: hostUiScopes.detail };
+  }
   const exemptionScopes = colorScopes.scopes;
   const hostExemptionScopes = hostScopes.scopes;
+  const hostUiExemptionScopes = hostUiScopes.scopes;
 
   const files = API_SCAN_DIRS.flatMap((dir) => collectTsFiles(dir));
   // ⚠️ **色值 / 线宽的扫描范围是共享层全量**（审计 AD4 · P2）—— 含 `@material/tool`。
@@ -2467,6 +2640,61 @@ function stepSharedLayerRedLines() {
     };
   }
 
+  // ── 工具端 UI（宿主侧）：**时钟** + **累加式动画**（依据段 = `AGENTS.md` §9）──
+  // ⚠️ **为什么单独一族**：`tool-web` **本身就是宿主** → `fetch` / 持久化 / 写死色值 /
+  //   宿主判定那几族**对它合法** → **只扫时钟与累加这两族**。
+  const hostUiFiles = HOST_UI_SCAN_DIRS.filter((dir) => existsSync(join(ROOT, dir))).flatMap((dir) =>
+    collectTsFiles(dir),
+  );
+  const hostUiHitMap = new Map();
+  /**
+   * 记一条工具端 UI 的命中（同键只留第一条 —— 审计 O2 的同款去重口径）。
+   *
+   * @param {string} file 相对仓库根的文件路径
+   * @param {number} line 行号（1 起）
+   * @param {{ label: string }} rule 命中的规则
+   * @param {string} context 上下文说明
+   */
+  const addHostUiHit = (file, line, rule, context) => {
+    const key = `${file}:${line}:${rule.label}`;
+    if (!hostUiHitMap.has(key)) hostUiHitMap.set(key, `${file}:${line} ${rule.label}（${context}）`);
+  };
+  for (const file of hostUiFiles) {
+    const raw = readFileSync(join(ROOT, file), 'utf8');
+    const scope = hostUiExemptionScopes.get(file);
+    for (const hit of findHostUiForbiddenHits(raw)) {
+      if (scope !== undefined && isExemptLine(scope, hit.line)) continue;
+      addHostUiHit(file, hit.line, { label: hit.label }, hit.rule);
+    }
+    // ⚠️ **模板插值单独再扫一遍**（审计 N4 的同款理由：模板整段被替换为空 → 插值里的违规看不见；
+    //    **漏报方向比误报方向危险** —— 本项目的老教训）。
+    const templates = [];
+    stripCommentsAndStrings(raw, { collectTemplates: templates });
+    for (const template of templates) {
+      const templateStartLine = raw.slice(0, template.index).split('\n').length;
+      for (const expr of extractTemplateInterpolations(template.text)) {
+        const line = templateStartLine + template.text.slice(0, expr.offset).split('\n').length - 1;
+        const exprCode = stripCommentsAndStrings(expr.text);
+        for (const rule of HOST_UI_FORBIDDEN) {
+          if (!rule.re.test(exprCode)) continue;
+          if (scope !== undefined && isExemptLine(scope, line)) continue;
+          addHostUiHit(file, line, rule, `模板插值：${rule.rule}`);
+        }
+      }
+    }
+  }
+  const hostUiHitList = [...hostUiHitMap.values()];
+  if (hostUiHitList.length > 0) {
+    const shown = hostUiHitList.slice(0, 10).join('、');
+    const more = hostUiHitList.length > 10 ? ` 等共 ${hostUiHitList.length} 处` : '';
+    return {
+      status: 'fail',
+      detail:
+        `工具端 UI 出现「时钟 / 累加」禁令（依据段 = AGENTS.md §9）：${shown}${more} —— ` +
+        '动画状态必须由 t 推导、时钟由宿主注入；确实无法表达时走**登记制豁免**（HOST_UI_EXEMPTIONS）。',
+    };
+  }
+
   // ⚠️ **反例用例自带**（审计 **BM9 · P2**）：宿主判定禁令的判据必须**真的挡住**下面几种写法
   //    → 判据被改弱（哪怕只删掉一条分支）→ **门禁当场变红**（不靠「读文档说通过」）。
   const probeFailures = [];
@@ -2497,6 +2725,36 @@ function stepSharedLayerRedLines() {
     };
   }
 
+  // ⚠️ **反例用例自带**（审计 §0.84 前置清单第 1 条）：工具端 UI 的判据必须**真的挡住**
+  //    「读时钟」与「累加式动画」→ 判据被改弱（哪怕只删掉一条分支）→ **门禁当场变红**。
+  const hostUiProbeFailures = [];
+  for (const probe of HOST_UI_PROBES) {
+    const probeHits = findHostUiForbiddenHits(probe.source);
+    const blocked = probeHits.length > 0;
+    if (blocked !== probe.expectBlocked) {
+      hostUiProbeFailures.push(
+        `${probe.label} 期望${probe.expectBlocked ? '判红' : '放行'}，实际${blocked ? '判红' : '放行'}`,
+      );
+      continue;
+    }
+    if (probe.expectLabel === undefined) continue;
+    const labels = probeHits.map((hit) => hit.label);
+    if (!labels.includes(probe.expectLabel)) {
+      hostUiProbeFailures.push(
+        `${probe.label} 期望由「${probe.expectLabel}」抓住，实际命中：${labels.join('、') || '（无）'}`,
+      );
+    }
+  }
+  if (hostUiProbeFailures.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**反例用例失败**（门禁 ⑬ 的工具端 UI 判据被改弱了）：' + hostUiProbeFailures.join('；') + ' —— ' +
+        '工具端 UI 不许自取时钟（performance.now / Date.now / new Date()）、不许累加式推进动画状态' +
+        '（依据段 = AGENTS.md §9 · 常见陷阱 Checklist → 渲染的前两条）。',
+    };
+  }
+
   const hostRuleCount = SHARED_LAYER_FORBIDDEN.filter((rule) => rule.group === 'host').length;
   const allExemptions = [...COLOR_EXEMPTIONS, ...SHARED_LAYER_HOST_EXEMPTIONS];
   return {
@@ -2507,7 +2765,10 @@ function stepSharedLayerRedLines() {
       `宿主判定禁令 ${hostRuleCount} 条（自带反例用例 ${HOST_DISCRIMINATION_PROBES.length} 条 · 审计 BM9）；` +
       `显式豁免 ${COLOR_EXEMPTIONS.length} 条（色值）+ ${SHARED_LAYER_HOST_EXEMPTIONS.length} 条（宿主判定）` +
       `（范围由登记表明写）：` +
-      `${allExemptions.map((item) => item.file).join('、') || '（无）'}）。`,
+      `${allExemptions.map((item) => item.file).join('、') || '（无）'}）。` +
+      `工具端 UI（宿主侧）未出现「时钟 / 累加」禁令（扫描 ${hostUiFiles.length} 个文件：${HOST_UI_SCAN_DIRS.join('、')}；` +
+      `依据段 = AGENTS.md §9「常见陷阱 Checklist → 渲染」前两条；` +
+      `自带反例用例 ${HOST_UI_PROBES.length} 条；显式豁免 ${HOST_UI_EXEMPTIONS.length} 条）。`,
   };
 }
 
