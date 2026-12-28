@@ -6,8 +6,15 @@
  * 全部收在这里 → **可测**。
  *
  * ⚠️ **必填清单不写在这里**：它由后端给（`GET /api/import-fields` · 唯一真相源 =
- * `tool_api.stages.REVIEW_FIELDS`）→ 本模块**只按传进来的清单**渲染与校验
- * → 「两处各说各话」**不可能**（审计 **BH2** 的同一族病灶）。
+ * `tool_api.stages.REVIEW_FIELDS`）→ 本模块**只按传进来的清单**渲染、校验、
+ * **并拼装请求体**（审计 **BI3** 的整改）→ 「两处各说各话」**不可能**。
+ *
+ * ⚠️ **准确的说法**（审计 **BI3** 订正了计划里那句「漂移不可能」）：
+ * **渲染**与**缺项判定**与**提交**三者**同源于清单** → 后端加一项必填 →
+ * 前端**自动**多一个输入**并自动**提交它 → **不会**出现「填了却不提交」。
+ * **但**：清单项的**形态**目前只有 `text` / `file` 两种 → 派生规则覆盖得住；
+ * **若后端新增第三种形态**（枚举 / 结构）→ 前端**需要**扩展那条派生规则
+ * → 所以「漂移**不可能**」这句**说过头了**，准确说法是「**清单驱动的这三件事不会漂**」。
  */
 
 /** 后端给的「必填来源字段」一项。 */
@@ -45,24 +52,53 @@ export interface ImportFormState {
   readonly stageRotation: number;
 }
 
+/**
+ * **素材登记那一半**的请求体（**字段集合由后端给的清单派生** · 审计 **BI3** · P3）。
+ *
+ * ⚠️ **为什么带索引签名**：后端往清单里加一项必填 → 前端**自动**多一个字段
+ * → 类型**不许**把它挡在门外（否则「自动提交」只在运行期成立、编译期先红）。
+ */
+export interface ImportMaterialPayload {
+  readonly id: string;
+  readonly song: string;
+  readonly artist: string;
+  readonly stage_rotation: number;
+  readonly [key: string]: string | number;
+}
+
 /** 导入请求体（`POST /api/imports`）。 */
 export interface ImportPayload {
   readonly source_kind: SourceKind;
   readonly source: string;
-  readonly material: {
-    readonly id: string;
-    readonly song: string;
-    readonly artist: string;
-    readonly version_type: string;
-    readonly source_url: string;
-    readonly license: string;
-    readonly license_evidence_filename: string;
-    readonly license_evidence_base64: string;
-    readonly reviewer: string;
-    readonly reviewed_at: string;
-    readonly source_captured_at: string;
-    readonly stage_rotation: number;
-  };
+  readonly material: ImportMaterialPayload;
+}
+
+/** **拼装用**的可变素材体（拼完再交给只读的那一份）。 */
+interface MutableImportMaterial {
+  id: string;
+  song: string;
+  artist: string;
+  stage_rotation: number;
+  [key: string]: string | number;
+}
+
+/**
+ * **清单一项**在请求体里的**落点**（**派生规则** · 审计 **BI3** · P3）。
+ *
+ * ⚠️ **规则只有两条**（**不写死字段名**）：
+ * · `text` → **同名字段**（`source_url` → `source_url`）；
+ * · `file` → **两个字段**：`<name>_filename`（文件名）+ `<name>_base64`（内容）。
+ *
+ * ⚠️ **为什么这样就够**：后端加一项必填 → 前端**自动**多一个输入
+ * → **自动**多一个请求体字段 → **自动**提交它 → 不再「填了却不提交」。
+ *
+ * @param field 清单里的一项
+ * @returns 请求体里的字段名
+ */
+export function importFieldPayloadKeys(field: ImportField): readonly string[] {
+  return field.kind === 'file'
+    ? [`${field.name}_filename`, `${field.name}_base64`]
+    : [field.name];
 }
 
 /**
@@ -157,33 +193,49 @@ export function resolveStageRotation(
 }
 
 /**
- * 拼装导入请求体。
+ * 拼装导入请求体（**清单驱动** · 审计 **BI3** · P3）。
  *
- * ⚠️ **字段名逐项照后端**（`MaterialRegister`）→ 不另起一套名字。
+ * ⚠️ **为什么不许写死字段名**（审计 **BI3** 的要害）：旧写法是**逐项写死**的映射
+ * → 后端往 `REVIEW_FIELDS` **加一项**必填 → 前端**渲染**了那个输入框、**也**算进了
+ * 「还没填完」→ 但**请求体里没有它** → 导入被后端**按字段名当场拒**（422）
+ * → 用户「全填了还是导不进」。
+ *
+ * ⚠️ **现在的做法**：**字段集合从清单派生**（规则见 `importFieldPayloadKeys`）
+ * → 后端加一项必填 → 前端**自动**多一个输入**并自动**提交它。
+ *
+ * ⚠️ **仍可能需要扩展的地方**（**说真话**）：清单项的**形态**目前只有
+ * `text` 与 `file` 两种 → 派生规则覆盖得住；**若后端新增第三种形态**
+ * （例如一个枚举 / 一个结构）→ 前端**需要**扩展那条规则 → 「漂移不可能」这句话
+ * **说过头了**（已在计划与方案里改成准确表述）。
  *
  * @param state 表单状态
+ * @param fields **后端给的**必填来源字段清单（`GET /api/import-fields`）
  * @returns 请求体
  */
-export function buildImportPayload(state: ImportFormState): ImportPayload {
+export function buildImportPayload(
+  state: ImportFormState,
+  fields: readonly ImportField[],
+): ImportPayload {
   const values = state.values;
   const text = (name: string): string => (values[name] ?? '').trim();
+  const material: MutableImportMaterial = {
+    id: state.materialId.trim(),
+    song: state.song.trim(),
+    artist: state.artist.trim(),
+    stage_rotation: state.stageRotation,
+  };
+  for (const field of fields) {
+    if (field.kind === 'file') {
+      material[`${field.name}_filename`] = text(field.name);
+      material[`${field.name}_base64`] = state.fileBase64[field.name] ?? '';
+    } else {
+      material[field.name] = text(field.name);
+    }
+  }
   return {
     source_kind: state.sourceKind,
     source: state.source.trim(),
-    material: {
-      id: state.materialId.trim(),
-      song: state.song.trim(),
-      artist: state.artist.trim(),
-      version_type: text('version_type'),
-      source_url: text('source_url'),
-      license: text('license'),
-      license_evidence_filename: text('license_evidence'),
-      license_evidence_base64: state.fileBase64['license_evidence'] ?? '',
-      reviewer: text('reviewer'),
-      reviewed_at: text('reviewed_at'),
-      source_captured_at: text('source_captured_at'),
-      stage_rotation: state.stageRotation,
-    },
+    material,
   };
 }
 

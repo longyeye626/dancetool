@@ -44,6 +44,9 @@ from pipeline.store import (
 
 from .stages import (
     CLEAR_ERROR_SOURCES,
+    CONFLICT_REASON_STAGE_CONFLICT,
+    CONFLICT_REASON_STAGE_TRANSITION_INVALID,
+    CONFLICT_REASON_STATUS_TRANSITION_INVALID,
     EXPORTABLE_MATERIAL_STATUSES,
     JOB_LOG_LEVELS,
     JOB_STATUSES,
@@ -61,7 +64,10 @@ from .stages import (
 __all__ = [
     "CONFLICT_REASON_LEASE_GENERATION_MISMATCH",
     "CONFLICT_REASON_MISSING_CREDENTIAL",
+    "CONFLICT_REASON_STAGE_CONFLICT",
+    "CONFLICT_REASON_STAGE_TRANSITION_INVALID",
     "CONFLICT_REASON_STATUS_CONFLICT",
+    "CONFLICT_REASON_STATUS_TRANSITION_INVALID",
     "CONFLICT_REASON_WRITE_CONFLICT",
     "DuplicateMaterialError",
     "ImportMaterial",
@@ -561,10 +567,14 @@ def _raise_write_conflict(
             reason=CONFLICT_REASON_MISSING_CREDENTIAL,
         )
     if stage is not None and latest["stage"] != current["stage"]:
+        # ⚠️ **拒因码 = `stage_conflict`**（审计 **BI2** · P3）：stage 类的 409
+        # 以前**一个码都没有** → 前端只能按**中文措辞**分流「别人改过」与「你写错了」
+        # → 措辞打磨还会让守门变脆 → 现在**机器可读**（与 status 族的码**分开**）。
         raise StageTransitionError(
             f"并发冲突：作业 {job_id} 的 stage 已被别的写者改动"
             f"（本次期望的旧 stage = {current['stage']!r}）→ 本次回写被拒"
-            "（审计 BA4：并发回退必须被拒，不许静默覆盖）"
+            "（审计 BA4：并发回退必须被拒，不许静默覆盖）",
+            reason=CONFLICT_REASON_STAGE_CONFLICT,
         )
     if status is not None and expected_status is not None and latest["status"] != expected_status:
         raise JobConflictError(

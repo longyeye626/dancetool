@@ -37,6 +37,93 @@ from typing import Final
 __all__ = ["SCHEMA", "connect", "init_db", "session"]
 
 
+class OutdatedDatabaseError(RuntimeError):
+    """**库结构过旧**（缺列）→ **当场拒**并说清怎么办（审计 **BI6** · P3）。
+
+    ⚠️ **为什么要有它**：本项目**没有迁移机制**（加列 = 旧库必须重建）→
+    旧写法让 `sqlite3.OperationalError` **未捕获** → HTTP **500** + 一句
+    「table materials has no column named artist」（**用户看不懂**）。
+    → 现在在**建库时**就发现「这个库是旧的」→ **明确报错 + 明确出路**。
+    """
+
+
+#: **每张表应有的列**（**缺一列 = 库结构过旧** → 重建）。
+#:
+#: ⚠️ **为什么显式写一份**：本项目**没有迁移机制** → 「库够不够新」只能靠
+#: 「列齐不齐」判断 → 而**列的清单**必须是**可核对**的一份。
+#: ⚠️ **不许与 `SCHEMA` 漂移**：守门断言拿**新建的库**逐表比对（少一列 / 多一列都红）
+#: → 有人给 `SCHEMA` 加了列却忘了改这里 → **守门立刻红**。
+_EXPECTED_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
+    "jobs": (
+        "id",
+        "title",
+        "source_kind",
+        "source",
+        "queue",
+        "status",
+        "stage",
+        "progress",
+        "error",
+        "out_dir",
+        "material_id",
+        "created_at",
+        "updated_at",
+        "lease_epoch",
+    ),
+    "materials": (
+        "id",
+        "song",
+        "artist",
+        "version_type",
+        "status",
+        "path",
+        "source_url",
+        "license",
+        "license_evidence",
+        "reviewer",
+        "reviewed_at",
+        "source_kind",
+        "source_captured_at",
+        "stage_rotation",
+        "created_at",
+        "updated_at",
+        "published_at",
+    ),
+    "requests": (
+        "id",
+        "song",
+        "requester",
+        "source_channel",
+        "status",
+        "material_id",
+        "created_at",
+        "notified_at",
+    ),
+    "settings": ("key", "value"),
+    "job_logs": ("id", "job_id", "stage", "level", "message", "created_at"),
+}
+
+
+def _assert_columns_are_current(connection: sqlite3.Connection, db_path: Path) -> None:
+    """断言库里的**列**与当前版本一致（缺列 = **库结构过旧** → 重建）。
+
+    :param connection: 数据库连接
+    :param db_path: 库文件路径（写进报错里 → 用户知道该删哪个文件）
+    :raises OutdatedDatabaseError: 某张表**缺列**时
+    """
+    for table, expected in _EXPECTED_COLUMNS.items():
+        rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+        actual = {str(row["name"]) for row in rows}
+        missing = [column for column in expected if column not in actual]
+        if missing:
+            raise OutdatedDatabaseError(
+                f"库结构过旧：{db_path} 的表 {table} **缺列** {missing}"
+                "（本项目**没有迁移机制** → 加列即要求重建）"
+                f"→ 请**重建库**：删掉 {db_path} 后重启服务"
+                "（旧库里的素材**需要重新登记**）"
+            )
+
+
 def _in_clause(column: str, values: tuple[str, ...]) -> str:
     """生成一段 CHECK 约束的取值列表。
 
@@ -181,12 +268,19 @@ def session(db_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Path) -> None:
-    """建库 / 建表（**幂等**）。
+    """建库 / 建表（**幂等**）+ **检查列齐不齐**（审计 **BI6** · P3）。
+
+    ⚠️ **为什么要检查**：`CREATE TABLE IF NOT EXISTS` 对**已存在的表**是**空操作**
+    → 旧库**永远**缺新加的列 → 写库时抛**未捕获**的 `sqlite3.OperationalError`
+    → HTTP **500** + 一句用户看不懂的 sqlite 原文 → 现在**建库时**就**明确报错**
+    （「库结构过旧 → 请重建」）→ **响亮**且**给出路**。
 
     :param db_path: 库文件路径
+    :raises OutdatedDatabaseError: 库结构**过旧**（缺列）时
     """
     connection = connect(db_path)
     try:
         connection.executescript(SCHEMA)
+        _assert_columns_are_current(connection, db_path)
     finally:
         connection.close()

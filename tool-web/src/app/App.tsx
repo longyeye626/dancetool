@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   cancelJob,
   createExportJob,
+  listExportableMaterialStatuses,
   listJobs,
   listMaterials,
   retryJob,
@@ -42,15 +43,22 @@ function messageOf(cause: unknown): string {
 export function App() {
   const [jobs, setJobs] = useState<readonly Job[]>([]);
   const [materials, setMaterials] = useState<readonly Material[]>([]);
+  // ⚠️ **可导出状态集合 = 后端那一份**（审计 **BI5** · P3）：前端**不许**自带一份。
+  const [exportableStatuses, setExportableStatuses] = useState<readonly string[]>([]);
   const [collapsed, setCollapsed] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
-      const [nextJobs, nextMaterials] = await Promise.all([listJobs(), listMaterials()]);
+      const [nextJobs, nextMaterials, nextExportable] = await Promise.all([
+        listJobs(),
+        listMaterials(),
+        listExportableMaterialStatuses(),
+      ]);
       setJobs(nextJobs);
       setMaterials(nextMaterials);
+      setExportableStatuses(nextExportable);
     } catch (cause) {
       setError(messageOf(cause));
     }
@@ -116,6 +124,7 @@ export function App() {
 
       <MaterialLibrary
         materials={materials}
+        exportableStatuses={exportableStatuses}
         onExport={(material) => {
           void onExport(material);
         }}

@@ -126,7 +126,9 @@ export function ImportDialog({ onClose, onImported }: Props) {
     };
     setBusy(true);
     try {
-      await importMaterial(buildImportPayload(state));
+      // ⚠️ **清单要传进去**（审计 **BI3**）：请求体的字段集合**从清单派生**
+      // → 后端加一项必填 → 这里**自动**多提交一项（不写死字段名）。
+      await importMaterial(buildImportPayload(state, fields));
       onImported();
     } catch (cause) {
       setError(messageOf(cause));
@@ -145,8 +147,8 @@ export function ImportDialog({ onClose, onImported }: Props) {
           </button>
         </div>
         <p className="dialog__hint">
-          一次导入 = 登记素材（来源记录 + 机位）+ 建一条推理作业。**来源字段全部必填**
-          （今天不记，两年后补不上）。
+          一次导入 = 登记素材（来源记录 + 机位）+ 建一条推理作业。
+          <strong>来源字段全部必填</strong>（今天不记，两年后补不上）。
         </p>
 
         {error ? <div className="app__error">{error}</div> : null}

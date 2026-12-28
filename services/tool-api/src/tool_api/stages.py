@@ -32,6 +32,9 @@ from typing import Any, Final
 
 __all__ = [
     "CLEAR_ERROR_SOURCES",
+    "CONFLICT_REASON_STAGE_CONFLICT",
+    "CONFLICT_REASON_STAGE_TRANSITION_INVALID",
+    "CONFLICT_REASON_STATUS_TRANSITION_INVALID",
     "EXPORTABLE_MATERIAL_STATUSES",
     "JOB_LOG_LEVELS",
     "JOB_STATUSES",
@@ -52,6 +55,22 @@ __all__ = [
     "next_stage",
     "stage_index",
 ]
+
+#: **stage 类冲突的机器可读拒因码**（审计 **BI2** · P3 · **守门断言的锚点**）。
+#:
+#: ⚠️ **为什么 stage 类也要有码**：冲突有两类，**语义不同** → 前端必须能**分流**：
+#: · `stage_conflict` = **别人改过这条作业的 stage**（并发写者的冲突）；
+#: · `stage_transition_invalid` = **你写错了阶段**（跳级 / 回退）。
+#: → 两类都曾是「409 + 一句中文」→ 前端只能按**措辞**分流（措辞不进断言 → 守门脆）。
+#:
+#: ⚠️ **码与状态码必须一一对应**：stage 族的码**不许**与 status 族的码重合
+#: → 否则「这是别人改过」与「这是你写错了」在前端**分不开**
+#: （守门见 `tests/test_conflict_codes.py`）。
+CONFLICT_REASON_STAGE_CONFLICT: Final[str] = "stage_conflict"
+#: **stage 的迁移不合法**（跳级 / 回退）—— **调用方自己写错了**。
+CONFLICT_REASON_STAGE_TRANSITION_INVALID: Final[str] = "stage_transition_invalid"
+#: **`jobs.status` 的迁移不合法**（把终态覆盖成别的状态）—— 与 stage 族**分开**。
+CONFLICT_REASON_STATUS_TRANSITION_INVALID: Final[str] = "status_transition_invalid"
 
 #: `jobs.queue` 的取值机（**两条轨**）。
 QUEUES: Final[tuple[str, ...]] = ("inference", "export")
@@ -163,7 +182,26 @@ MATERIAL_STATUSES: Final[tuple[str, ...]] = (
 
 
 class StageTransitionError(ValueError):
-    """**stage 跳级 / 回退** → 拒绝（不静默改写）。"""
+    """**stage 跳级 / 回退 / 并发冲突** → 拒绝（不静默改写）。
+
+    ⚠️ **`reason` = 拒因的机器可读码**（审计 **BI2** · P3）：它让「**别人改过**这条作业」
+    与「**你写错了阶段**」这两类拒因**可区分** → 守门断言与前端都**按码判**
+    （**不锁中文措辞**）→ 与 `JobConflictError.reason` **同款**。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = CONFLICT_REASON_STAGE_TRANSITION_INVALID,
+    ) -> None:
+        """建一条 stage 拒因。
+
+        :param message: 诊断正文（**给人看** · 措辞可以改）
+        :param reason: **拒因码**（**给机器看** · 守门断言打它）
+        """
+        super().__init__(message)
+        self.reason = reason
 
 
 class JobStatusTransitionError(RuntimeError):
@@ -172,7 +210,24 @@ class JobStatusTransitionError(RuntimeError):
     ⚠️ **谁抛它**：`repository.update_job` 的**单调状态机**（`assert_status_transition`）。
     典型场景 = 把**终态**（`done` / `failed` / `canceled`）覆盖成别的状态
     → **取消被静默改写** = 用户点的是「取消」、界面上却显示「已完成」（**不报错**）。
+
+    ⚠️ **`reason` = 拒因的机器可读码**（审计 **BI2** · P3）：它让 status 族的拒因
+    **可区分**（陈旧回写 / 迁移非法 / 租约易主 / 缺凭据）→ 前端据此**分流**。
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = CONFLICT_REASON_STATUS_TRANSITION_INVALID,
+    ) -> None:
+        """建一条 status 拒因。
+
+        :param message: 诊断正文（**给人看** · 措辞可以改）
+        :param reason: **拒因码**（**给机器看** · 守门断言打它）
+        """
+        super().__init__(message)
+        self.reason = reason
 
 
 class UnknownLicenseError(ValueError):

@@ -9,10 +9,19 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canExport,
   filterMaterials,
   sortByUpdatedAt,
   type MaterialRow,
 } from '../src/app/materialList';
+
+/**
+ * **后端给的**可导出状态集合（唯一真相源 = 后端 · 审计 **BI5**）。
+ *
+ * ⚠️ **这里抄一份只是「测试样本」**：运行期前端**从端点取**（不自带清单）
+ * → 这份样本的作用是**证明判定逻辑是集合驱动的**（换个集合 → 结论跟着变）。
+ */
+const EXPORTABLE: readonly string[] = ['reviewed', 'exported'];
 
 const ROWS: readonly MaterialRow[] = [
   {
@@ -96,5 +105,30 @@ describe('素材库的排序（最近更新在前）', () => {
     const original = [...ROWS];
     sortByUpdatedAt(ROWS);
     expect(ROWS).toEqual(original);
+  });
+});
+
+describe('「导出」按钮的可用条件（**集合驱动** · 审计 BI5）', () => {
+  it('状态在**后端给的集合**里 → 可导出', () => {
+    expect(canExport('reviewed', EXPORTABLE)).toBe(true);
+  });
+
+  it('「已导出」的素材**也**可导出（审计 BI5 抓到的那处界面比后端严）', () => {
+    expect(canExport('exported', EXPORTABLE)).toBe(true);
+  });
+
+  it('不在集合里 → 不可导出', () => {
+    expect(canExport('draft', EXPORTABLE)).toBe(false);
+    expect(canExport('published', EXPORTABLE)).toBe(false);
+    expect(canExport('taken_down', EXPORTABLE)).toBe(false);
+  });
+
+  it('**换个集合结论跟着换**（判定不许写死某个状态名）', () => {
+    expect(canExport('reviewed', ['draft'])).toBe(false);
+    expect(canExport('draft', ['draft'])).toBe(true);
+  });
+
+  it('集合为空 → 一个都不可导出（**不许**默认放行）', () => {
+    expect(canExport('reviewed', [])).toBe(false);
   });
 });

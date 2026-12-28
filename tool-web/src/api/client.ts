@@ -129,6 +129,19 @@ export function listStageRotationPresets(): Promise<StageRotationPreset[]> {
 }
 
 /**
+ * 取**允许导出（建导出作业）的素材状态**（唯一真相源 = 后端）。
+ *
+ * ⚠️ **为什么前端不许自带一份**（审计 **BI5** · P3）：前端原来把「导出」按钮
+ * 钉死在 `status === 'reviewed'` → **比后端窄**（后端还许 `exported`）
+ * → 「两处各说各话」→ 现在**从后端取**。
+ *
+ * @returns 状态名列表
+ */
+export function listExportableMaterialStatuses(): Promise<string[]> {
+  return request<string[]>('/api/material-exportable-statuses');
+}
+
+/**
  * 导入（**一次登记素材 + 建一条作业**）。
  *
  * @param body 请求体

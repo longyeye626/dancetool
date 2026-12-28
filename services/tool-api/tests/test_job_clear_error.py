@@ -20,16 +20,46 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from fastapi.testclient import TestClient
 from tool_api import db, repository
+from tool_api.models import JobClearErrorRequest
 from tool_api.repository import claim_next_job, clear_job_error, create_job, update_job
+from tool_api.stages import CLEAR_ERROR_SOURCES, JOB_STATUSES
 
 #: 固定时间戳。
 NOW: str = "2026-12-27T12:00:00+00:00"
 #: 稍晚的时刻。
 LATER: str = "2026-12-27T12:10:00+00:00"
+
+#: **「人工清错」的起点白名单**（**实施方定的口径** · 审计 **BG1** · P3）。
+#:
+#: ⚠️ **为什么写在测试里**：守门要**对集合本身守**（审计 **BI7**）
+#: → 「白名单该是什么」是一条**独立的口径** → 不能从被测代码里**现取**
+#: （现取 = 恒真断言 = 守门收窄）。
+EXPECTED_CLEAR_ERROR_SOURCES: tuple[str, ...] = ("failed",)
+
+
+def _parametrized_refused_states() -> tuple[str, ...]:
+    """取出「非失败态被拒」那条用例的**参数集**（审计 **BI7**）。
+
+    ⚠️ **为什么用「标记自省」而不是「收集结果」**（照 **BG2** 的做法）：收集结果依赖
+    pytest 的收集与筛选（只跑一条时**收集不到** → **假红**）→ 标记是**函数自身**的属性
+    → 与「跑哪几条」无关 → **只跑这一条**也能判红。
+
+    :returns: 参数集（被拒的状态名）
+    """
+    marks = [
+        mark
+        for mark in test_clearing_the_error_from_a_state_that_is_not_a_failure_is_refused.pytestmark
+        if mark.name == "parametrize"
+    ]
+    assert marks, "非失败态被拒的用例必须带 parametrize 标记（审计 BI7）"
+    values = marks[0].args[1]
+    assert isinstance(values, list | tuple), "parametrize 的参数集必须是序列"
+    return tuple(str(value) for value in values)
 
 
 def _seed_job(db_path: Path, job_id: str = "job_clear") -> None:
@@ -119,10 +149,24 @@ def test_clearing_the_error_of_a_failed_job_keeps_the_status_and_bumps_the_gener
     assert cleared["updated_at"] == LATER, "人工清错必须刷新 updated_at"
 
 
-def test_clearing_the_error_from_a_state_that_is_not_a_failure_is_refused(tmp_path: Path) -> None:
-    """**人工清错只许从 `failed` 出发**（拒绝型 · 审计 **BG1** · P3）。
+@pytest.mark.parametrize(
+    "expected_status",
+    [status for status in JOB_STATUSES if status not in EXPECTED_CLEAR_ERROR_SOURCES],
+)
+def test_clearing_the_error_from_a_state_that_is_not_a_failure_is_refused(
+    tmp_path: Path,
+    expected_status: str,
+) -> None:
+    """**人工清错只许从 `failed` 出发**（拒绝型 · 审计 **BG1** / **BI7** · P3）。
 
-    ⚠️ **反例**：把 `CLEAR_ERROR_SOURCES` 放宽到含 `canceled` / `queued`
+    ⚠️ **为什么逐个状态来**（审计 **BI7** 的要害）：旧写法**只**抽了 `queued` 一个
+    代表 → 把白名单**放宽**（例如加上 `done`）→ **全仓仍全绿** → 那条防线**没有反例**
+    → 将来谁把它改宽了**没有任何守门会红**。
+
+    ⚠️ **参数集 = 「取值机里除白名单以外的全部状态」**（**照 BG2「对集合本身守」的做法**）
+    → **少一个状态没查** → 下面那条「参数集恰好覆盖」的断言**红**。
+
+    ⚠️ **反例**：把 `CLEAR_ERROR_SOURCES` 放宽到含 `done` / `canceled` / `queued`
     → 「清错」变成一个**通用改作业**的后门 → 本用例**红**。
     """
     db_path = tmp_path / "tool.db"
@@ -134,13 +178,46 @@ def test_clearing_the_error_from_a_state_that_is_not_a_failure_is_refused(tmp_pa
     assert before is not None
 
     with db.session(db_path) as conn, pytest.raises(ValueError, match="failed"):
-        clear_job_error(conn, "job_clear", expected_status="queued", now=LATER)
+        clear_job_error(conn, "job_clear", expected_status=expected_status, now=LATER)
 
     with db.session(db_path) as conn:
         after = repository.get_job(conn, "job_clear")
     assert after is not None
     assert after["error"] is None
     assert after["status"] == "queued"
+
+
+def test_the_clear_error_source_whitelist_is_exactly_the_failed_state() -> None:
+    """**「人工清错」的起点白名单**必须**恰好**是 `failed`（审计 **BI7** · P3）。
+
+    ⚠️ **为什么要「对集合本身守」**：只断言「`queued` 被拒」→ 白名单**放宽**没人管
+    → 「清错」能作用在**非失败**的作业上 → 它会**擦掉失败原因**并**递增租约世代**
+    → 正在跑的作业的持有者**下一次回写被拒** → 作业**假失败**（**界面与事实不符**）。
+
+    ⚠️ **三道断言**：
+    ① **白名单本身** = `("failed",)`（**不多不少**）；
+    ② **拒绝型用例的参数集**恰好覆盖「取值机里除白名单以外的全部状态」（**少一个就红**）；
+    ③ **API 层的取值**（`Literal`）与**库层的白名单**一致（**两处不许各写一份**）。
+
+    ⚠️ **反例（审计方的 RG3）**：把 `CLEAR_ERROR_SOURCES` 放宽到含 `done`
+    → ① **红**（白名单变了）→ ② **红**（`done` 现在不再被拒）。
+    """
+    assert CLEAR_ERROR_SOURCES == EXPECTED_CLEAR_ERROR_SOURCES, (
+        "「人工清错」的起点白名单必须恰好是 ('failed',)（不多不少 · 审计 BI7）"
+        f"，实际是 {CLEAR_ERROR_SOURCES}"
+    )
+
+    parametrized = _parametrized_refused_states()
+    assert set(parametrized) == set(JOB_STATUSES) - set(EXPECTED_CLEAR_ERROR_SOURCES), (
+        "拒绝型用例必须逐个覆盖取值机里除白名单以外的全部状态（少一个就红 · 审计 BI7）"
+        f"，实际参数集 = {parametrized}"
+    )
+
+    allowed = get_args(JobClearErrorRequest.model_fields["expected_status"].annotation)
+    assert set(allowed) == set(CLEAR_ERROR_SOURCES), (
+        "API 层的取值与库层的白名单必须一致（两处不许各写一份 · 审计 BI7）"
+        f"，API = {allowed} / 库层 = {CLEAR_ERROR_SOURCES}"
+    )
 
 
 def test_clearing_the_error_with_a_stale_expected_status_is_refused(tmp_path: Path) -> None:

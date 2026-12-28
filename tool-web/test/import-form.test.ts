@@ -17,6 +17,7 @@ import {
   base64FromBytes,
   buildImportPayload,
   composeMaterialId,
+  importFieldPayloadKeys,
   isAsciiFilename,
   missingRequiredFields,
   resolveStageRotation,
@@ -148,7 +149,7 @@ describe('导入请求体（字段名逐项照后端）', () => {
       fileBase64: { license_evidence: 'YXV0aA==' },
       stageRotation: Math.PI / 2,
     };
-    const payload = buildImportPayload(state);
+    const payload = buildImportPayload(state, FIELDS);
     expect(payload.source_kind).toBe('url');
     expect(payload.source).toBe('https://example.com/clip');
     expect(payload.material.id).toBe('newjeans__fancam__edit01');
@@ -166,16 +167,19 @@ describe('导入请求体（字段名逐项照后端）', () => {
   });
 
   it('缺字段 → **空串**（由后端当场拒 · 前端不偷偷补默认值）', () => {
-    const payload = buildImportPayload({
-      sourceKind: 'local',
-      source: '',
-      materialId: '',
-      song: '',
-      artist: '',
-      values: {},
-      fileBase64: {},
-      stageRotation: 0,
-    });
+    const payload = buildImportPayload(
+      {
+        sourceKind: 'local',
+        source: '',
+        materialId: '',
+        song: '',
+        artist: '',
+        values: {},
+        fileBase64: {},
+        stageRotation: 0,
+      },
+      FIELDS,
+    );
     expect(payload.material.source_url).toBe('');
     expect(payload.material.license_evidence_base64).toBe('');
   });
@@ -204,5 +208,72 @@ describe('字节 → base64（凭证实体走这条）', () => {
 
   it('空 → 空串', () => {
     expect(base64FromBytes(new Uint8Array())).toBe('');
+  });
+});
+
+describe('请求体的字段集合**从清单派生**（审计 BI3）', () => {
+  const STATE: ImportFormState = {
+    sourceKind: 'url',
+    source: 'https://example.com/clip',
+    materialId: 'newjeans__fancam__edit01',
+    song: 'NewJeans',
+    artist: 'NewJeans',
+    values: FILLED,
+    fileBase64: { license_evidence: 'YXV0aA==' },
+    stageRotation: 0,
+  };
+
+  it('清单里的**每一项**都在请求体里有落点（逐项）', () => {
+    const payload = buildImportPayload(STATE, FIELDS);
+    for (const field of FIELDS) {
+      for (const key of importFieldPayloadKeys(field)) {
+        expect(payload.material[key]).toBeDefined();
+      }
+    }
+  });
+
+  it('后端**加一项必填** → 请求体**自动**多出那一项（不许写死字段名）', () => {
+    const extended: readonly ImportField[] = [
+      ...FIELDS,
+      { name: 'brand_new_field', label: '新的一项', kind: 'text', required: true },
+    ];
+    const payload = buildImportPayload(
+      { ...STATE, values: { ...FILLED, brand_new_field: '新填的值' } },
+      extended,
+    );
+    expect(payload.material.brand_new_field).toBe('新填的值');
+  });
+
+  it('后端**加一项文件** → 请求体**自动**多出「文件名 + 内容」两个字段', () => {
+    const extended: readonly ImportField[] = [
+      ...FIELDS,
+      { name: 'extra_evidence', label: '另一份凭证', kind: 'file', required: true },
+    ];
+    const payload = buildImportPayload(
+      {
+        ...STATE,
+        values: { ...FILLED, extra_evidence: 'extra.eml' },
+        fileBase64: { license_evidence: 'YXV0aA==', extra_evidence: 'ZXh0cmE=' },
+      },
+      extended,
+    );
+    expect(payload.material.extra_evidence_filename).toBe('extra.eml');
+    expect(payload.material.extra_evidence_base64).toBe('ZXh0cmE=');
+  });
+
+  it('**清单里没有的字段**不进请求体（前端不许自作主张多发）', () => {
+    const narrowed: readonly ImportField[] = FIELDS.filter((f) => f.name !== 'reviewer');
+    const payload = buildImportPayload(STATE, narrowed);
+    expect(payload.material.reviewer).toBeUndefined();
+  });
+
+  it('文件项的落点 = **两个字段**（文件名 + base64）', () => {
+    expect(importFieldPayloadKeys({ name: 'license_evidence', label: '凭证', kind: 'file', required: true })).toEqual([
+      'license_evidence_filename',
+      'license_evidence_base64',
+    ]);
+    expect(importFieldPayloadKeys({ name: 'reviewer', label: '审核人', kind: 'text', required: true })).toEqual([
+      'reviewer',
+    ]);
   });
 });

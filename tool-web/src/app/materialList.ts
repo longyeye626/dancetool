@@ -55,6 +55,23 @@ export function filterMaterials(
 }
 
 /**
+ * 某条素材**能不能建导出作业**（**按后端给的状态集合**判断）。
+ *
+ * ⚠️ **集合是参数**（审计 **BI5** · P3）：前端**不许**自带一份状态清单
+ * → 「导出」按钮的可用条件**只有后端那一份** → 「两处各说各话」**不可能**。
+ *
+ * @param status 素材的状态
+ * @param exportableStatuses **后端给的**可导出状态集合
+ * @returns 能不能导出
+ */
+export function canExport(
+  status: string,
+  exportableStatuses: readonly string[],
+): boolean {
+  return exportableStatuses.includes(status);
+}
+
+/**
  * 按**最近更新**排序（新的在前）。
  *
  * ⚠️ **同刻的按 id 兜底**（时间戳只到秒 → 同秒很多条）→ 排序**稳定且确定**

@@ -7,10 +7,12 @@
 import { useMemo, useState } from 'react';
 
 import type { Material } from '../api/client';
-import { filterMaterials, sortByUpdatedAt, type MaterialFilter } from './materialList';
+import { canExport, filterMaterials, sortByUpdatedAt, type MaterialFilter } from './materialList';
 
 interface Props {
   readonly materials: readonly Material[];
+  /** **后端给的**可导出状态集合（唯一真相源 = 后端 · 审计 **BI5**）。 */
+  readonly exportableStatuses: readonly string[];
   readonly onExport: (material: Material) => void;
 }
 
@@ -20,7 +22,7 @@ interface Props {
  * @param props 组件属性
  * @returns 组件
  */
-export function MaterialLibrary({ materials, onExport }: Props) {
+export function MaterialLibrary({ materials, exportableStatuses, onExport }: Props) {
   const [status, setStatus] = useState('');
   const [versionType, setVersionType] = useState('');
   const [query, setQuery] = useState('');
@@ -124,7 +126,9 @@ export function MaterialLibrary({ materials, onExport }: Props) {
                     <button
                       type="button"
                       className="button"
-                      disabled={!material || material.status !== 'reviewed'}
+                      // ⚠️ **可导出状态集合 = 后端那一份**（审计 **BI5** · P3）：
+                      // 前端**不许**自带一份（原来写死 `reviewed` → 比后端窄）。
+                      disabled={!material || !canExport(material.status, exportableStatuses)}
                       onClick={() => {
                         if (material) {
                           onExport(material);

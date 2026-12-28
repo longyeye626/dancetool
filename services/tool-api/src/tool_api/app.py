@@ -54,6 +54,7 @@ from .models import (
     TakedownResult,
 )
 from .stages import (
+    EXPORTABLE_MATERIAL_STATUSES,
     REVIEW_FIELD_KINDS,
     REVIEW_FIELD_LABELS,
     REVIEW_FIELDS,
@@ -113,12 +114,22 @@ def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, UnknownLicenseError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, StageTransitionError):
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        # ⚠️ **stage 类冲突也要带机器可读的拒因码**（审计 **BI2** · P3）：
+        # 以前 stage 类 409 **一个码都没有** → 前端只能按**中文措辞**分流
+        # （「别人改过」与「你写错了阶段」分不开）→ 现在打**码**（**不锁措辞**）。
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"[{exc.reason}] {exc}",
+        )
     if isinstance(exc, JobStatusTransitionError):
         # ⚠️ **status 迁移不合法也要有语义**（审计 **BD1** · P2）：
         # 「把终态（done / failed / canceled）覆盖成别的状态」被拒
         # → **409**（**不是** 500 · **不是**静默覆盖）。
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        # ⚠️ **也带机器可读的拒因码**（审计 **BI2** · P3 · 与 stage 族**分开**）。
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"[{exc.reason}] {exc}",
+        )
     if isinstance(exc, repository.JobConflictError):
         # ⚠️ **并发冲突也要有语义**（审计 **BC1** / **BD1** · P2）：「拿陈旧 status 回写」被拒
         # → **409**（**不是** 500 · **不是**静默覆盖）。
@@ -131,6 +142,21 @@ def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, sqlite3.IntegrityError):
         # ⚠️ **同类冲突要有语义**（审计 **BA3**）：id 撞了 → **409**，**不是** 500。
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, sqlite3.OperationalError):
+        # ⚠️ **库结构过旧 → 给一句**人话**（审计 **BI6** · P3）：
+        # 旧写法让 `sqlite3.OperationalError` **未捕获** → HTTP **500** + 一句
+        # 「table materials has no column named artist」（**用户看不懂**）。
+        # → 现在把**原因**与**怎么办**一起说出来（**状态码仍是 500**：这是**服务端**
+        # 的数据问题，**不是**调用方的请求问题）。
+        return HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                f"库结构与当前版本不符（{exc}）"
+                "→ 本项目**没有迁移机制** → 请**重建库**"
+                "（删掉 workspace/tool.db 后重启服务；"
+                "旧库里的素材**需要重新登记**）"
+            ),
+        )
     if isinstance(exc, ValueError):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if isinstance(exc, InvalidIdentifierError | NonAsciiFilenameError):
@@ -269,6 +295,17 @@ def create_app(
             }
             for name in REVIEW_FIELDS
         ]
+
+    @app.get("/api/material-exportable-statuses", response_model=list[str])
+    def list_exportable_material_statuses() -> list[str]:
+        """**允许导出（建导出作业）的素材状态**
+        （**唯一真相源 = `stages.EXPORTABLE_MATERIAL_STATUSES`**）。
+
+        ⚠️ **为什么前端不许自带一份**（审计 **BI5** · P3）：前端原来把「导出」按钮
+        钉死在 `status === 'reviewed'` → **比后端窄**（后端还许 `exported`）
+        → 「两处各说各话」→ 现在前端**从这一端点取** → **一份真相源**。
+        """
+        return list(EXPORTABLE_MATERIAL_STATUSES)
 
     @app.get("/api/stage-rotation-presets", response_model=list[StageRotationPresetOut])
     def list_stage_rotation_presets() -> list[dict[str, Any]]:
@@ -577,4 +614,11 @@ def run(settings: Settings | None = None) -> None:
     resolved = settings if settings is not None else Settings(workspace_root=Path("workspace"))
     import uvicorn
 
-    uvicorn.run(create_app(resolved), host=resolved.host, port=resolved.port)
+    try:
+        app = create_app(resolved)
+    except db.OutdatedDatabaseError as exc:
+        # ⚠️ **旧库 → 启动即拒**（审计 **BI6** · P3）：不是「跑起来之后每个写操作
+        # 报一句 sqlite 原文」→ 而是**启动时**就说清「库过旧 · 请重建」。
+        raise SystemExit(f"启动失败：{exc}") from exc
+
+    uvicorn.run(app, host=resolved.host, port=resolved.port)
