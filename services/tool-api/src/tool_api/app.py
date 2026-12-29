@@ -38,6 +38,7 @@ from .models import (
     BatchTakedown,
     CandidateDecisionIn,
     CandidateDecisionOut,
+    CandidateEditKeysOut,
     CandidateKindOut,
     CandidateListOut,
     ContentKindOut,
@@ -873,6 +874,20 @@ def create_app(
         """
         return [{"key": key, "label": label} for key, label in candidates.candidate_kinds()]
 
+    @app.get("/api/candidates/edit-keys", response_model=list[CandidateEditKeysOut])
+    def list_candidate_edit_keys() -> list[dict[str, Any]]:
+        """**每个候选类别支持哪些改稿键**（唯一真相源 = 后端 · 审计 **CA1 · P3**）。
+
+        ⚠️ **为什么要有这个出口**：后端**按类别限制**可改的键 → 前端**不知道**
+        → 界面上给出的操作**必被 422 拒**（例：给 8 拍组填「备注」）
+        → 另一头「8 拍组改 `end`」在界面上**根本不可达**。
+        → 现在把**这份清单给出去** → 前端**从它派生**要渲染哪些字段
+        → **前端不许自带一份**（自带 = 两处各说各话 · **不报错**）。
+        """
+        return [
+            {"kind": kind, "keys": list(keys)} for kind, keys in candidates.candidate_edit_keys()
+        ]
+
     @app.get("/api/materials/{material_id}/candidates", response_model=CandidateListOut)
     def list_material_candidates(material_id: str, request: Request) -> dict[str, Any]:
         """**列这条素材的候选**（待处理 / 已接受 / 已拒绝）。
@@ -909,7 +924,9 @@ def create_app(
         ⚠️ **写回落点按类别分别对待**（**不许一刀切**）：
         `formation_change` → `choreo.formation_events[]` ·
         `facing_block` → `annotations.cues[]`（⚠️ **不是** sections）·
-        `eight_count` → `beats.eight_counts[]`（**先查**写回允许集里有没有 `beats`）·
+        `eight_count` → `beats.eight_counts[]`
+        （**先查**写回允许集里有没有 **`eight_counts`** —— 守卫查的键 = 真正写回的键 ·
+        审计 **BZ6**）·
         `low_confidence` → **没有**写回落点（**只标记已处理**）。
 
         ⚠️ **候选不许自动变成正式标注**（`AGENTS.md` §7.2）→ 这里是**人的动作**。

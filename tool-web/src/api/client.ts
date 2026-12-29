@@ -815,6 +815,32 @@ export function listCandidateKinds(): Promise<CandidateKindOption[]> {
 }
 
 /**
+ * **某个候选类别支持的改稿键**（后端给的清单 · 唯一真相源 · 审计 **CA1 · P3**）。
+ *
+ * ⚠️ **前端不许自带一份**：自带 = **两处各说各话** → 界面能填、后端**当场拒**
+ * （422 `candidate_edit_not_supported` · **不报错**地失败）。
+ */
+export interface CandidateEditKeys {
+  /** 类别的键（**机器可读**）。 */
+  readonly kind: string;
+  /** 该类别支持的改稿键（`start` / `end` / `note` 的子集）。 */
+  readonly keys: readonly string[];
+}
+
+/**
+ * 取**每个候选类别支持哪些改稿键**（唯一真相源 = 后端 · 审计 **CA1 · P3**）。
+ *
+ * ⚠️ **为什么必须有它**：后端**按类别限制**可改的键 → 前端不知道
+ * → 界面上给出的操作**必被 422 拒**（例：给 8 拍组填「备注」）
+ * → 另一头「8 拍组改 `end`」在界面上**根本不可达**。
+ *
+ * @returns 改稿键清单
+ */
+export function listCandidateEditKeys(): Promise<CandidateEditKeys[]> {
+  return request<CandidateEditKeys[]>('/api/candidates/edit-keys');
+}
+
+/**
  * 取**这条素材的候选**（待处理 / 已接受 / 已拒绝）。
  *
  * ⚠️ **路径由后端按素材 id 推导**（客户端**不能**指定路径）。

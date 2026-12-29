@@ -23,6 +23,7 @@ import {
 import {
   ApiError,
   decideMaterialCandidate,
+  listCandidateEditKeys,
   listCandidateKinds,
   listMaterialCandidates,
   patchMaterialMemberFacing,
@@ -30,12 +31,14 @@ import {
 } from '../api/client';
 import {
   buildCandidateDecision,
+  buildEditKeyMap,
   collectCandidates,
   collectDecidedCandidates,
   isCandidateKind,
   type Candidate,
   type CandidateDecision,
   type CandidateEdits,
+  type CandidateEditKeyMap,
   type CollectedCandidates,
   type CollectedDecidedCandidates,
 } from '../editor/candidates';
@@ -281,6 +284,16 @@ export function EditorView({ materialId, onClose }: Props) {
   });
 
   /**
+   * **每个类别支持哪些改稿键**（**后端给的那一份** · 审计 **CA1 · P3**）。
+   *
+   * ⚠️ **前端不许自带一份**：后端**按类别限制**可改的键 → 前端不知道
+   * → 界面上给出的操作**必被 422 拒**（且**不报错**地失败）
+   * → 另一头「8 拍组改 `end`」在界面上**根本不可达**。
+   * → 取值机 = **后端端点**（`GET /api/candidates/edit-keys`）。
+   */
+  const [editKeys, setEditKeys] = useState<CandidateEditKeyMap>({});
+
+  /**
    * **已处理**的候选（已接受 / 已拒绝）—— 界面上要**看得见**（审计 **BZ8 · P3**）。
    *
    * ⚠️ **为什么不能只留待处理段**：后端**三段都返回**了 → 前端**只把待处理交给抽屉**
@@ -301,10 +314,12 @@ export function EditorView({ materialId, onClose }: Props) {
    *   → **如实报出来**（`unknownKinds`），不静默丢。
    */
   const reloadCandidates = useCallback(async (): Promise<void> => {
-    const [kinds, listing] = await Promise.all([
+    const [kinds, editKeyList, listing] = await Promise.all([
       listCandidateKinds(),
+      listCandidateEditKeys(),
       listMaterialCandidates(materialId),
     ]);
+    setEditKeys(buildEditKeyMap(editKeyList));
     const collected = collectCandidates(listing.pending);
     const extra = kinds.map((item) => item.key).filter((kind) => !isCandidateKind(kind));
     setCandidates({
@@ -318,10 +333,12 @@ export function EditorView({ materialId, onClose }: Props) {
     let cancelled = false;
     void (async () => {
       try {
-        const [kinds, listing] = await Promise.all([
+        const [kinds, editKeyList, listing] = await Promise.all([
           listCandidateKinds(),
+          listCandidateEditKeys(),
           listMaterialCandidates(materialId),
         ]);
+        setEditKeys(buildEditKeyMap(editKeyList));
         if (cancelled) return;
         const collected = collectCandidates(listing.pending);
         const extra = kinds.map((item) => item.key).filter((kind) => !isCandidateKind(kind));
@@ -524,6 +541,7 @@ export function EditorView({ materialId, onClose }: Props) {
       <CandidateDrawer
         candidates={candidates.candidates}
         unknownKinds={candidates.unknownKinds}
+        editKeys={editKeys}
         decided={decided}
         onAccept={(candidate, elapsedMs) => {
           void decideCandidate(candidate, 'accept', elapsedMs);

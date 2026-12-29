@@ -1,6 +1,9 @@
 """**SQLite 的库结构与连接**（方案 §5.4 · 实施计划 §6.1）。
 
-**五张表**（字段**逐条**按方案 §5.4；实施计划 §6.1 的额外字段一并落库）：
+**六张表**（字段**逐条**按方案 §5.4；实施计划 §6.1 的额外字段一并落库）：
+
+⚠️ **张数不许与下面的清单脱节**（审计 **CA4 · P3**）：`job_files` 是 **T20-B1** 新增的
+→ 清单里已经有六张 → 抬头写「五张」= **旧口径** → 照着它改代码会漏掉一张表。
 
 * **`jobs`**：id · source · queue · status · stage · progress · error ·
   created_at · updated_at · out_dir（+ §6.1 的 title / source_kind / material_id）

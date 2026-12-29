@@ -275,6 +275,82 @@ export interface CandidateDecisionPayload {
 }
 
 /**
+ * **改稿键清单**（类别 → 该类别支持的改稿键）—— **后端给的那一份**（审计 **CA1 · P3**）。
+ *
+ * ⚠️ **前端不许自带一份**：后端**按类别限制**可改的键（`candidate_edit_not_supported`）
+ * → 前端自带一份 → 界面给出的操作**必被 422 拒**（且**不报错**地失败）
+ * → 另一头「8 拍组改 `end`」在界面上**根本不可达**。
+ * → 所以：**取值机从后端取**（`GET /api/candidates/edit-keys`）→ 这里只做**派生**。
+ */
+export type CandidateEditKeyMap = Readonly<Record<string, readonly string[]>>;
+
+/**
+ * **改稿表单的字段**（**通用**的三个：起始 / 结束 / 备注）。
+ *
+ * ⚠️ **这不是「哪一类支持哪些键」**：那一份**只有后端有**
+ * → 这里只是「**键名 → 表单字段**」的**通用**映射（渲染一个键要知道自己画什么）。
+ */
+export type CandidateEditField = 'start' | 'end' | 'note';
+
+/** **键名 → 表单字段**（通用映射 · 与候选类别**无关**）。 */
+const EDIT_FIELD_BY_KEY: Readonly<Record<string, CandidateEditField>> = {
+  start: 'start',
+  end: 'end',
+  note: 'note',
+};
+
+/** 某个候选类别的**改稿表单**。 */
+export interface CandidateEditForm {
+  /** **要渲染的字段**（顺序 = 后端给的顺序）。 */
+  readonly fields: readonly CandidateEditField[];
+  /** **能不能改**（一个字段都没有 → **不许**出现「改后接受」）。 */
+  readonly canEdit: boolean;
+}
+
+/**
+ * **把后端给的清单收成「类别 → 键」的映射**（**纯函数**）。
+ *
+ * ⚠️ **不认识的键 → 不渲染**（不猜它是什么字段）→ 界面不会画出一个后端不认的输入框。
+ *
+ * @param list 后端给的清单（`GET /api/candidates/edit-keys`）
+ * @returns 类别 → 改稿键的映射
+ */
+export function buildEditKeyMap(
+  list: readonly { readonly kind: string; readonly keys: readonly string[] }[],
+): CandidateEditKeyMap {
+  const map: Record<string, readonly string[]> = {};
+  for (const item of list) {
+    map[item.kind] = [...item.keys];
+  }
+  return map;
+}
+
+/**
+ * **某个候选类别能改哪些字段**（**纯函数** · 从后端那份清单派生）。
+ *
+ * ⚠️ **清单里没有这个类别** → **一个字段都不给**（不许前端自己脑补）
+ * → 界面只出现「接受 / 拒绝」→ 不会出现「必被拒」的操作。
+ *
+ * @param kind 候选类别
+ * @param map 后端给的映射
+ * @returns 要渲染的字段 + 能不能改
+ */
+export function resolveEditFields(
+  kind: string,
+  map: CandidateEditKeyMap,
+): CandidateEditForm {
+  const keys = map[kind];
+  if (keys === undefined) return { fields: [], canEdit: false };
+  const fields: CandidateEditField[] = [];
+  for (const key of keys) {
+    const field = EDIT_FIELD_BY_KEY[key];
+    if (field === undefined) continue;
+    if (!fields.includes(field)) fields.push(field);
+  }
+  return { fields, canEdit: fields.length > 0 };
+}
+
+/**
  * **算人工耗时**（**毫秒**）。
  *
  * ⚠️ **两个时间戳必须同一个时间原点**：界面那侧用的是

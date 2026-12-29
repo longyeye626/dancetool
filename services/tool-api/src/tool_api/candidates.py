@@ -24,9 +24,12 @@
   （⚠️ **不是** `annotations.sections[]` —— AX1：`facing_block` 只说
   「朝向了哪个 8 点方位」，**不许**写成歌曲段落边界）；
 · `eight_count` → `beats.eight_counts[]`
-  （**先查** `annotation_write.ALLOWED_PATCH_FIELDS` 是否含 `beats`
+  （**先查** `annotation_write.ALLOWED_PATCH_FIELDS` 是否含 **`eight_counts`**
   → **含** → 走 **beats 块**的写回通道；**不含** → **只标记已处理**
   （**不写包**）并**如实登记**原因）；
+  ⚠️ **存在性守卫查的键 = 真正写回用的键**（**`eight_counts`** · 审计 **BZ6 · P3**）
+  → 查 `beats` 的话那个键**恒在**允许集里 → 兜底分支**永远不触发**（死代码）
+  → 「不含 → 只标记已处理、**不写包**」这条规格**根本没有分支** → 行为与规格**分叉且不报错**；
 · `low_confidence` → **没有写回落点**
   （那只是「去修」的提示 → 接受 = **标记已处理**（**不写包**））。
 
@@ -63,6 +66,7 @@ __all__ = [
     "DECISION_ACCEPT_EDITED",
     "DECISION_REJECT",
     "CandidateError",
+    "candidate_edit_keys",
     "candidate_id",
     "candidate_kinds",
     "decide_candidate",
@@ -393,6 +397,24 @@ _EDIT_KEYS_BY_KIND: Final[dict[str, frozenset[str]]] = {
     CANDIDATE_EIGHT_COUNT: frozenset({"start", "end"}),
     CANDIDATE_LOW_CONFIDENCE: frozenset(),
 }
+
+
+def candidate_edit_keys() -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """**每个候选类别支持哪些改稿键**（**唯一真相源** · 审计 **CA1 · P3**）。
+
+    ⚠️ **为什么要有这个出口**：后端**按类别限制**可改的键（`_EDIT_KEYS_BY_KIND`
+    + `_assert_edits_supported`）→ 前端如果**不知道**这件事 → 界面上给出的操作
+    **必被 422 拒**（例：给 8 拍组填「备注」→ `candidate_edit_not_supported`），
+    另一头「8 拍组改 `end`」在界面上**根本不可达**（只有 API 能走到）。
+    → 现在把**这份清单交给前端** → 前端**从它派生**要渲染哪些字段
+    → **前端不许自带一份**（自带 = 两处各说各话 = 界面能填、后端不认 · **不报错**）。
+
+    ⚠️ **取值直接从 `_EDIT_KEYS_BY_KIND` 派生**（**不是另抄一份**）
+    → 改那一处 → 端点与守卫**同时**变 → 不会分叉。
+
+    :returns: （类别 · 支持的改稿键（元组 · 有序））元组
+    """
+    return tuple((kind, tuple(sorted(keys))) for kind, keys in _EDIT_KEYS_BY_KIND.items())
 
 
 def _assert_edits_supported(kind: str, edits: Mapping[str, Any]) -> None:

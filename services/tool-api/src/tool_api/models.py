@@ -123,6 +123,17 @@ class CandidateKindOut(BaseModel):
     label: str
 
 
+class CandidateEditKeysOut(BaseModel):
+    """**某个候选类别支持的改稿键**（唯一真相源 = 后端 · 审计 **CA1 · P3**）。
+
+    ⚠️ **前端不许自带一份**（与候选类别 / 作业状态同款口径）：
+    自带 = **两处各说各话** → 界面能填、后端**当场拒**（422 · **不报错**地失败）。
+    """
+
+    kind: str
+    keys: list[str]
+
+
 class CandidateOut(BaseModel):
     """**一条候选**（对外形状）。
 

@@ -22,8 +22,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   computeElapsedMs,
   describeDecision,
+  resolveEditFields,
   type Candidate,
   type CandidateEdits,
+  type CandidateEditKeyMap,
   type CollectedDecidedCandidates,
 } from '../editor/candidates';
 
@@ -32,6 +34,16 @@ interface Props {
   readonly candidates: readonly Candidate[];
   /** **认不认得**的类别（**如实报出来**，不静默丢）。 */
   readonly unknownKinds?: readonly string[];
+  /**
+   * **每个类别支持哪些改稿键**（**后端给的那一份** · 审计 **CA1 · P3**）。
+   *
+   * ⚠️ **前端不许自带一份**：后端**按类别限制**可改的键 → 前端不知道
+   * → 界面上给出的操作**必被 422 拒**（例：给 8 拍组填「备注」）
+   * → 另一头「8 拍组改 `end`」在界面上**根本不可达**。
+   * → 所以这里**只按后端给的清单渲染**：清单里没有的字段**根本不出现**
+   * （而不是提交后才被拒）。
+   */
+  readonly editKeys: CandidateEditKeyMap;
   /**
    * **已处理**的候选（已接受 / 已拒绝）。
    *
@@ -57,8 +69,15 @@ interface Props {
 interface EditForm {
   /** 改后的起始（**秒** · 文本）。 */
   readonly start: string;
+  /** 改后的结束（**秒** · 文本）。 */
+  readonly end: string;
   /** 改后的备注（文本）。 */
   readonly note: string;
+}
+
+/** **一个空表单**（三个字段都空）。 */
+function emptyEditForm(): EditForm {
+  return { start: '', end: '', note: '' };
 }
 
 /**
@@ -70,6 +89,7 @@ interface EditForm {
 export function CandidateDrawer({
   candidates,
   unknownKinds,
+  editKeys,
   decided,
   onAccept,
   onAcceptEdited,
@@ -99,24 +119,40 @@ export function CandidateDrawer({
   const elapsedOf = (candidate: Candidate, eventTimeStampMs: number): number =>
     computeElapsedMs(shownAt.current.get(candidate.id) ?? eventTimeStampMs, eventTimeStampMs);
 
-  /** 把改稿输入**解析**成载荷（**空输入 = 不改**）。 */
+  /**
+   * 把改稿输入**解析**成载荷（**空输入 = 不改**）。
+   *
+   * ⚠️ **只产出后端允许的键**（审计 **CA1 · P3**）：这个类别不支持的键
+   * → **连输入框都不出现** → 这里也**不可能**产出它 → 界面**不会**给出
+   * 「必被 422 拒」的操作。
+   */
   const editsOf = (candidate: Candidate): CandidateEdits => {
     const form = forms[candidate.id];
     if (form === undefined) return {};
+    const allowed = resolveEditFields(candidate.kind, editKeys).fields;
     const edits: {
       start?: number;
+      end?: number;
       note?: string;
     } = {};
     const trimmedStart = form.start.trim();
-    if (trimmedStart !== '') {
+    if (trimmedStart !== '' && allowed.includes('start')) {
       const parsed = Number(trimmedStart);
       if (!Number.isFinite(parsed)) {
         throw new Error(`候选 ${candidate.id} 的起始秒数不合法：${form.start}`);
       }
       edits.start = parsed;
     }
+    const trimmedEnd = form.end.trim();
+    if (trimmedEnd !== '' && allowed.includes('end')) {
+      const parsed = Number(trimmedEnd);
+      if (!Number.isFinite(parsed)) {
+        throw new Error(`候选 ${candidate.id} 的结束秒数不合法：${form.end}`);
+      }
+      edits.end = parsed;
+    }
     const trimmedNote = form.note.trim();
-    if (trimmedNote !== '') edits.note = trimmedNote;
+    if (trimmedNote !== '' && allowed.includes('note')) edits.note = trimmedNote;
     return edits;
   };
 
@@ -135,49 +171,67 @@ export function CandidateDrawer({
         <ul className="candidates">
           {candidates.map((candidate) => {
             const form = forms[candidate.id];
+            // ⚠️ **按类别决定渲染哪些字段**（审计 **CA1 · P3**）：
+            //   **后端给的那份清单**说了算 → 不支持的字段**根本不出现**
+            //   （而不是提交后才被 422 拒）。
+            const editable = resolveEditFields(candidate.kind, editKeys);
+            const setField = (field: 'start' | 'end' | 'note', value: string): void => {
+              setForms((current) => ({
+                ...current,
+                [candidate.id]: {
+                  ...(current[candidate.id] ?? emptyEditForm()),
+                  [field]: value,
+                },
+              }));
+            };
             return (
               <li key={candidate.id} className="candidates__item">
                 <span className="candidates__label">
                   {candidate.label} · {candidate.start.toFixed(2)}s
                 </span>
                 <span className="candidates__reason">{candidate.reason}</span>
-                <label className="candidates__edit">
-                  起始（秒）
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form?.start ?? ''}
-                    placeholder={String(candidate.start)}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setForms((current) => ({
-                        ...current,
-                        [candidate.id]: {
-                          start: value,
-                          note: current[candidate.id]?.note ?? '',
-                        },
-                      }));
-                    }}
-                  />
-                </label>
-                <label className="candidates__edit">
-                  备注
-                  <input
-                    type="text"
-                    value={form?.note ?? ''}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setForms((current) => ({
-                        ...current,
-                        [candidate.id]: {
-                          start: current[candidate.id]?.start ?? '',
-                          note: value,
-                        },
-                      }));
-                    }}
-                  />
-                </label>
+                {editable.fields.includes('start') ? (
+                  <label className="candidates__edit">
+                    起始（秒）
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form?.start ?? ''}
+                      placeholder={String(candidate.start)}
+                      onChange={(event) => {
+                        setField('start', event.target.value);
+                      }}
+                    />
+                  </label>
+                ) : null}
+                {editable.fields.includes('end') ? (
+                  <label className="candidates__edit">
+                    结束（秒）
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form?.end ?? ''}
+                      placeholder={String(candidate.end)}
+                      onChange={(event) => {
+                        setField('end', event.target.value);
+                      }}
+                    />
+                  </label>
+                ) : null}
+                {editable.fields.includes('note') ? (
+                  <label className="candidates__edit">
+                    备注
+                    <input
+                      type="text"
+                      value={form?.note ?? ''}
+                      onChange={(event) => {
+                        setField('note', event.target.value);
+                      }}
+                    />
+                  </label>
+                ) : null}
                 <button
                   type="button"
                   className="button"
@@ -187,19 +241,21 @@ export function CandidateDrawer({
                 >
                   接受
                 </button>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={(event) => {
-                    onAcceptEdited(
-                      candidate,
-                      editsOf(candidate),
-                      elapsedOf(candidate, event.timeStamp),
-                    );
-                  }}
-                >
-                  改后接受
-                </button>
+                {editable.canEdit ? (
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={(event) => {
+                      onAcceptEdited(
+                        candidate,
+                        editsOf(candidate),
+                        elapsedOf(candidate, event.timeStamp),
+                      );
+                    }}
+                  >
+                    改后接受
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="button"
