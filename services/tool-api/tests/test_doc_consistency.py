@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -182,3 +183,39 @@ def test_the_scheme_section_5_4_matches_the_wired_assembly_facts() -> None:
             "旧落点只许作为**订正说明**出现（不许当成事实）—— 审计 BV2："
             "写成 `jobs/` 就是「两份包」= 两处各说各话 = 素材永远读不出来且不报错"
         )
+
+
+def test_the_scheme_facing_override_interval_is_half_open() -> None:
+    """**方案 §3.2 的 `facing_overrides` 区间口径 = 半开**（审计 **BY1 · P3**）。
+
+    ⚠️ **为什么承重**：那一行原先写「闭区间」→ 照它理解会**多跳一帧**
+    → 不变式 ⑧ 的覆盖率悄悄变低、**且不报错**（本项目反复出现的那一类）。
+
+    ⚠️ **唯一真相源 = schema**（它的 `facing_override.end` 描述明写「`end` 是开区间」）
+    → 方案必须与它**一致**，并**交叉引用**它（读者不必翻 schema 才知道是半开）。
+
+    ⚠️ **反例**：把方案那一行改回「闭区间」→ 本用例**红**。
+    """
+    scheme = (REPO_ROOT / "实施方案.md").read_text(encoding="utf-8")
+    lines = scheme.splitlines()
+    index = next(
+        position
+        for position, line in enumerate(lines)
+        if "start / end = 覆盖区间的**绝对时间**" in line
+    )
+    window = "\n".join(lines[index : index + 10])
+    assert "闭区间" not in window, (
+        "方案 §3.2 的 `facing_overrides` 区间口径不许写「闭区间」"
+        "（审计 BY1：真相源 = schema 的 `end` 描述 = **开区间** → 照方案理解会多跳一帧）"
+    )
+    assert "半开" in window, "方案 §3.2 必须写明区间是**半开**（`start` 闭 / `end` 开）"
+    assert "schema/material.schema.json" in window, (
+        "方案 §3.2 必须**交叉引用**唯一真相源（schema 的 `facing_override.end` 描述）"
+    )
+    assert "[start × fps, end × fps)" in window, "方案 §3.2 必须写明**覆盖帧区间**的公式（半开）"
+
+    schema = json.loads((REPO_ROOT / "schema" / "material.schema.json").read_text(encoding="utf-8"))
+    end_description = schema["$defs"]["facing_override"]["properties"]["end"]["description"]
+    assert "开区间" in end_description, (
+        "唯一真相源（schema 的 `facing_override.end` 描述）必须写明是**开区间**"
+    )

@@ -52,6 +52,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -93,6 +94,7 @@ __all__ = [
     "assemble_package",
     "assert_material_artifacts",
     "build_package_json",
+    "material_dir_digests",
     "material_dir_files",
     "pack_full_track",
     "pack_root_track",
@@ -249,6 +251,17 @@ class AssembleResult:
     #: ⚠️ **为什么需要**（审计 **BX3 · P2**）：回滚之后要能**逐文件核对**
     #:   「目录 == 失败前的状态」→ 没有这份基线就**只能靠嘴说**。
     pre_existing_files: tuple[str, ...] = ()
+    #: **组包前**素材目录里已有的文件 + **它们的内容摘要**（相对路径 → sha256）。
+    #:
+    #: ⚠️ **为什么要有这一份**（审计 **BY3 · P3**）：只比**文件集合**的话，
+    #:   「失败前就存在、但被覆盖成新内容」的文件**既不残留也不丢失**
+    #:   → 报告自认 `is_clean` → worker 正文照写「已逐文件核对 = 失败前的状态」
+    #:   → **那句话是假的**（目录内容已经变了）。
+    #:   → 有了**内容基线**，报告才能**逐文件比对内容**并**点名**不一致的那个文件。
+    #:
+    #: ⚠️ **与 `pre_existing_files` 同源**（同一次目录扫描）→ 两者覆盖**同一批路径**；
+    #:   路径集合 = 「哪些文件在」，内容摘要 = 「它们当时是什么内容」。
+    pre_existing_digests: tuple[tuple[str, str], ...] = ()
 
 
 def skeleton_spec() -> dict[str, object]:
@@ -457,6 +470,9 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
     expected_names: set[str] = set()
     # ⚠️ **组包前**目录里已有的文件（**回滚后要逐文件核对** · 审计 **BX3 · P2**）。
     pre_existing_files: tuple[str, ...] = material_dir_files(material_dir)
+    # ⚠️ **内容基线**（审计 **BY3 · P3**）：路径集合**看不出**「被覆盖成新内容」的文件
+    #   → 回滚报告要能**逐文件比对内容** → 组包前先把**内容摘要**记下来。
+    pre_existing_digests: tuple[tuple[str, str], ...] = material_dir_digests(material_dir)
     # ⚠️ **回滚账本**（审计 **BU1 · P3**）：本次**动过**的每个文件 + 它**替换前**的字节
     # → 写盘失败时**逐个恢复** → 目录要么是**旧状态**、要么**完全干净**
     # → **绝不**留下「新 `.bin` + 旧 `package.json`」的混合目录
@@ -520,6 +536,7 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
         warnings=tuple(warnings),
         touched=tuple(touched),
         pre_existing_files=pre_existing_files,
+        pre_existing_digests=pre_existing_digests,
     )
 
 
@@ -664,20 +681,34 @@ class RollbackReport:
 
     :param problems: 恢复失败的描述（**空 = 本次写过的文件全部恢复成功**）
     :param leftover: 回滚后**仍在**目录里、但**失败前不存在**的文件（**残留**）
+      **或**内容与失败前不一致的文件（见 `content_mismatch`）
     :param missing: **失败前存在**、但回滚后**不见了**的文件（**丢失**）
+    :param content_mismatch: **失败前存在**、回滚后**仍在**、但**内容变了**的文件
+      （**逐字节**不一致 → 审计 **BY3 · P3**）
     """
 
     problems: tuple[str, ...] = ()
     leftover: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
+    content_mismatch: tuple[str, ...] = ()
 
     @property
     def is_clean(self) -> bool:
         """目录是不是**逐文件核对** = 失败前的状态。
 
-        :returns: 没有恢复失败 / 没有残留 / 没有丢失时为 `True`
+        ⚠️ **口径含「内容」**（审计 **BY3 · P3**）：只比**文件集合**的话，
+        「失败前就存在、但被覆盖成新内容」的文件**既不残留也不丢失**
+        → 报告会自认 `is_clean` → worker 正文那句「已逐文件核对 = 失败前的状态」
+        **就是假的** → 现在**内容对不上**也算**不干净**。
+
+        :returns: 没有恢复失败 / 没有残留 / 没有丢失 / 没有内容不一致时为 `True`
         """
-        return not self.problems and not self.leftover and not self.missing
+        return (
+            not self.problems
+            and not self.leftover
+            and not self.missing
+            and not self.content_mismatch
+        )
 
 
 def material_dir_files(material_dir: Path) -> tuple[str, ...]:
@@ -705,6 +736,7 @@ def rollback_assembly_report(
     tmp_dir: Path,
     material_dir: Path,
     expected_files: Sequence[str],
+    expected_digests: Sequence[tuple[str, str]] = (),
 ) -> RollbackReport:
     """**回滚一次组包写盘**并**报出目录现状**（审计 **BX3 · P2**）。
 
@@ -712,20 +744,65 @@ def rollback_assembly_report(
       {@link rollback_assembly} **完全一致**；本函数只多报一件事：
       **回滚之后的目录 == 失败前的状态吗**（逐文件核对）。
 
+    ⚠️ **逐文件比对的是「路径 + 内容」**（审计 **BY3 · P3**）：
+      只比**文件集合**的话，「失败前就存在、但被覆盖成新内容」的文件
+      **既不残留也不丢失** → 报告自认干净 → worker 正文那句
+      「已逐文件核对 = 失败前的状态」**就是假的**。
+      → 给了 `expected_digests`（组包前的**内容基线**）就**逐文件比对内容**
+      → 对不上的**点名**列进 `content_mismatch`（并进 `leftover`）。
+
     :param touched: （文件 · 替换前的字节；`None` = 原来没有这个文件）
     :param tmp_dir: 专用临时目录（回滚的原子写也落这里）
     :param material_dir: 素材目录（用来核对目录现状）
     :param expected_files: **组包前**目录里已有的文件（相对路径）
+    :param expected_digests: **组包前**那些文件的**内容摘要**（相对路径 → sha256）；
+      缺省 = **不比内容**（只比文件集合）
     :returns: 回滚报告（**目录现状** + 恢复失败清单）
     """
     problems = _rollback_written(touched, tmp_dir=tmp_dir)
     current = set(material_dir_files(material_dir))
     expected = set(expected_files)
+    current_digests = dict(material_dir_digests(material_dir))
+    mismatch: list[str] = []
+    for relative, digest in expected_digests:
+        actual = current_digests.get(relative)
+        if actual is None:
+            # 文件**不见了** → 归 `missing` 报（不重复报成「内容不一致」）。
+            continue
+        if actual != digest:
+            mismatch.append(relative)
     return RollbackReport(
         problems=tuple(problems),
-        leftover=tuple(sorted(current - expected)),
+        leftover=tuple(sorted((current - expected) | set(mismatch))),
         missing=tuple(sorted(expected - current)),
+        content_mismatch=tuple(sorted(mismatch)),
     )
+
+
+def material_dir_digests(material_dir: Path) -> tuple[tuple[str, str], ...]:
+    """列出素材目录下的**文件 + 内容摘要**（相对路径 → sha256 · 排序）。
+
+    ⚠️ **为什么要有它**（审计 **BY3 · P3**）：**文件集合**看不出
+    「失败前就存在、但被覆盖成新内容」的文件 → 回滚报告只比集合的话
+    会自认「目录 == 失败前的状态」→ **那句话是假的**。
+    → 有了**内容基线**，报告才能**逐文件比对内容**并**点名**不一致的那个文件。
+
+    ⚠️ **摘要算法 = sha256**（标准库 `hashlib` · **不新增第三方依赖**）。
+
+    :param material_dir: 素材目录
+    :returns: （相对路径 · sha256 十六进制）元组（**按路径排序**）
+    """
+    if not material_dir.is_dir():
+        return ()
+    items: list[tuple[str, str]] = []
+    for path in material_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        payload = path.read_bytes()
+        items.append(
+            (path.relative_to(material_dir).as_posix(), hashlib.sha256(payload).hexdigest())
+        )
+    return tuple(sorted(items))
 
 
 def rollback_assembly(

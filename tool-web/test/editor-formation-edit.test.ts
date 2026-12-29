@@ -260,7 +260,7 @@ describe('队形图编辑 · 什么都没改就不提交（审计 BX6）', () =>
     expect(state.commit).not.toBeNull();
   });
 
-  it('朝向**没换档位** → **没有提交**（同一档位 = 什么都没改）', () => {
+  it('朝向的**值**没变（原值恰好在扇区中心）→ **没有提交**（审计 BY2：判「值」不判「档位」）', () => {
     let state = startFormationDrag('m1', 'facing', 1, 0, 0, 0);
     state = dragFormationPointer(state, 1, 100, 0, 0, 0.01);
     state = finishFormationDrag(state);
@@ -313,5 +313,38 @@ describe('队形图编辑 · 区间口径（审计 BX4）', () => {
     const doc = source.slice(docStart, index);
     expect(doc).not.toContain('闭区间');
     expect(doc).toContain('半开');
+  });
+});
+
+describe('队形图编辑 · 「什么都没改」判「值」不判「档位」（审计 BY2）', () => {
+  it('零位移 + 原朝向**恰好在**扇区中心 → **没有提交**（载荷与原值逐字段相同）', () => {
+    let state = startFormationDrag('m1', 'facing', 1, 0, 0, 0);
+    state = dragFormationPointer(state, 0, 0, 0, 0, 0.01);
+    state = finishFormationDrag(state);
+    expect(state.commit).toBeNull();
+  });
+
+  it('零位移 + 原朝向**不在**扇区中心（同一扇区）→ **有提交**（吸附到扇区中心 = 真的改了）', () => {
+    // ⚠️ **生产常态**：MediaPipe 的 `facing` 是**连续值** → 常常落在扇区内但**不是**中心。
+    const origin = 0.1;
+    let state = startFormationDrag('m1', 'facing', 1, 0, 0, origin);
+    state = dragFormationPointer(state, 0, 0, 0, 0, 0.01);
+    state = finishFormationDrag(state);
+    expect(state.commit).not.toBeNull();
+    // ⚠️ **1 点的扇区中心角是 -0**（`===` 视它与 0 相等 · 断言用绝对值避开 -0 的坑）。
+    expect(Math.abs(state.commit?.facing ?? 1)).toBeCloseTo(0, 9);
+  });
+
+  it('源码级守门：判据**不许**比较「档位」（那会静默丢弃一次真改动）', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'editor', 'formation-edit.ts'),
+      'utf8',
+    );
+    const marker = 'export function isFormationDragUnchanged(';
+    const index = source.indexOf(marker);
+    expect(index).toBeGreaterThan(-1);
+    const body = source.slice(index, source.indexOf('\n}', index));
+    expect(body).not.toContain('formationFacingPointIndex');
+    expect(body).toContain('preview.facing === drag.originFacing');
   });
 });

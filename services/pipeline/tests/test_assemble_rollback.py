@@ -18,11 +18,18 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
 from pipeline import store as pipeline_store
-from pipeline.assemble import PACKAGE_FILE_NAME, MemberSpec, PackageSpec, assemble_package
+from pipeline.assemble import (
+    PACKAGE_FILE_NAME,
+    MemberSpec,
+    PackageSpec,
+    assemble_package,
+    rollback_assembly_report,
+)
 from pipeline.formation import RootSample
 from pipeline.store import Workspace
 from test_assemble import _beat_grid, _frame_for, _root
@@ -221,3 +228,100 @@ def test_the_rollback_keeps_the_original_error_type(
         assemble_package(_spec(FIRST_FRAMES), workspace=workspace)
     assert isinstance(info.value, OSError)
     assert not isinstance(info.value, TypeError)
+
+
+def test_the_assembly_records_a_content_baseline_for_every_pre_existing_file(
+    tmp_path: Path,
+) -> None:
+    """**组包前**要把每个已有文件的**内容摘要**记下来（审计 **BY3 · P3**）。
+
+    ⚠️ **为什么承重**：只记**文件集合**的话，回滚报告**看不出**
+    「失败前就存在、但被覆盖成新内容」的文件 → 报告自认「干净」
+    → worker 正文那句「已逐文件核对 = 失败前的状态」**就是假的**。
+
+    ⚠️ **反例**：把 `pre_existing_digests` 去掉（只留 `pre_existing_files`）
+    → 本用例**红**。
+
+    :param tmp_path: pytest 的临时目录
+    """
+    workspace = Workspace(root=tmp_path)
+    first = assemble_package(_spec(FIRST_FRAMES), workspace=workspace)
+    # ⚠️ **先留住「组包前」的内容**（第二次组包会把它覆盖掉 → 事后读就是新版了）。
+    package_before = first.package_path.read_bytes()
+
+    second = assemble_package(_spec(SECOND_FRAMES), workspace=workspace)
+    assert second.pre_existing_digests, "组包前目录非空 → 必须记下**内容基线**"
+    baseline = dict(second.pre_existing_digests)
+    assert set(baseline) == set(second.pre_existing_files), (
+        "内容基线与文件集合必须**覆盖同一批路径**（否则核对会漏文件）"
+    )
+    # ⚠️ **摘要必须真的是那个文件的 sha256**（不是随便一个占位值）。
+    expected = hashlib.sha256(package_before).hexdigest()
+    assert baseline[PACKAGE_FILE_NAME] == expected, (
+        "内容基线里的摘要必须等于**组包前**那个文件内容的 sha256"
+    )
+
+
+def test_the_rollback_report_names_the_file_whose_content_changed(
+    tmp_path: Path,
+) -> None:
+    """**内容对不上**的文件必须被**点名**（审计 **BY3 · P3**）。
+
+    ⚠️ **这一条模拟的是「BX3 的原病灶」**：某个文件**写进了目录、却没进回滚账本**
+    → 回滚后**文件集合**与失败前**一致**（既不残留也不丢失）
+    → 只比集合的话报告会自认「干净」→ **那句话是假的**。
+    → 现在报告**逐文件比对内容** → **点名**那个内容变了号文件。
+
+    ⚠️ **反例**：把 `rollback_assembly_report` 的内容比对去掉
+    → `content_mismatch` 为空、`is_clean` 为真 → 本用例**红**。
+
+    :param tmp_path: pytest 的临时目录
+    """
+    workspace = Workspace(root=tmp_path)
+    assemble_package(_spec(FIRST_FRAMES), workspace=workspace)
+    second = assemble_package(_spec(SECOND_FRAMES), workspace=workspace)
+
+    # ⚠️ **故障注入**：把 `package.json` 移出回滚账本（= BX3 的原病灶）。
+    touched_without_package = [
+        (path, payload) for path, payload in second.touched if path.name != PACKAGE_FILE_NAME
+    ]
+    report = rollback_assembly_report(
+        touched_without_package,
+        tmp_dir=workspace.tmp_root,
+        material_dir=second.material_dir,
+        expected_files=second.pre_existing_files,
+        expected_digests=second.pre_existing_digests,
+    )
+    assert report.content_mismatch == (PACKAGE_FILE_NAME,), (
+        "内容与失败前不一致的文件必须被**点名**（审计 BY3）"
+    )
+    assert PACKAGE_FILE_NAME in report.leftover, (
+        "内容对不上的文件也要进**残留清单**（否则报告自认干净）"
+    )
+    assert report.is_clean is False, "内容不一致 → 报告**不许**自认「目录 == 失败前的状态」"
+
+
+def test_the_rollback_report_is_clean_when_every_file_was_restored(
+    tmp_path: Path,
+) -> None:
+    """**负控制**：账本完整时回滚后**逐文件一致** → 报告自认干净（审计 **BY3**）。
+
+    ⚠️ **为什么要有这一条**：不许把「永远不干净」当成修复（那是把判据**写死**了）。
+
+    :param tmp_path: pytest 的临时目录
+    """
+    workspace = Workspace(root=tmp_path)
+    assemble_package(_spec(FIRST_FRAMES), workspace=workspace)
+    second = assemble_package(_spec(SECOND_FRAMES), workspace=workspace)
+
+    report = rollback_assembly_report(
+        second.touched,
+        tmp_dir=workspace.tmp_root,
+        material_dir=second.material_dir,
+        expected_files=second.pre_existing_files,
+        expected_digests=second.pre_existing_digests,
+    )
+    assert report.content_mismatch == ()
+    assert report.leftover == ()
+    assert report.missing == ()
+    assert report.is_clean is True

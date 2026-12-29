@@ -106,17 +106,23 @@ export {
 } from './render-plan.js';
 
 // ── 俯视队形图（T25 · **唯一的绘制实现** · 三个消费者共用）──
+// ⚠️ **越界判定的唯一实现必须从本入口导出**（审计 **BY4 · P3**）：
+//   `isWithinStage` / `FormationDrawReport` **只**在 `formation-view.ts` 里 export 时
+//   → 消费方（导出处理器 T27 / 产品端）**拿不到唯一实现** → 极可能**另写一份**边界判断
+//   → **两份口径分叉**（几层各说各话、都不报错）。
 export {
   DEFAULT_FORMATION_STAGE_BOUNDS,
   FORMATION_STAGE_X_RANGE_M,
   FORMATION_STAGE_Z_RANGE_M,
   drawFormation,
   formationFacingDirection,
+  isWithinStage,
   formationFacingLabel,
   projectStageToFormation,
   resolveFormationPresentation,
   sampleFormationTrack,
   type FormationCanvasContext,
+  type FormationDrawReport,
   type FormationEvent,
   type FormationKeyPoint,
   type FormationMember,

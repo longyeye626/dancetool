@@ -11,6 +11,9 @@
  * ⚠️ **松手才提交**（计划 §7.9 / §9.4）：`mousemove` **不发请求** →
  *   拖拽期间只改**本地预览**，`finishFormationDrag` 才产出**提交载荷**。
  *
+ * ⚠️ **「什么都没改」判「值」不判「档位」**（审计 **BY2 · P3** · 第七十六轮）→
+ *   见 {@link isFormationDragUnchanged} 的 TSDoc（**注释与实现必须一致**）。
+ *
  * ⚠️ **朝向落 8 点整数档**（计划 §9.4）→ 用**共享层**的 `formationFacingPointIndex`
  *   与 `formationFacingPointAngle`（**不许**自己算扇区）。
  *
@@ -182,29 +185,34 @@ export function dragFormationPointer(
  * @returns 新的状态（带 `commit`）
  */
 /**
- * 这次拖拽**到底改没改**（**位移与朝向档位都没变** = 什么都没改）。
+ * 这次拖拽**到底改没改**（**落盘载荷与原值逐字段相同** = 什么都没改）。
  *
  * ⚠️ **为什么要单独判**（审计 **BX6 · P3**）：「一次没动过的拖拽 → 没有提交」
  *   此前**只兑现了一半** —— 只判「有没有 `pointermove`」→ 一次**零位移**的
  *   `pointermove`（手抖 / 浏览器补一次事件）照样产出**值完全相同**的提交载荷
  *   → 「什么都没改」的请求被发了 → 还**刷新了 `updated_at`**（素材库「最近更新」被顶上去）。
  *
- * ⚠️ **朝向那一条的口径**：朝向的值**恒为扇区中心** → 「值变了」等价于「**档位换了**」
- *   → 判**档位**（不是判角度相等）：原朝向不在扇区中心时，零位移也会把它**吸附**到扇区中心
- *   → 那**是真的改了** → 不许用「值相同」把它滤掉（否则用户拖到哪都提交不了）。
+ * ⚠️ **朝向那一条判「值」，不判「档位」**（审计 **BY2 · P3** · 第七十六轮写死）：
+ *   比的是「**预览的扇区中心角 == 原朝向角**」。
+ *   - 零位移 + 原朝向**恰好在**扇区中心 → 载荷与原值相同 → **不提交** ✓
+ *   - 零位移 + 原朝向**不在**扇区中心 → 预览被**吸附**到扇区中心 → 值**真的变了**
+ *     → **提交**（这正是用户要的吸附）✓
+ *   ⚠️ **判「档位」会静默丢弃一次真改动**：同扇区内拖动时档位不变 → 不提交
+ *     → 用户的编辑**静默消失**（不报错、不提示）→ 那是**一次用户意图被丢掉**。
  *
  * @param drag 拖拽会话
  * @param preview 拖拽中的预览
- * @returns 位移与朝向档位都没变时为 `true`
+ * @returns 位移与朝向的**值**都没变时为 `true`
  */
 export function isFormationDragUnchanged(
   drag: FormationDragSession,
   preview: FormationDragPreview,
 ): boolean {
   const samePosition = preview.x === drag.originX && preview.z === drag.originZ;
-  const sameFacingSector =
-    formationFacingPointIndex(preview.facing) === formationFacingPointIndex(drag.originFacing);
-  return samePosition && sameFacingSector;
+  // ⚠️ **判「值」**（审计 **BY2 · P3**）：预览的朝向**恒为扇区中心角** → 与原朝向角
+  //   逐值比较即可 → **不判档位**（判档位会静默丢弃一次「吸附到扇区中心」的真改动）。
+  const sameFacing = preview.facing === drag.originFacing;
+  return samePosition && sameFacing;
 }
 
 export function finishFormationDrag(state: FormationEditState): FormationEditState {
@@ -213,8 +221,9 @@ export function finishFormationDrag(state: FormationEditState): FormationEditSta
   if (drag === null || preview === null) {
     return { ...state, drag: null, preview: null };
   }
-  // ⚠️ **什么都没改 → 不提交**（审计 **BX6 · P3**）：位移与朝向档位都没变
+  // ⚠️ **什么都没改 → 不提交**（审计 **BX6 · P3**）：位移与朝向的**值**都没变
   //   → 产出的载荷**值完全相同** → 不许发那个「什么都没改」的请求（还会刷新 `updated_at`）。
+  //   ⚠️ **判「值」不判「档位」**（审计 **BY2 · P3**）—— 见 {@link isFormationDragUnchanged}。
   if (isFormationDragUnchanged(drag, preview)) {
     return { ...state, drag: null, preview: null, commit: null };
   }

@@ -25,6 +25,8 @@ import {
   type FormationKeyPoint,
   type FormationPresentation,
 } from '../src/player/formation-view';
+// ⚠️ **从包入口导入**（审计 **BY4**）—— 消费方拿得到**唯一实现**的那条路。
+import type { FormationDrawReport } from '../src/player/index';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -307,5 +309,33 @@ describe('俯视队形图 · 越界信号（审计 BX5）', () => {
       viewport: VIEWPORT,
     });
     expect(report.outOfBoundsMemberIds).toEqual([]);
+  });
+});
+
+describe('俯视队形图 · 越界判定的唯一实现必须从包入口导出（审计 BY4）', () => {
+  it('`@material/material/player` **导出** `isWithinStage`（消费方拿得到唯一实现）', async () => {
+    const entry = await import('../src/player/index');
+    expect(typeof entry.isWithinStage).toBe('function');
+    expect(entry.isWithinStage(0, 0)).toBe(true);
+    expect(entry.isWithinStage(99, 0)).toBe(false);
+  });
+
+  it('**类型** `FormationDrawReport` 也从入口导出（编译期可见 · 消费方不用另写一份）', async () => {
+    const entry = await import('../src/player/index');
+    // ⚠️ **入口必须真的导得出绘制实现**（不然「导出了类型」只是一句空话）。
+    expect(typeof entry.drawFormation).toBe('function');
+    const report: FormationDrawReport = { outOfBoundsMemberIds: ['m1'] };
+    expect(report.outOfBoundsMemberIds).toEqual(['m1']);
+    // ⚠️ **运行时**也确认它确实是**同一份**类型所描述的形状（不是空壳导出）。
+    expect(Object.keys(report)).toEqual(['outOfBoundsMemberIds']);
+  });
+
+  it('源码级守门：入口的导出清单里**必须**有这两个名字', () => {
+    const source = readFileSync(
+      new URL('../src/player/index.ts', import.meta.url),
+      'utf8',
+    );
+    expect(source).toMatch(/export\s*\{[^}]*\bisWithinStage\b[^}]*\}/s);
+    expect(source).toMatch(/export\s*\{[^}]*\btype FormationDrawReport\b[^}]*\}/s);
   });
 });

@@ -465,6 +465,10 @@ def handle_assemble(context: JobContext) -> None:
             tmp_dir=context.workspace.tmp_root,
             material_dir=result.material_dir,
             expected_files=result.pre_existing_files,
+            # ⚠️ **内容基线**（审计 **BY3 · P3**）：只比文件集合的话，
+            #   「失败前就存在、但被覆盖成新内容」的文件**既不残留也不丢失**
+            #   → 报告会自认「干净」→ 下面那句「已逐文件核对」**就是假的**。
+            expected_digests=result.pre_existing_digests,
         )
         note = (
             "组包写完，但**素材状态位已被别人改过**"
@@ -473,18 +477,30 @@ def handle_assemble(context: JobContext) -> None:
         )
         if report.problems:
             note += f"；⚠️ **回滚不完整** → {list(report.problems)}（需要人工核对）"
-        if report.leftover:
+        if report.content_mismatch:
             note += (
-                "；⚠️ **目录里有残留**（本次没写过、但失败前不存在）"
-                f"→ {list(report.leftover)}（需要人工核对）"
+                "；⚠️ **目录里有文件的内容与失败前不一致**（文件在、但内容变了）"
+                f"→ {list(report.content_mismatch)}（需要人工核对）"
             )
+        if report.leftover:
+            # ⚠️ **内容不一致的那几个单独报**（上一条已点名）→ 这里只列**纯残留**。
+            pure_leftover = [
+                item for item in report.leftover if item not in report.content_mismatch
+            ]
+            if pure_leftover:
+                note += (
+                    "；⚠️ **目录里有残留**（本次没写过、但失败前不存在）"
+                    f"→ {pure_leftover}（需要人工核对）"
+                )
         if report.missing:
             note += (
                 "；⚠️ **目录里少了文件**（失败前存在、回滚后不见了）"
                 f"→ {list(report.missing)}（需要人工核对）"
             )
         if report.is_clean:
-            note += "；**目录现状已逐文件核对 = 失败前的状态**（无残留 · 无丢失）"
+            note += (
+                "；**目录现状已逐文件核对 = 失败前的状态**（无残留 · 无丢失 · **内容逐字节一致**）"
+            )
         raise StageConflictError(note)
 
 
