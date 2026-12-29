@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pipeline.ingest import STAGE_ROTATION_PRESETS
 from pipeline.store import InvalidIdentifierError, NonAsciiFilenameError, Workspace
 
-from . import annotation_write, db, editor, repository
+from . import annotation_write, db, editor, motion_write, repository
 from .clock import Clock, SystemClock, iso_timestamp
 from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
@@ -783,6 +783,40 @@ def create_app(
             )
         except annotation_write.AnnotationWriteError as exc:
             raise _write_error(exc) from exc
+
+    @app.put("/api/materials/{material_id}/motion/{member_id}")
+    async def put_material_motion(
+        material_id: str, member_id: str, request: Request
+    ) -> dict[str, Any]:
+        """**写回某成员的运动二进制**（实施计划 **T24** · 标注台）—— **原子**落盘。
+
+        ⚠️ **请求体是裸二进制**（不是 JSON）→ 走 `request.body()` 取
+        → **不进**「请求模型字段覆盖」那张对照表（那张表守的是**模型字段**；
+        这里的载荷**没有字段**，只有字节 → 守的是**长度**）。
+
+        ⚠️ **路径只由包内容推导**（`choreo.tracks[].data`）→ 客户端**不能**指定路径
+        → 目录穿越在后端就被拒。
+
+        ⚠️ **长度必须与轨长相符**（`AGENTS.md` §3.3）→ 不符 = **数据损坏**
+        → **400 + 拒因码**，**原文件一个字节都不动**。
+
+        ⚠️ **原子写**（审计 **BS1 / BT3**）：写盘失败时**原文件逐字节不变**。
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=motion_write.WRITE_REASON_MATERIAL_NOT_FOUND,
+                )
+        payload = await request.body()
+        try:
+            relative = motion_write.write_motion_bytes(
+                current_settings.workspace_root, material_id, member_id, payload
+            )
+        except motion_write.MotionWriteError as exc:
+            raise ReasonedError(exc.status_code, exc.detail, reason=exc.reason) from exc
+        return {"member_id": member_id, "data": relative, "bytes": len(payload)}
 
     @app.patch("/api/materials/{material_id}/status", response_model=MaterialOut)
     def set_material_status(

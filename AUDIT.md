@@ -23237,3 +23237,144 @@ git diff --name-status 6f7cecb 2f53fd4 -- schema packages/material/src packages/
 **写后**（本轮追加 `§0.91` + `§7BS` + `附录 ZAY`）：**只追加**（原内容**逐字节不变**）· 全 CRLF · **孤立 LF 0** · 无 BOM · `U+FFFD` **仍为 2 枚**（**没有引入新的坏字符**）· 新增段号 `7BS` / `ZAY` 各 **1** 次（门禁 ⑳ 的「按完整标识分组」不判重名）。
 
 **中文写入方式**：三段内容先由 `write` 工具写成 **UTF-8（LF）** 临时文件（`workspace/audit_bs/sec_*.md`）→ 再由 **Python 按字节** 追加到 `AUDIT.md`（**统一转 CRLF**）→ **不经过 PowerShell 的 `Get-Content` / `Set-Content`**（PS 5.1 默认 ANSI → 会毁中文）→ 写完**立刻**自查坏字符（`U+FFFD` 计数 + 孤立 LF）。
+## 7BT 实施方**闭环台账**（BT1 ~ BT4 整改批 + T24 落地批 · 2026-12-29）
+
+### 7BT.1 范围 · 纪律
+
+- **被审计批次** = 第七十一轮实施审计（`AUDIT.md` **§0.91 / §7BS / 附录 ZAY**）的
+  **BT1〔P2〕 / BT2〔P3〕 / BT3〔P3〕 / BT4〔P3〕** + 实施计划 **T24**（`@material/tool`）。
+- **只追加**：本轮对 `AUDIT.md` **只追加** `7BT` + `附录 ZAZ` **两段**
+  → **§0.x 任何段落与既有台账原文一字未改**（字节级校验见 **7BT.6**）。
+- **实施方不新开缺陷编号段**（BT1 ~ BT4 由审计方开出）→ 本轮**无新增缺陷编号**；
+  `7BT` / `附录 ZAZ` 是**段号占用**（全仓扫描确认空闲）。
+- **红线与数据契约零变化**：`AGENTS.md` **一字未动**；`schema/material.schema.json` **一字未动**；
+  `packages/material/src/core` 与 `src/player` **一行未改**（共享层新增代码**只在 `src/tool`**）。
+- **`AGENTS.md` §11 第 1 步已走**（BT1）：**先改 `实施方案.md`** → 再改其他引用文档
+  （计划 / README）→ 最后改代码；**第 2 步不触发**（**红线与 §3 数据契约零变化** → 无需改 `AGENTS.md`）。
+- **未使用** `git checkout -- .`；所有变异 / 注入实验一律**备份式还原 + sha256 逐字节校验**。
+
+### 7BT.2 逐条闭环状态（**实施方自测** · 变异全部备份式还原）
+
+| 编号 | 审计要求 | 本批处置 | 落点 | 证据 |
+|---|---|---|---|---|
+| **BT1〔P2〕** | `实施方案.md` §5.5.2 ⑥ 末句与**同节 ⑤** / **schema 的 `eight_count.end` 定义** / **已落地代码**（`tool-web/src/editor/timeline-edit.ts` 的 `isAffectedByBeat()`）**三处相反** → 按 `AGENTS.md` §11 第 1 步同步上游散文 | 末句改成「**所属组与相邻组都要重算**」+ 展开理由（`end` = `beats[beat_end + 1]` = **下一组的 `start`** → 落盘后必须 **`组1.end == 组2.start`**；只重算所属组 → 留下一条**陈旧的 `end`** → 落盘的包**自相矛盾且不报错**）；变更登记见 `实施方案.md` **§13.23** | `实施方案.md` §5.5.2 ⑥ / §13.23 · 计划 §7.4 / §7.10 · README | 守卫 `test_the_scheme_says_the_own_group_and_the_neighbouring_group_are_both_recomputed` · **变异实测**：改回旧说法 → **红** |
+| **BT2〔P3〕** | 原子写的临时文件留在**素材目录内** → 残留被素材目录守卫（`find_disallowed_artifacts`）判成「无法判定的文件」→ **整条素材判废**（导不进去 / 发不出去）；清理失败被**静默吞掉** → 残留**无人认领** | ① 临时文件落**专用临时目录** `workspace/.tmp/`（与素材目录**同一文件系统** → `os.replace` **仍是原子**）；② 清理失败**重试一次** → 仍失败 → 抛 `AtomicWriteError` 并**把残留文件名写进拒因正文**；③ 原子写**下沉**到 `pipeline/store.py` 的**唯一实现** | `services/pipeline/src/pipeline/store.py` · `services/tool-api/src/tool_api/annotation_write.py` | 守卫 2 例 · **变异实测**：临时目录改回素材目录内 → **红** |
+| **BT3〔P3〕** | 组包侧（`pipeline/assemble.py`）仍用 `path.write_bytes()` **直接写** → 写到一半失败 → **原 `package.json` 被截断** → 该素材包**解析全废**（且原片按「用完即删」→ **可能不可恢复**） | `_write_bytes()` **委托** `pipeline/store.py` 的 `atomic_write_bytes()`（**一处实现** · 工具端与组包侧**写的是同一个 `package.json`**） | `services/pipeline/src/pipeline/assemble.py` | 守卫 `services/pipeline/tests/test_assemble_atomic.py`（2 例）· **变异实测**：退回 `path.write_bytes` → **红** |
+| **BT4〔P3〕** | 计划 §5.3 ⑪ 的段落标签写法（`Verse / Pre-Chorus …`）与 schema 枚举**不一致** → 两处各说各话 | 改成「**以 schema 生成物 / `GET /api/section-labels` 为准**」+ **逐字枚举**（`intro` / `verse` / `pre_chorus` / `chorus` / `post_chorus` / `bridge` / `dance_break` / `outro`）+「**显示名与存储值不许各写一份**」 | `后台工具实施计划.md` §5.3 ⑪ / §7.4 | 静态核对（§7.4 与 §5.3 ⑪ 两处**逐字一致**） |
+| **T24** | `@material/tool` 仍是**空壳** → 其红线「有牙但**未在真实代码上验过**」 | 共享层 **3 个模块**（`buffer-track` / `motion-ops` / `joint-handle`）+ 后端 `PUT /api/materials/{id}/motion/{member_id}` + 前端编辑台入口 | `packages/material/src/tool/**` · `services/tool-api/src/tool_api/motion_write.py` · `tool-web/src/**` | 共享层 **23 例** + 后端 **15 例** + 前端 **11 例** · **门禁 ⑬ 四类注入全红** |
+
+### 7BT.3 修后语义（**写死**）
+
+- **8 拍组重算范围 = 所属组 ∪ 相邻组**（`beat_end + 1` 就是被拖的那一拍）
+  → 落盘后必须 **`组1.end == 组2.start`**。
+- **原子写四条纪律**：① 临时文件落**专用临时目录**（**不在素材目录内**）；② `os.replace`（同文件系统内原子）；
+  ③ 先 `fsync` 再替换；④ **清理失败不许静默**（重试一次 → 仍失败 → **点名残留文件**）。
+- **原子写一处实现**（`pipeline/store.py` 的 `atomic_write_bytes()`）→ 工具端与组包侧**委托**它。
+- **T24 的职责切分**：**共享层算**（纯函数 · **返回新缓冲** · 输入缓冲**一个字节都不动**）·
+  **后端落盘**（原子写 · **长度硬校验**）；**朝向覆盖登记走 core 的 `recordFacingOverride`**；
+  **stride 一律从 `core/stride` 取**；**路径只由包内容推导**（客户端**不许**指定路径）。
+
+### 7BT.4 测试增量（**自带反例**）
+
+| 层 | 增量 | 落点 |
+|---|---|---|
+| 共享层 | **+23 例**（运动编辑 17 + 关节手柄 6） | `packages/material/test/tool-motion.test.ts` · `packages/material/test/tool-joint-handle.test.ts` |
+| 后端 | **+15 例**（运动写回 11 + 组包原子性 2 + 计划契约 2） | `services/tool-api/tests/test_motion_write_api.py` · `services/pipeline/tests/test_assemble_atomic.py` · `services/tool-api/tests/test_plan_contract.py` |
+| 前端 | **+11 例** | `tool-web/test/editor-motion-edit.test.ts` |
+
+基线：`@material/material` **16 → 18 文件 / 312 → 335 例** · `tool-web` **16 → 17 文件 / 151 → 162 例**；
+pytest **938 → 953 passed / 5 skipped**。
+
+### 7BT.5 验收命令原始输出（**本批收尾**）
+
+```text
+node scripts/check.mjs -> 21 通过 / 2 跳过 / 0 失败
+  （跳过项：② 跨宿主 parity（产品端 web/ 未实现）· ③ 线上渲染器校验（CDN_BASE_URL 未配置）—— 两条均打印原因）
+uv run --no-sync pytest -q -> 953 passed, 5 skipped
+uv run ruff format --check services scripts -> 97 files already formatted
+uv run ruff check services scripts -> All checks passed!
+pnpm -r typecheck -> EXIT=0
+pnpm -r test -> @material/material: 18 files / 335 tests · tool-web: 17 files / 162 tests
+git diff --name-status 6ea3579 -- schema packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md -> (空)
+git diff --name-status 6ea3579 -- packages/material/src -> M packages/material/src/tool/index.ts（core / player 一行未改）
+```
+
+### 7BT.6 `AUDIT.md` 字节级校验（**只追加**）
+
+**写前**（基线 = `6ea3579` 的工作树 blob）：**2896871** 字节 · CRLF **23239** · **孤立 LF 0** · 无 BOM · `U+FFFD` **2** 枚
+
+**写后**（本轮追加 `7BT` + `附录 ZAZ`）：**2911004** 字节 · CRLF **23380** · **孤立 LF 0** · 无 BOM · `U+FFFD` **2** 枚 · 新增段号 `7BT` / `ZAZ` 各 **1** 次 · 前缀**逐字节未变**（`head[:2896871] == base` → **True**）
+
+**中文写入方式**：两段内容先由 `write` 工具写成 **UTF-8（LF）** 临时文件（`workspace/.tmp/doc/`）
+→ 再由 **Python 按字节**追加到 `AUDIT.md`（**统一转 CRLF**）
+→ **不经过 PowerShell 的 `Get-Content` / `Set-Content`**（PS 5.1 默认 ANSI → 会毁中文）
+→ 写完**立刻**自查坏字符（`U+FFFD` 计数 + 孤立 LF）。
+
+### 7BT.7 未验证项与已知留白（**如实登记** —— 不许把没验的说成验过）
+
+- **关节拖拽不做实时预览**：拖拽中**不改** in-memory 缓冲 → **松手**才走
+  「共享层算 → PUT → 重新读素材」→ 人偶**随后**看到新数据（**不是**拖动中实时跟手）。
+- **前端界面未在浏览器人工看过**（本机浏览器 MCP 不可用）→ 证据只有**纯逻辑单测 + 类型检查 + 门禁**；
+  **组件本体无单测**（本仓无 jsdom → 可测的那一半已抽成纯函数）。
+- **真实素材的手性仍未验**（门禁 ⑫ 层 2 未启用）→ 本批**不涉及**。
+- **门禁 ⑬ 的既有留白仍在**（`arr[0] += 1` · `++` / `--` · 别名转写 · `Object.assign` / `??=`
+  · 弱状态名根段代价面 · 运行时拼接下标键）→ **非本批新增**。
+- `job_logs` 未实现（属 **T20-B1**）· **候选生成未实现**（属 **T26**）·
+  共享层 `drawFormation` 未做（属 **T25**）· **导出处理器未实现**（属 **T27**）。
+- **BT1 的上游散文同步只落在 `实施方案.md` §5.5.2 ⑥**：`AGENTS.md` **是受保护路径**
+  → **一字未动**（**§11 第 2 步不触发**）。
+
+## 附录 ZAZ：**实施方执行记录**（BT1 ~ BT4 整改批 + T24 落地批 · 2026-12-29）
+
+### ZAZ.1 本批做了什么
+
+1. **BT1〔P2〕** —— `实施方案.md` §5.5.2 ⑥ 末句「下游只有这一个组受影响」→「**所属组与相邻组都要重算**」
+   （附展开理由）+ **§13.23 变更登记**；同批同步 `后台工具实施计划.md` §7.4 / §7.10 与 `README.md`。
+2. **BT2〔P3〕** —— 原子写**下沉**到 `services/pipeline/src/pipeline/store.py`：
+   新增 `TMP_DIR_NAME` / `tmp_dir()` / `AtomicWriteError` / `atomic_write_bytes()`
+   （接缝 `_fsync` / `_replace` / `_unlink`）· `Workspace.tmp_root`；
+   工具端 `annotation_write.py` **委托**它（**保留** `_fsync` / `_replace` 两个模块级接缝）。
+3. **BT3〔P3〕** —— `services/pipeline/src/pipeline/assemble.py` 的 `_write_bytes()` **委托**同一实现。
+4. **BT4〔P3〕** —— 计划 §5.3 ⑪ 的段落标签改成**以 schema 生成物 / `GET /api/section-labels` 为准**。
+5. **T24** —— `packages/material/src/tool/**`（`buffer-track.ts` / `motion-ops.ts` / `joint-handle.ts`）·
+   `services/tool-api/src/tool_api/motion_write.py` + `PUT /api/materials/{id}/motion/{member_id}` ·
+   `tool-web/src/editor/{motion-edit,use-motion-editor}.ts` + 编辑台入口（工具栏 / 关节手柄）。
+
+### ZAZ.2 变异 / 注入实测清单（**备份式还原 + sha256 校验** · 11 处）
+
+| # | 注入 / 变异 | 落点 | 判据 | 结果 | 还原 |
+|---|---|---|---|---|---|
+| 1 | `fetch('/probe')` | `packages/material/src/tool/motion-ops.ts` | 门禁 ⑬ | **红** · 报 `motion-ops.ts:260 fetch(...)` | sha256 一致 |
+| 2 | `localStorage.setItem(...)` | 同上 | 门禁 ⑬ | **红** · 报 `motion-ops.ts:260 localStorage` | sha256 一致 |
+| 3 | `Math.random()` | 同上 | 门禁 ⑬ | **红** · 报 `motion-ops.ts:260 Math.random()` | sha256 一致 |
+| 4 | `performance.now()` | 同上 | 门禁 ⑬ | **红** · 报 `motion-ops.ts:260 performance.now()` | sha256 一致 |
+| 5 | §5.5.2 ⑥ 改回旧说法 | `实施方案.md` | BT1 守卫 | **红**（`必须写「所属组与相邻组都要重算」`） | sha256 一致 |
+| 6 | 临时目录改回素材目录内 | `tool_api/motion_write.py` | BT2 守卫 | **红**（`临时文件落在素材目录内`） | sha256 一致 |
+| 7 | 组包退回 `path.write_bytes` | `pipeline/assemble.py` | BT3 守卫 | **红**（`DID NOT RAISE` / `没有抓到任何临时文件`） | sha256 一致 |
+| 8 | 左右对调区间少一帧 | `src/tool/motion-ops.ts` | 共享层用例 | **红**（2 例） | sha256 一致 |
+| 9 | 批量翻转改成整轨翻 | 同上 | 共享层用例 | **红**（2 例） | sha256 一致 |
+| 10 | 8 点覆盖不登记 | 同上 | 共享层用例 | **红**（1 例） | sha256 一致 |
+| 11 | 关节修正改错关节 | 同上 | 共享层用例 | **红**（2 例） | sha256 一致 |
+
+⚠️ **四次门禁注入都是「类型合法」的探针**（`tsconfig.base.json` 的 `lib` 含 `DOM`
+→ `fetch` / `localStorage` / `performance` 都有类型声明）→ **`tsc` 不先红** → 顶不掉判据证据。
+⚠️ **四次都跑全量** `node scripts/check.mjs`（门禁 ⑬ **只在全量里跑**）→ 每次 **20 通过 / 2 跳过 / 1 失败**；
+还原后**回绿**（21 / 2 / 0）。
+
+### ZAZ.3 门禁 ⑬ 的四类注入（**原始输出**）
+
+```text
+[失败] 共享层出现红线禁止项（AGENTS.md §4）：packages/material/src/tool/motion-ops.ts:260 fetch(...)（数据由宿主注入）
+[失败] 共享层出现红线禁止项（AGENTS.md §4）：packages/material/src/tool/motion-ops.ts:260 localStorage（禁止任何持久化）
+[失败] 共享层出现红线禁止项（AGENTS.md §4）：packages/material/src/tool/motion-ops.ts:260 Math.random()（禁止 Math.random()）
+[失败] 共享层出现红线禁止项（AGENTS.md §4）：packages/material/src/tool/motion-ops.ts:260 performance.now()（时钟由宿主注入）
+```
+
+### ZAZ.4 `AUDIT.md` 字节级校验（**只追加**）
+
+- **写前**（基线 = `6ea3579` 的工作树 blob）：**2896871** 字节 · CRLF **23239** · **孤立 LF 0** · 无 BOM · `U+FFFD` **2** 枚
+- **写后**（本轮追加 `7BT` + `附录 ZAZ`）：**2911004** 字节 · CRLF **23380** · **孤立 LF 0** · 无 BOM · `U+FFFD` **2** 枚 · 新增段号 `7BT` / `ZAZ` 各 **1** 次 · 前缀**逐字节未变**（`head[:2896871] == base` → **True**）
+- **只追加**：原内容**逐字节不变**（前缀比对）· 全 CRLF · **孤立 LF 0** · 无 BOM ·
+  `U+FFFD` **仍为 2 枚**（**没有引入新的坏字符**）· 新增段号 `7BT` / `ZAZ` 各 **1** 次
+  （门禁 ⑳ 的「按完整标识分组」不判重名）。
+

@@ -408,6 +408,45 @@ export function fetchMaterialMotion(materialId: string, memberId: string): Promi
 }
 
 /**
+ * **写回某成员的运动二进制**（实施计划 **T24**）的落盘结果。
+ */
+export interface MaterialMotionResult {
+  /** 成员 id。 */
+  readonly member_id: string;
+  /** 写到的**包内相对路径**（后端按包内容推导 → 客户端**不能**指定）。 */
+  readonly data: string;
+  /** 落盘的字节数。 */
+  readonly bytes: number;
+}
+
+/**
+ * **写回某成员的运动二进制**（实施计划 **T24**）—— **裸二进制**请求体。
+ *
+ * ⚠️ **路径由后端按素材 id + 成员 id 推导**（客户端**不能**指定路径）。
+ * ⚠️ **长度必须与轨长相符** → 不符 = 后端 **400 + 拒因码**（数据损坏，不落盘）。
+ * ⚠️ **失败不许静默**：后端给 **4xx / 5xx + 拒因码** → 这里抛 {@link ApiError}。
+ *
+ * @param materialId 素材 id
+ * @param memberId 成员 id
+ * @param bytes 新的轨数据字节
+ * @returns 落盘结果
+ */
+export function putMaterialMotion(
+  materialId: string,
+  memberId: string,
+  bytes: ArrayBuffer,
+): Promise<MaterialMotionResult> {
+  return request<MaterialMotionResult>(
+    `/api/materials/${materialId}/motion/${encodeURIComponent(memberId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: new Uint8Array(bytes),
+    },
+  );
+}
+
+/**
  * **代理视频**的 URL（给 `<video src>` 用 · 实施计划 **T22**）。
  *
  * ⚠️ **为什么给 URL 而不是 blob**：代理视频是**流式**端点 → `<video>` 自己拉

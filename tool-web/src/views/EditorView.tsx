@@ -1,5 +1,6 @@
 /**
- * **编辑台**（实施计划 **T23** · 源视频 + 人偶 + 俯视队形图 + 时间轴 · **统一 t**）。
+ * **编辑台**（实施计划 **T23** · 源视频 + 人偶 + 俯视队形图 + 时间轴 · **统一 t**；
+ * **T24** · 关节 / 朝向修正入口）。
  *
  * ⚠️ **统一 t**（计划 §7.2）：**一个**绝对时间 t 驱动所有层 ——
  *   人偶（共享渲染器）· 时间轴播放头 · 队形图的成员位置 · 源视频的跟随。
@@ -9,11 +10,12 @@
  * ⚠️ **输入框聚焦时不触发快捷键**（计划 §7.5）→ 否则打字会顺手拖时间轴。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Material } from '@material/material/core/model';
+import type { Material, Vec3 } from '@material/material/core/model';
 
 import { ApiError } from '../api/client';
 import { collectCandidates } from '../editor/candidates';
 import { collectFormationPoints } from '../editor/formation-model';
+import { frameRangeOfGroup, groupAt } from '../editor/motion-edit';
 import { buildEditorTimeline, loadEditorMaterial, readFormationEntries } from '../editor/material-source';
 import { resolveShortcut, type ShortcutAction } from '../editor/shortcuts';
 import {
@@ -25,12 +27,13 @@ import {
 import { timeOfFrame } from '../editor/timeline-model';
 import { useEditorSession } from '../editor/use-editor-session';
 import { useEditorState } from '../editor/useEditorState';
+import { useMotionEditor } from '../editor/use-motion-editor';
 import { CandidateDrawer } from '../panes/CandidateDrawer';
 import { FormationPane } from '../panes/FormationPane';
 import { PlayerPane } from '../panes/PlayerPane';
 import { SourceVideoPane } from '../panes/SourceVideoPane';
 import { TimelinePane } from '../panes/TimelinePane';
-import { ToolbarPane } from '../panes/ToolbarPane';
+import { ToolbarPane, type ToolbarMember } from '../panes/ToolbarPane';
 import '../app/editor.css';
 
 interface Props {
@@ -70,6 +73,8 @@ export function EditorView({ materialId, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('both');
+  // ⚠️ **选中的成员**（修正操作作用于它）—— 换素材时**重置**（旧成员的 id 不该带过来）。
+  const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
 
   const containerRef = useCallback((node: HTMLDivElement | null): void => {
     setContainer(node);
@@ -79,6 +84,7 @@ export function EditorView({ materialId, onClose }: Props) {
     let cancelled = false;
     setError(null);
     setMaterial(null);
+    setSelectedMemberId(null);
     void (async () => {
       try {
         const loaded = await loadEditorMaterial(materialId);
@@ -92,12 +98,32 @@ export function EditorView({ materialId, onClose }: Props) {
     };
   }, [materialId]);
 
-  const session = useEditorSession(material, container);
+  /** **重新读一遍素材**（运动数据落盘后 → 运行时的那块缓冲是旧的 → 人偶要看到新数据）。 */
+  const reload = useCallback(async (): Promise<void> => {
+    const loaded = await loadEditorMaterial(materialId);
+    setMaterial(loaded);
+  }, [materialId]);
+
+  const editor = useEditorState({ material, materialId });
+  const motion = useMotionEditor({
+    material,
+    materialId,
+    registerFacingOverride: editor.registerFacingOverride,
+    reload,
+  });
+
+  /** **关节手柄拖完** → 走共享层算 → 后端原子落盘。 */
+  const onJointMoved = useCallback(
+    (member: string, frame: number, joint: number, position: Vec3): void => {
+      motion.moveJoint(member, frame, joint, position);
+    },
+    [motion],
+  );
+
+  const session = useEditorSession(material, container, onJointMoved);
   // ⚠️ **当前帧号**读会话的**取值器**（会话**身份**跨帧不变 · 审计 BO6）
   // → 值照样每帧更新，但**不**让依赖 session 的 memo 每帧失效。
   const currentFrame = session?.frame ?? 0;
-
-  const editor = useEditorState({ material, materialId });
 
   const timeline = useMemo(
     () => (material === null ? null : buildEditorTimeline(material)),
@@ -116,6 +142,41 @@ export function EditorView({ materialId, onClose }: Props) {
 
   /** 播放头的时刻（**秒** · 唯一的时间来源 = transport）。 */
   const playheadTime = session === null ? 0 : timeOfFrame(session.frame, session.fps);
+
+  /** **成员列表**（下拉用；显示名来自 `choreo.members[]`）。 */
+  const members = useMemo<readonly ToolbarMember[]>(() => {
+    if (material === null) return [];
+    const names = new Map<string, string>();
+    for (const member of material.choreo.members ?? []) {
+      // ⚠️ **成员名可缺省**（schema 里 `name` 是可选的）→ 缺了就退回成员 id。
+      if (typeof member.name === 'string' && member.name !== '') {
+        names.set(member.member_id, member.name);
+      }
+    }
+    return material.tracks.map((track) => ({
+      id: track.memberId,
+      label: names.get(track.memberId) ?? track.memberId,
+    }));
+  }, [material]);
+
+  /** **当前选中的成员**（没选就取第一个）。 */
+  const memberId =
+    selectedMemberId !== null && members.some((member) => member.id === selectedMemberId)
+      ? selectedMemberId
+      : (members[0]?.id ?? null);
+
+  /**
+   * **修正操作的作用范围 = 当前 8 拍组**（帧区间**由共享层的 `frameAt` 换算**）。
+   */
+  const motionRange = useMemo(() => {
+    if (material === null) return null;
+    const span = groupAt(
+      material.beats.eight_counts.map((count) => ({ start: count.start, end: count.end })),
+      playheadTime,
+    );
+    if (span === null) return null;
+    return frameRangeOfGroup(span, material.choreo.fps, material.choreo.frame_count);
+  }, [material, playheadTime]);
 
   /** **执行一个快捷键动作**。 */
   const runAction = useCallback(
@@ -211,6 +272,11 @@ export function EditorView({ materialId, onClose }: Props) {
         canRedo={editor.canRedo}
         onUndo={editor.undoEdit}
         onRedo={editor.redoEdit}
+        members={members}
+        memberId={memberId}
+        onSelectMember={setSelectedMemberId}
+        motion={motion}
+        motionRange={motionRange}
       />
       {error === null ? null : <div className="app__error">{error}</div>}
       <div className={'editor__grid editor__grid--' + viewMode}>

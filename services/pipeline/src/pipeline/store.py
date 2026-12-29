@@ -30,9 +30,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import shutil
+import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -42,6 +46,8 @@ from typing import Any, Final
 __all__ = [
     "LICENSE_FILENAME_PATTERN",
     "MATERIAL_ALLOWED_SUFFIXES",
+    "TMP_DIR_NAME",
+    "AtomicWriteError",
     "DisposalRecord",
     "InvalidIdentifierError",
     "LicensePlacementError",
@@ -57,6 +63,7 @@ __all__ = [
     "assert_materials_clean",
     "assert_source_not_in_materials",
     "assert_workspace_invariants",
+    "atomic_write_bytes",
     "attach_license",
     "dispose_original",
     "find_disallowed_artifacts",
@@ -68,6 +75,7 @@ __all__ = [
     "material_dir",
     "quarantine_dir",
     "staging_dir",
+    "tmp_dir",
     "validate_job_id",
     "validate_material_id",
 ]
@@ -77,6 +85,15 @@ MATERIALS_DIR_NAME: Final[str] = "materials"
 STAGING_DIR_NAME: Final[str] = "staging"
 QUARANTINE_DIR_NAME: Final[str] = "quarantine"
 LICENSE_DIR_NAME: Final[str] = "license"
+
+#: **专用临时目录名**（原子写的临时文件落这里 · **不在素材目录内**）。
+#:
+#: ⚠️ **为什么临时文件不许写在素材目录里**（审计 **BT2 · P3**）：
+#:   素材目录有**守卫**（`find_disallowed_artifacts`）—— 目录里出现**认不出的**文件
+#:   （例如 `package.json.XXXX.tmp`）→ **整条素材被判废**（`assert_materials_clean` 抛错）
+#:   → 该素材此后**导不进去 / 发不出去**（一条素材白做）。
+#:   → 临时文件一律落在这个**专用目录**里（与素材目录**同一文件系统** → `os.replace` 仍是原子的）。
+TMP_DIR_NAME: Final[str] = ".tmp"
 
 #: 视频文件后缀 —— 「源片进了 `materials/`」的**判据集合**。
 #:
@@ -426,6 +443,174 @@ def license_dir(root: Path, material_id: str) -> Path:
     return _ensure_within(root, material_dir(root, material_id) / LICENSE_DIR_NAME)
 
 
+def tmp_dir(root: Path) -> Path:
+    """**专用临时目录** = `<root>/.tmp`（**纯函数**；不创建）。
+
+    ⚠️ **为什么单独一个目录**（审计 **BT2 · P3**）：原子写的临时文件**不许**落在素材目录里
+    → 素材目录有守卫（`find_disallowed_artifacts`）→ 残留的 `.tmp` 会被判成
+    「无法判定的文件」→ **整条素材判废**（导不进去 / 发不出去）。
+
+    :param root: 工作区根目录
+    :returns: 临时目录（不创建）
+    """
+    return _ensure_within(root, root / TMP_DIR_NAME)
+
+
+class AtomicWriteError(OSError):
+    """**原子写失败**（**含残留临时文件的名字** —— 清理失败不许静默）。
+
+    :param message: 错误说明
+    :param leftover: 清理不掉的临时文件（`None` = 没有残留）
+    """
+
+    def __init__(self, message: str, *, leftover: Path | None = None) -> None:
+        super().__init__(message)
+        self.leftover = leftover
+
+
+def _fsync(handle: int) -> None:
+    """把一个文件描述符的内容**刷到盘**（**故障注入的接缝**）。
+
+    :param handle: 文件描述符
+    :raises OSError: 刷盘失败时
+    """
+    os.fsync(handle)
+
+
+def _replace(source: Path, target: Path) -> None:
+    """**原子替换**一个文件（同文件系统内）（**故障注入的接缝**）。
+
+    :param source: 源文件（临时文件）
+    :param target: 目标文件（被替换的那个）
+    :raises OSError: 替换失败时
+    """
+    os.replace(source, target)
+
+
+def _unlink(path: Path) -> None:
+    """删掉一个文件（**故障注入的接缝** · **清理失败不许静默**）。
+
+    :param path: 文件路径
+    :raises OSError: 删除失败时
+    """
+    path.unlink()
+
+
+def _fsync_directory(directory: Path) -> None:
+    """把**目录项**刷到盘（POSIX 才有意义 · Windows 上失败就忽略）。
+
+    ⚠️ **为什么**：文件内容刷了盘、但**目录项**没刷 → 断电后**重命名可能丢失**
+    → 「原子替换」的**持久性**那一半。
+
+    :param directory: 目录
+    """
+    try:
+        handle = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(handle)
+    except OSError:
+        return
+    finally:
+        os.close(handle)
+
+
+def _remove_temporary(path: Path, unlink: Callable[[Path], None]) -> Path | None:
+    """删掉临时文件（**清理失败不许静默**：重试一次，仍失败 → 返回残留路径**）。
+
+    ⚠️ **为什么重试**：Windows 上文件被占用 / 杀毒软件扫描 → 第一次 `unlink` 可能失败
+    → 立刻重试一次通常就好了。
+    ⚠️ **为什么仍失败就要上报**（审计 **BT2 · P3**）：残留文件**必须**让人知道
+    → 否则「写盘失败」这条诊断里**看不到**残留 → 清理责任**无人认领**。
+
+    :param path: 临时文件路径
+    :param unlink: 删除实现（接缝）
+    :returns: 残留路径（`None` = 已清掉）
+    """
+    for _ in range(2):
+        try:
+            unlink(path)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            continue
+        return None
+    return path
+
+
+def atomic_write_bytes(
+    target: Path,
+    payload: bytes,
+    *,
+    tmp_dir: Path,
+    fsync: Callable[[int], None] | None = None,
+    replace: Callable[[Path, Path], None] | None = None,
+    unlink: Callable[[Path], None] | None = None,
+) -> None:
+    """**原子**地写一个文件（临时文件 → `fsync` → `os.replace`）。
+
+    ⚠️ **为什么不用** `path.write_bytes()`：**直接写会截断原文件** ——
+    写到一半失败 → 原文件变成**半截** → 该素材包**此后解析全废**
+    （且报错**无拒因码**）→ 审计 **BS1 · P2**（工具端）/ **BT3 · P3**（管线组包）。
+
+    ⚠️ **四条纪律**：
+      ① **临时文件落在专用临时目录**（`tmp_dir`）→ **不在素材目录内**
+      → 残留**不会**被素材目录守卫判废（审计 **BT2 · P3**）；
+      ② **替换用 `os.replace`**（同文件系统内原子；跨文件系统会**直接报错**，
+      不会退化成「先删后写」）→ 原子性由操作系统保证；
+      ③ **先 fsync 再替换** → 替换前内容已落盘；
+      ④ **清理失败不许静默** → 残留文件名**写进异常正文**（审计 **BT2 · P3**）。
+
+    ⚠️ **为什么在这里（管线侧）**：组包（`pipeline.assemble`）与工具端标注写回
+    （`tool_api.annotation_write`）**写的是同一个 `package.json`**
+    → 原子写必须**一处实现** → 否则两条路径迟早分叉（一条原子、一条不原子）。
+
+    :param target: 目标文件
+    :param payload: 要写的字节
+    :param tmp_dir: 专用临时目录（**不在素材目录内** · 与目标同一文件系统）
+    :param fsync: 刷盘实现（**故障注入接缝**；缺省用真实实现）
+    :param replace: 替换实现（**故障注入接缝**；缺省用真实实现）
+    :param unlink: 删除实现（**故障注入接缝**；缺省用真实实现）
+    :raises AtomicWriteError: 写盘失败（**且**临时文件清理不掉）时
+    :raises OSError: 写盘 / 刷盘 / 替换失败时
+    """
+    do_fsync = _fsync if fsync is None else fsync
+    do_replace = _replace if replace is None else replace
+    do_unlink = _unlink if unlink is None else unlink
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        original_mode = target.stat().st_mode & 0o777
+    except OSError:
+        original_mode = None
+    handle, temporary_name = tempfile.mkstemp(dir=tmp_dir, prefix=target.name + ".", suffix=".tmp")
+    os.close(handle)
+    temporary = Path(temporary_name)
+    try:
+        # ⚠️ **临时文件也走 Path.write_bytes**（不是 os.write）：
+        #   故障注入的探针打在这个调用面上（审计 **BS1** 的原探针形态）
+        #   → 换成别的写法就「测不到真正的故障点」了。
+        temporary.write_bytes(payload)
+        with temporary.open("r+b") as stream:
+            stream.flush()
+            do_fsync(stream.fileno())
+        if original_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(temporary, original_mode)
+        do_replace(temporary, target)
+    except BaseException as exc:
+        leftover = _remove_temporary(temporary, do_unlink)
+        if leftover is not None:
+            raise AtomicWriteError(
+                f"原子写失败：{exc}；**临时文件清理也失败** → 残留 {leftover}"
+                "（它在专用临时目录里，**不在素材目录内** → 不会让素材目录守卫判废；"
+                "但需要人工清理）",
+                leftover=leftover,
+            ) from exc
+        raise
+    _fsync_directory(target.parent)
+
+
 @dataclass(frozen=True)
 class Workspace:
     """工作区（`workspace/`）的布局入口。
@@ -457,6 +642,15 @@ class Workspace:
     def quarantine_root(self) -> Path:
         """`quarantine/` 根目录（**默认口径下不存在**）。"""
         return self.root / QUARANTINE_DIR_NAME
+
+    @property
+    def tmp_root(self) -> Path:
+        """**专用临时目录** = `<root>/.tmp`（原子写的临时文件落这里）。
+
+        ⚠️ **不在素材目录内**（审计 **BT2 · P3**）—— 残留的临时文件
+        **不会**被素材目录守卫判成「无法判定的文件」。
+        """
+        return tmp_dir(self.root)
 
     def ensure_layout(self) -> None:
         """创建三块布局（`jobs/` / `materials/` / `staging/`）。

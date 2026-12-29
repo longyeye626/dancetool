@@ -789,3 +789,64 @@ def test_the_machine_readable_unfinished_task_list_matches_the_appendix_b_marks(
         "计划附录 B 顶部的「未关闭任务号（机器可读 …）」清单与附录 B 的实际标记不一致："
         f"声明 {sorted(declared)} vs 实际 {sorted(unfinished)}（审计 BM5）"
     )
+
+
+# ── BT1：8 拍组「**所属组与相邻组都要重算**」（审计 **BT1 · P2**）────────────────────
+
+#: `实施方案.md` §5.5.2 的小节标题前缀（**按标题切段** —— 不按行号 · 行号会漂）。
+SCHEME_SECTION_5_5_2: str = "#### 5.5.2"
+
+
+def _scheme_section_5_5_2() -> str:
+    """`实施方案.md` 的 **§5.5.2** 一节原文（**按小节标题切段**）。
+
+    ⚠️ **为什么按标题切段**：变更记录（§13）里**必然**会出现旧措辞
+    （它是「改了什么」的凭据）→ 全文断言「不含旧句」**永远不成立**
+    → 断言必须**只落在规格正文那一节**上。
+
+    :returns: 该节原文
+    """
+    text = SCHEME_PATH.read_text(encoding="utf-8")
+    start = text.index(SCHEME_SECTION_5_5_2)
+    rest = text[start + len(SCHEME_SECTION_5_5_2) :]
+    end = rest.find("\n#### ")
+    return text[start : start + len(SCHEME_SECTION_5_5_2) + (end if end != -1 else len(rest))]
+
+
+def test_the_scheme_says_the_own_group_and_the_neighbouring_group_are_both_recomputed() -> None:
+    """**规格层** §5.5.2 ⑥ 必须写「**所属组与相邻组都要重算**」（审计 **BT1 · P2**）。
+
+    ⚠️ **为什么承重**：旧措辞「下游只有这一个组受影响」与**同节 ⑤**（组跨度 =
+    `[beats[beat_start], beats[beat_end + 1]]`）、**schema 的 `eight_count.end` 定义**
+    （`end` = `beats[beat_end + 1]` = **下一组的 `start`**）、**本批已落地的代码**
+    （`tool-web/src/editor/timeline-edit.ts` 的 `isAffectedByBeat()`）**三处相反**
+    → 下一棒**照散文**实现「人工改拍点」就会**重犯 BS3**
+    （落盘的包**自相矛盾且不报错**）。
+
+    ⚠️ **反例**：把 §5.5.2 ⑥ 末句改回「下游只有这一个组受影响」→ 本用例**红**。
+    """
+    section = _scheme_section_5_5_2()
+    assert "所属组与相邻组都要重算" in section, (
+        "实施方案.md §5.5.2 ⑥ 必须写「所属组与相邻组都要重算」（审计 BT1）"
+    )
+    assert "下游只有这一个组受影响" not in section, (
+        "实施方案.md §5.5.2 ⑥ 里不许再出现「下游只有这一个组受影响」"
+        "（它与同节 ⑤ / schema 的 eight_count.end 定义 / 已落地的代码三处相反 · 审计 BT1）"
+    )
+
+
+def test_the_plan_no_longer_registers_a_wording_difference_with_the_scheme() -> None:
+    """**计划**不许再登记「与 `实施方案.md` 的**措辞差异**」（审计 **BT1 · P2**）。
+
+    ⚠️ **为什么**：那句话是「上游散文没同步」的**留痕** → 上游已按 `AGENTS.md` §11
+    第 1 步同步 → 留痕必须**撤掉** → 否则台账继续说「两边说法不一致」
+    → 下一棒**照着台账**再改一遍（或误以为还没改）。
+
+    ⚠️ **反例**：把那句登记改回来 → 本用例**红**。
+    """
+    text = _plan_text()
+    assert "一处措辞差异" not in text, (
+        "计划里不许再登记「与 实施方案.md 的一处措辞差异」"
+        "—— 上游散文已按 AGENTS.md §11 第 1 步同步（审计 BT1）"
+    )
+    assert "相邻组" in text, "计划里必须写明「相邻组」也要重算（审计 BT1）"

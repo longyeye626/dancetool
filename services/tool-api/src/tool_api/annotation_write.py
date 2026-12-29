@@ -25,19 +25,24 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import json
 import math
 import os
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, get_args
 
 from pipeline.assemble import PACKAGE_FILE_NAME, AssembleError, package_bytes, validate_package
 from pipeline.generated.material_models import Section
-from pipeline.store import InvalidIdentifierError, PathEscapeError, material_dir
+from pipeline.store import (
+    AtomicWriteError,
+    InvalidIdentifierError,
+    PathEscapeError,
+    atomic_write_bytes,
+    material_dir,
+    tmp_dir,
+)
 
 __all__ = [
     "ALLOWED_PATCH_FIELDS",
@@ -111,69 +116,27 @@ def _replace(source: Path, target: Path) -> None:
     os.replace(source, target)
 
 
-def _fsync_directory(directory: Path) -> None:
-    """把**目录项**刷到盘（POSIX 才有意义 · Windows 上失败就忽略）。
+def _atomic_write_bytes(path: Path, payload: bytes, *, tmp_root: Path) -> None:
+    """**原子**地写一个文件（**委托给 `pipeline.store` 的唯一实现**）。
 
-    ⚠️ **为什么**：文件内容刷了盘、但**目录项**没刷 → 断电后**重命名可能丢失**
-    → 「原子替换」的**持久性**那一半。
+    ⚠️ **为什么委托**（审计 **BT3 · P3**）：组包侧（`pipeline.assemble`）与工具端
+    （本模块）**写的是同一个 `package.json`** → 原子写必须**一处实现**
+    → 否则两条路径迟早分叉（一条原子、一条不原子）。
 
-    :param directory 目录
-    """
-    try:
-        handle = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(handle)
-    except OSError:
-        return
-    finally:
-        os.close(handle)
+    ⚠️ **临时文件落在专用临时目录**（**不在素材目录内**）—— 审计 **BT2 · P3**：
+    残留的 `.tmp` 落在素材目录里 → 素材目录守卫把它判成「无法判定的文件」
+    → **整条素材判废**（导不进去 / 发不出去）。
 
-
-def _atomic_write_bytes(path: Path, payload: bytes) -> None:
-    """**原子**地写一个文件（同目录临时文件 → fsync → 原子替换）。
-
-    ⚠️ **为什么不用** path.write_bytes()：**直接写会截断原文件** ——
-      写到一半失败 → 原文件变成**半截** → 该素材包**此后解析全废**
-      （且报错**无拒因码**）→ 审计 **BS1 · P2**。
-
-    ⚠️ **三条纪律**：
-      ① **临时文件必须在同目录** → 才在**同一文件系统**上 → os.replace 才是原子的；
-      ② **先 fsync 再替换** → 替换前内容已落盘；
-      ③ **临时文件必清理**（成功时它已被替换掉 · 失败时在 finally 里删掉）
-      → 不许在素材目录里留半截文件。
+    ⚠️ **为什么还留着 `_fsync` / `_replace`**：它们是**故障注入的接缝**
+    （既有用例 `monkeypatch.setattr(annotation_write, "_replace", boom)`）
+    → 本模块把它们**注入**给共享实现。
 
     :param path 目标文件
     :param payload 要写的字节
+    :param tmp_root 专用临时目录（**不在素材目录内**）
     :raises OSError: 写盘 / 刷盘 / 替换失败时
     """
-    directory = path.parent
-    try:
-        original_mode = path.stat().st_mode & 0o777
-    except OSError:
-        original_mode = None
-    handle, temporary_name = tempfile.mkstemp(dir=directory, prefix=path.name + ".", suffix=".tmp")
-    os.close(handle)
-    temporary: Path | None = Path(temporary_name)
-    try:
-        # ⚠️ **临时文件也走 Path.write_bytes**（不是 os.write）：
-        #   故障注入的探针打在这个调用面上（审计 **BS1** 的原探针形态）
-        #   → 换成别的写法就「测不到真正的故障点」了。
-        temporary.write_bytes(payload)
-        with temporary.open("r+b") as stream:
-            stream.flush()
-            _fsync(stream.fileno())
-        if original_mode is not None:
-            with contextlib.suppress(OSError):
-                os.chmod(temporary, original_mode)
-        _replace(temporary, path)
-        temporary = None
-    finally:
-        if temporary is not None:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
-    _fsync_directory(directory)
+    atomic_write_bytes(path, payload, tmp_dir=tmp_root, fsync=_fsync, replace=_replace)
 
 
 def section_labels() -> tuple[str, ...]:
@@ -722,14 +685,20 @@ def write_annotations(
         ) from exc
     payload = package_bytes(merged)
     try:
-        _atomic_write_bytes(package_path, payload)
+        # ⚠️ **临时文件落在专用临时目录**（**不在素材目录内**）—— 审计 **BT2 · P3**。
+        _atomic_write_bytes(package_path, payload, tmp_root=tmp_dir(workspace_root))
     except Exception as exc:
         # ⚠️ **写盘失败必须带拒因码**（审计 **BS1 · P2**）：以前这里是裸 500
         #   （无拒因码）→ 前端分流不了 → 且原文件已被截断。
         #   现在：**原文件保持原样**（原子写）→ 素材包**没有**被写坏。
+        # ⚠️ **残留临时文件必须点名写进拒因正文**（审计 **BT2 · P3**）：
+        #   清理失败**不许静默** → 残留文件名要出现在诊断里（否则清理责任无人认领）。
+        detail = f"素材 {material_id} 的素材包写盘失败，**原文件保持原样**：{exc}"
+        if isinstance(exc, AtomicWriteError) and exc.leftover is not None:
+            detail += f"；**临时文件残留（需人工清理）**：{exc.leftover}"
         raise _reject(
             WRITE_REASON_WRITE_FAILED,
-            f"素材 {material_id} 的素材包写盘失败，**原文件保持原样**：{exc}",
+            detail,
             status_code=500,
         ) from exc
     return merged

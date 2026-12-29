@@ -74,7 +74,7 @@ from pipeline.formation import (
 )
 from pipeline.generated.material_models import Material
 from pipeline.joints import JOINT_NAMES, JOINT_PARENTS, JOINT_ROLES
-from pipeline.store import Workspace, material_dir, validate_material_id
+from pipeline.store import Workspace, atomic_write_bytes, material_dir, validate_material_id
 
 __all__ = [
     "FULL_FORMAT",
@@ -443,7 +443,7 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
         else:
             payload = pack_root_track(member.roots)
             warnings.extend(_root_track_warnings(member))
-        _write_bytes(target, payload)
+        _write_bytes(target, payload, tmp_dir=workspace.tmp_root)
         actual = target.stat().st_size
         if actual != len(payload):
             raise AssembleError(
@@ -458,7 +458,7 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
             stale.unlink()
 
     package_path = material_dir / PACKAGE_FILE_NAME
-    _write_bytes(package_path, package_bytes(package))
+    _write_bytes(package_path, package_bytes(package), tmp_dir=workspace.tmp_root)
     return AssembleResult(
         material_dir=material_dir,
         package_path=package_path,
@@ -548,13 +548,25 @@ def package_bytes(package: Mapping[str, object]) -> bytes:
     return (text + "\n").replace("\r\n", "\n").encode("utf-8")
 
 
-def _write_bytes(path: Path, payload: bytes) -> None:
-    """写文件（**不换行**、**不追加**）。
+def _write_bytes(path: Path, payload: bytes, *, tmp_dir: Path) -> None:
+    """**原子**地写一个文件（临时文件 → `fsync` → `os.replace`）。
+
+    ⚠️ **为什么不用** `path.write_bytes()`：**直接写会截断原文件** ——
+    组包写到一半失败（磁盘满 / 权限 / 进程被杀）→ 已存在的 `package.json` 被**截断**
+    → 该素材包**解析全废**（且原片按 `AGENTS.md` §5 规则 6「用完即删」→ **可能不可恢复**）
+    → 审计 **BT3 · P3**（与工具端的 `annotation_write` **同款病灶 · 另一条路径**）。
+
+    ⚠️ **口径一处**（审计 **BT3**）：本函数**委托**给 `pipeline.store.atomic_write_bytes`
+    —— 组包侧与工具端**写的是同一个 `package.json`** → 原子写必须**一处实现**。
+
+    ⚠️ **临时文件不在素材目录内**（审计 **BT2 · P3**）：落在专用临时目录
+    → 残留**不会**被素材目录守卫判成「无法判定的文件」。
 
     :param path: 目标路径
     :param payload: 字节
+    :param tmp_dir: 专用临时目录（**不在素材目录内** · 与目标同一文件系统）
     """
-    path.write_bytes(payload)
+    atomic_write_bytes(path, payload, tmp_dir=tmp_dir)
 
 
 def _finite(value: float) -> float:

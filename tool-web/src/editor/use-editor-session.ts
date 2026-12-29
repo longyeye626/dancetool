@@ -12,8 +12,9 @@
  *   → **帧号变化不改身份** → 依赖 `session` 的订阅与 memo **不会每帧失效**。
  */
 import { useEffect, useRef, useState } from 'react';
-import type { Material } from '@material/material/core/model';
+import type { FullTrackView, Material, Vec3 } from '@material/material/core/model';
 import { createPlayer, createTransport, frameAt } from '@material/material/player';
+import { createJointHandleOverlay } from '@material/material/tool';
 
 import { createHostClock } from './clock';
 import {
@@ -34,16 +35,23 @@ export type { EditorSession } from './editor-session-store';
  *
  * @param material 运行时素材包（**没加载出来时是 `null`**）
  * @param container 画布容器（**DOM 就位后才有**）
+ * @param onJointMoved **关节手柄拖完**的回调（**共享层拖拽 → 工具端落盘**）
  * @returns 会话（**还没就绪时是 `null`**）
  */
 export function useEditorSession(
   material: Material | null,
   container: HTMLElement | null,
+  onJointMoved?: (memberId: string, frame: number, joint: number, position: Vec3) => void,
 ): EditorSession | null {
   // ⚠️ **载体只建一次**（`useRef` 持有）→ 会话对象**跨帧同一份**。
   const storeRef = useRef<EditorSessionStore | null>(null);
   if (storeRef.current === null) storeRef.current = createEditorSessionStore();
   const store = storeRef.current;
+  // ⚠️ **回调进 ref** → 它的身份变化**不会**让会话重建（会话身份跨帧不变 · 审计 BO6）。
+  const onJointMovedRef = useRef(onJointMoved);
+  useEffect(() => {
+    onJointMovedRef.current = onJointMoved;
+  }, [onJointMoved]);
   // ⚠️ **这个 state 只用来触发重渲染**（值本身不用）→ 会话里的值变了 → 界面重画。
   const [, rerender] = useState(0);
 
@@ -54,11 +62,32 @@ export function useEditorSession(
     }
 
     const createdTransport = createTransport(material);
+    // ⚠️ **关节手柄**（实施计划 **T24** · `@material/tool`）—— **一份代码**（R10）：
+    //   命中测试 / 拖拽回调 / 屏幕投影全在共享层 → 工具端**不另写一份**。
+    const fullTrack = material.tracks.find(
+      (track): track is FullTrackView => track.kind === 'full',
+    );
+    const jointOverlay =
+      fullTrack === undefined
+        ? undefined
+        : createJointHandleOverlay({
+            track: fullTrack,
+            id: `tool.joint-handle.${fullTrack.memberId}`,
+            onDragEnd: (joint, position) => {
+              onJointMovedRef.current?.(
+                fullTrack.memberId,
+                createdTransport.frame,
+                joint,
+                position,
+              );
+            },
+          });
     const createdPlayer = createPlayer({
       material,
       transport: createdTransport,
       container,
       view: { camera: 'front', aspect: 'auto', framing: 'auto' },
+      ...(jointOverlay === undefined ? {} : { overlays: [jointOverlay] }),
     });
     // ⚠️ **先出一帧**（否则画布在第一帧之前是空的 → 截图 / 观感都像「坏了」）。
     createdPlayer.renderAt(createdTransport.time);
