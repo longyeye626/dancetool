@@ -11,7 +11,14 @@
 | `inference` | `decoded` → `beats_done` | ③ 节拍（8 拍网格） |
 | `inference` | `beats_done` → `pose_done` | ④ 姿态（MediaPipe VIDEO 模式） |
 | `inference` | `pose_done` → `candidates_done` | ⑤ ~ ⑪ 转换 / 朝向 / 走位 / 舞台对齐 / 候选 |
+| `inference` | `candidates_done` → `reviewed` | ⑫ **组包**（**T21-B1**） |
 | `export` | `reviewed` → `exported` | 渲染 / 合成 / 队形图 / 封面（**T27** · 本棒**未实现**） |
+
+⑫ 这一格 = **组包**：产物落 `materials/<material_id>/`
+（`package.json` + `motion/*.bin`）
++ 素材状态位 `draft → reviewed`（走状态机 · **失败则状态位不变**）。
+⚠️ 产物落点是**素材目录**（与编辑台的读写端点一致）
+→ `jobs/<job_id>/` 只留中间产物与代理视频。
 
 ⚠️ **导出轨从 `reviewed` 起跑**（它的素材已经过人工审核）→ 导出作业**由谁创建、
 从哪一格起跑**属 **T21** —— ⚠️ **端点已实现**（`POST /api/materials/{id}/export` · T21 落地）。
@@ -48,12 +55,16 @@ class StageStep:
 
 
 #: **推理轨**的阶段计划（方案 §5.2 的 inference 队列：导入 → 解码 → 节拍 → 姿态 →
-#: 朝向 → 走位 → 候选标注）。
+#: 朝向 → 走位 → 候选标注 → **组包**）。
 INFERENCE_STEPS: tuple[StageStep, ...] = (
     StageStep("imported", "decoded", "ingest"),
     StageStep("decoded", "beats_done", "beats"),
     StageStep("beats_done", "pose_done", "pose"),
     StageStep("pose_done", "candidates_done", "candidates"),
+    # ⚠️ **组包这一格**（**T21-B1** · 写死的落点）：`candidates_done` → `reviewed`
+    # → 产物落在 `materials/<material_id>/`（`package.json` + `motion/*.bin`）
+    # → 素材状态位跟着走（`draft` → `reviewed` · 走**既有状态机**）。
+    StageStep("candidates_done", "reviewed", "assemble"),
 )
 
 #: **导出轨**的阶段计划（方案 §5.2「export 队列 = 渲染 → ffmpeg 合成 → 队形图 → 封面」）。

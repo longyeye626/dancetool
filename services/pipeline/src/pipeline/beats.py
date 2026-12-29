@@ -70,6 +70,7 @@ __all__ = [
     "insert_half_beat_cue",
     "measure_drift",
     "median_beat_interval",
+    "read_beat_job",
     "select_downbeat_beats",
     "snap_downbeats",
     "snap_to_nearest_beat",
@@ -922,6 +923,77 @@ def build_beat_grid(
         hop_length=hop_length,
         drift_threshold=drift_threshold,
     )
+
+
+def read_beat_job(*, workspace: Workspace, job_id: str) -> BeatGrid:
+    """读回 `jobs/<job_id>/beats.json` 里的节拍网格（**节拍那一格的产物**）。
+
+    ⚠️ **为什么要有读口**（组包接线 · **T21-B1**）：节拍网格**已经算好了**、
+    躺在作业目录里 → **重算一遍**既慢、又可能与节拍那一格的结论**不一致**
+    （两处各说各话 → 素材包里的拍点与候选标注里的拍点对不上，**且不报错**）
+    → 这里**读盘上的那一份**。
+
+    ⚠️ **漂移标记 / 断点 / 降级提醒**也一并读回（它们是**作业侧**信息，
+    **不进素材包** · `to_package_dict` 那条路不碰它们）。
+
+    :param workspace: 工作区
+    :param job_id: 作业 id
+    :returns: 节拍网格
+    :raises BeatDetectionError: 产物不在 / 读不出 / 形状不对时
+    """
+    validate_job_id(job_id)
+    path = workspace.job_file(job_id, "beats.json")
+    if not path.is_file():
+        raise BeatDetectionError(f"缺少节拍产物：{path}（节拍阶段没跑过？）")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BeatDetectionError(f"节拍产物读不出来：{path}（{exc}）") from exc
+    if not isinstance(payload, dict):
+        raise BeatDetectionError(f"节拍产物格式不对（要对象）：{path}")
+    try:
+        grid = BeatGrid(
+            bpm=float(payload["bpm"]),
+            offset=float(payload["offset"]),
+            beats=tuple(float(item) for item in payload["beats"]),
+            downbeats=tuple(float(item) for item in payload["downbeats"]),
+            eight_counts=tuple(
+                EightCount(
+                    index=int(item["index"]),
+                    start=float(item["start"]),
+                    end=float(item["end"]),
+                    beat_start=int(item["beat_start"]),
+                    beat_end=int(item["beat_end"]),
+                )
+                for item in payload["eight_counts"]
+            ),
+            drift_markers=tuple(
+                DriftMarker(
+                    beat_index=int(item["beat_index"]),
+                    detected_time=float(item["detected_time"]),
+                    theoretical_time=float(item["theoretical_time"]),
+                    drift=float(item["drift"]),
+                )
+                for item in payload.get("drift_markers") or ()
+            ),
+            breaks=tuple(
+                BeatBreak(
+                    beat_index=int(item["beat_index"]),
+                    gap_start=float(item["gap_start"]),
+                    gap_end=float(item["gap_end"]),
+                    gap_seconds=float(item["gap_seconds"]),
+                )
+                for item in payload.get("breaks") or ()
+            ),
+            cues=tuple(
+                BeatCue(t=float(item["t"]), type=str(item["type"]), note=str(item["note"]))
+                for item in payload.get("cues") or ()
+            ),
+            warnings=tuple(str(item) for item in payload.get("warnings") or ()),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BeatDetectionError(f"节拍产物的形状不对：{path}（{exc}）") from exc
+    return grid
 
 
 def write_beat_job(*, workspace: Workspace, job_id: str, grid: BeatGrid) -> Path:

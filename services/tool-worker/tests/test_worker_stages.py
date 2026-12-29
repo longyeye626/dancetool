@@ -46,7 +46,8 @@ def test_the_two_queues_have_separate_stage_plans() -> None:
     """
     assert INFERENCE_STEPS[0].stage == "imported"
     assert EXPORT_STEPS[0].stage == "reviewed"
-    assert INFERENCE_STEPS[-1].next_stage == "candidates_done"
+    # ⚠️ **推理轨的最后一格 = 组包**（**T21-B1**）：`candidates_done` → `reviewed`。
+    assert INFERENCE_STEPS[-1].next_stage == "reviewed"
     assert EXPORT_STEPS[-1].next_stage == "exported"
     assert set(QUEUE_STEPS) == {"inference", "export"}
 
@@ -61,7 +62,7 @@ def test_the_inference_plan_walks_the_stage_machine_without_skipping() -> None:
     for index, step in enumerate(INFERENCE_STEPS):
         if index + 1 < len(INFERENCE_STEPS):
             assert step.next_stage == INFERENCE_STEPS[index + 1].stage
-    assert stages == ["imported", "decoded", "beats_done", "pose_done"]
+    assert stages == ["imported", "decoded", "beats_done", "pose_done", "candidates_done"]
     assert all(
         stages[index + 1] == INFERENCE_STEPS[index].next_stage for index in range(len(stages) - 1)
     )
@@ -89,7 +90,7 @@ def test_a_worker_only_claims_its_own_queue(
         handlers=recording_handlers(ran),
     )
     inference.run_once()
-    assert ran == ["ingest", "beats", "pose", "candidates"], (
+    assert ran == ["ingest", "beats", "pose", "candidates", "assemble"], (
         "推理 worker 领了导出作业的活（它只该领 inference 那条）"
     )
 

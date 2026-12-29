@@ -129,6 +129,9 @@ def recording_handlers(
         "beats": make("beats"),
         "pose": make("pose"),
         "candidates": make("candidates"),
+        # ⚠️ **组包那一格**（**T21-B1**）：推理轨的**最后一格**
+        # （`candidates_done` → `reviewed`）→ 少了它，推理轨的作业**跑不完**。
+        "assemble": make("assemble"),
         "export": make("export"),
     }
 

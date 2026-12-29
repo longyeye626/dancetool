@@ -48,6 +48,7 @@ from .models import (
     MaterialOut,
     MaterialRegister,
     MaterialStatusUpdate,
+    MotionBatchIn,
     RequestCreate,
     RequestOut,
     RequestUpdate,
@@ -778,11 +779,16 @@ def create_app(
         # ⚠️ **不认识的键**一起交下去 → 落盘层判（400 + 拒因码 · 不静默丢掉）。
         patch.update(body.model_extra or {})
         try:
-            return annotation_write.write_annotations(
+            merged = annotation_write.write_annotations(
                 current_settings.workspace_root, material_id, patch
             )
         except annotation_write.AnnotationWriteError as exc:
             raise _write_error(exc) from exc
+        # ⚠️ **刷新 `materials.updated_at`**（审计 **BU5 · P3**）：写回了 → 素材**被编辑过**
+        # → 素材库的「最近更新」排序**不许说谎**（时间由宿主注入 → 不引入第二个时间源）。
+        with db.session(current_settings.db_path) as conn:
+            repository.touch_material(conn, material_id, _now(request))
+        return merged
 
     @app.put("/api/materials/{material_id}/motion/{member_id}")
     async def put_material_motion(
@@ -795,12 +801,15 @@ def create_app(
         这里的载荷**没有字段**，只有字节 → 守的是**长度**）。
 
         ⚠️ **路径只由包内容推导**（`choreo.tracks[].data`）→ 客户端**不能**指定路径
-        → 目录穿越在后端就被拒。
+        → 目录穿越在后端就被拒；**写回目标必须落在 `motion/` 之内**（审计 **BU4**）。
 
         ⚠️ **长度必须与轨长相符**（`AGENTS.md` §3.3）→ 不符 = **数据损坏**
         → **400 + 拒因码**，**原文件一个字节都不动**。
 
         ⚠️ **原子写**（审计 **BS1 / BT3**）：写盘失败时**原文件逐字节不变**。
+
+        ⚠️ **本端点不带朝向登记** → **登记与写回必须同一个请求**
+        → 带登记的写回走 `PUT /api/materials/{id}/motion`（批量端点 · 审计 **BU3**）。
         """
         current_settings = _settings(request)
         with db.session(current_settings.db_path) as conn:
@@ -816,7 +825,68 @@ def create_app(
             )
         except motion_write.MotionWriteError as exc:
             raise ReasonedError(exc.status_code, exc.detail, reason=exc.reason) from exc
-        return {"member_id": member_id, "data": relative, "bytes": len(payload)}
+        # ⚠️ **刷新 `materials.updated_at`**（审计 **BU5 · P3**）：写回了 → 素材**被编辑过**
+        # → 素材库的「最近更新」排序**不许说谎**（时间由宿主注入 → 不引入第二个时间源）。
+        with db.session(current_settings.db_path) as conn:
+            material = repository.touch_material(conn, material_id, _now(request))
+        return {
+            "member_id": member_id,
+            "data": relative,
+            "bytes": len(payload),
+            "updated_at": material["updated_at"],
+        }
+
+    @app.put("/api/materials/{material_id}/motion")
+    def put_material_motion_batch(
+        material_id: str, body: MotionBatchIn, request: Request
+    ) -> dict[str, Any]:
+        """**批量写回运动数据**（+ **可选**携带朝向覆盖登记）—— 实施计划 **T24**。
+
+        ⚠️ **为什么要有这个端点**（审计 **BU2 / BU3 · P3**）：
+        ① **批量原子**：多成员批量翻转若中途失败 → 前 k−1 个**已落盘**、第 k 个没改
+        → 素材停在**半改状态**，且**重做会重复登记** → 现在**要么全成、要么全不成**；
+        ② **登记与写回同一个请求**：登记与数据**分开两次请求** → 数据已改、登记未写
+        → 不变式 ⑧ **假红** → 现在**同一个请求**里一起落盘
+        （`package.json` 写失败 → **二进制回滚** → 两者**不会**分叉）。
+
+        ⚠️ **登记由前端算好**（core 的 `recordFacingOverride` 语义）→ 后端**只校验与落盘**。
+
+        ⚠️ **失败不许静默**：错误正文写明「**已全部回滚，没有任何成员被改动**」。
+
+        :param material_id: 素材 id
+        :param body: 请求体（成员列表 + 可选的登记列表）
+        :param request: 请求
+        :returns: 写回结果
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=motion_write.WRITE_REASON_MATERIAL_NOT_FOUND,
+                )
+        entries = [
+            motion_write.decode_entry(member.member_id, member.data_base64)
+            for member in body.members
+        ]
+        try:
+            result = motion_write.write_motion_batch(
+                current_settings.workspace_root,
+                material_id,
+                entries,
+                facing_overrides=body.facing_overrides,
+            )
+        except motion_write.MotionWriteError as exc:
+            raise ReasonedError(exc.status_code, exc.detail, reason=exc.reason) from exc
+        # ⚠️ **刷新 `materials.updated_at`**（审计 **BU5 · P3**）。
+        with db.session(current_settings.db_path) as conn:
+            material = repository.touch_material(conn, material_id, _now(request))
+        return {
+            "members": list(result.members),
+            "facing_overrides": result.facing_overrides,
+            "package_updated": result.package_updated,
+            "updated_at": material["updated_at"],
+        }
 
     @app.patch("/api/materials/{material_id}/status", response_model=MaterialOut)
     def set_material_status(

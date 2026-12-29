@@ -36,7 +36,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -55,6 +55,7 @@ __all__ = [
     "OriginalRetentionPolicy",
     "PathEscapeError",
     "SourceLeakError",
+    "StagedWrite",
     "StoreError",
     "UnrecognizedArtifactError",
     "Workspace",
@@ -65,6 +66,8 @@ __all__ = [
     "assert_workspace_invariants",
     "atomic_write_bytes",
     "attach_license",
+    "commit_staged_writes",
+    "discard_staged_writes",
     "dispose_original",
     "find_disallowed_artifacts",
     "find_video_files",
@@ -74,6 +77,7 @@ __all__ = [
     "looks_like_video",
     "material_dir",
     "quarantine_dir",
+    "stage_bytes",
     "staging_dir",
     "tmp_dir",
     "validate_job_id",
@@ -578,6 +582,64 @@ def atomic_write_bytes(
     do_fsync = _fsync if fsync is None else fsync
     do_replace = _replace if replace is None else replace
     do_unlink = _unlink if unlink is None else unlink
+    staged = stage_bytes(target, payload, tmp_dir=tmp_dir, fsync=do_fsync)
+    try:
+        commit_staged_writes([staged], replace=do_replace)
+    except BaseException as exc:
+        leftover = _remove_temporary(staged.temporary, do_unlink)
+        if leftover is not None:
+            raise AtomicWriteError(
+                f"原子写失败：{exc}；**临时文件清理也失败** → 残留 {leftover}"
+                "（它在专用临时目录里，**不在素材目录内** → 不会让素材目录守卫判废；"
+                "但需要人工清理）",
+                leftover=leftover,
+            ) from exc
+        raise
+
+
+@dataclass(frozen=True)
+class StagedWrite:
+    """一次「**已落临时文件、尚未替换**」的写（**两阶段原子写**的第一阶段产物）。
+
+    ⚠️ **为什么要两阶段**（审计 **BU2 · P3**）：单文件原子写只保证「**一个**文件」
+    替换的瞬间是原子的 → 「N 个文件要么全成、要么全不成」**它表达不了**
+    → 多成员批量写回必须**先全部落临时文件**（任一失败 → **一个都没替换**），
+    **再逐个替换**（替换中途失败 → **回滚已替换的那些**）。
+
+    :param target: 目标文件（替换后它就是最终产物）
+    :param temporary: 临时文件（**在专用临时目录里** · 不在素材目录内）
+    :param previous: 替换前的旧字节（`None` = 原来没有这个文件 → 回滚时删掉它）
+    """
+
+    target: Path
+    temporary: Path
+    previous: bytes | None
+
+
+def stage_bytes(
+    target: Path,
+    payload: bytes,
+    *,
+    tmp_dir: Path,
+    fsync: Callable[[int], None] | None = None,
+) -> StagedWrite:
+    """**第一阶段**：把内容落成临时文件（**还不替换**）。
+
+    ⚠️ **临时文件落在专用临时目录**（`tmp_dir`）→ **不在素材目录内**
+    → 残留**不会**被素材目录守卫判成「无法判定的文件」（审计 **BT2 · P3**）。
+
+    ⚠️ **临时文件也走 `Path.write_bytes`**（不是 `os.write`）：故障注入的探针
+    打在这个调用面上（审计 **BS1** 的原探针形态）→ 换成别的写法就
+    「测不到真正的故障点」了。
+
+    :param target: 目标文件（**这一步不动它**）
+    :param payload: 要写的字节
+    :param tmp_dir: 专用临时目录（**不在素材目录内** · 与目标同一文件系统）
+    :param fsync: 刷盘实现（**故障注入接缝**；缺省用真实实现）
+    :returns: 已落盘的临时写（`StagedWrite`）
+    :raises OSError: 落临时文件失败时（临时文件会被清掉）
+    """
+    do_fsync = _fsync if fsync is None else fsync
     tmp_dir.mkdir(parents=True, exist_ok=True)
     try:
         original_mode = target.stat().st_mode & 0o777
@@ -587,9 +649,6 @@ def atomic_write_bytes(
     os.close(handle)
     temporary = Path(temporary_name)
     try:
-        # ⚠️ **临时文件也走 Path.write_bytes**（不是 os.write）：
-        #   故障注入的探针打在这个调用面上（审计 **BS1** 的原探针形态）
-        #   → 换成别的写法就「测不到真正的故障点」了。
         temporary.write_bytes(payload)
         with temporary.open("r+b") as stream:
             stream.flush()
@@ -597,18 +656,85 @@ def atomic_write_bytes(
         if original_mode is not None:
             with contextlib.suppress(OSError):
                 os.chmod(temporary, original_mode)
-        do_replace(temporary, target)
-    except BaseException as exc:
-        leftover = _remove_temporary(temporary, do_unlink)
-        if leftover is not None:
-            raise AtomicWriteError(
-                f"原子写失败：{exc}；**临时文件清理也失败** → 残留 {leftover}"
-                "（它在专用临时目录里，**不在素材目录内** → 不会让素材目录守卫判废；"
-                "但需要人工清理）",
-                leftover=leftover,
-            ) from exc
+    except BaseException:
+        _remove_temporary(temporary, _unlink)
         raise
-    _fsync_directory(target.parent)
+    previous = target.read_bytes() if target.is_file() else None
+    return StagedWrite(target=target, temporary=temporary, previous=previous)
+
+
+def commit_staged_writes(
+    staged: Sequence[StagedWrite],
+    *,
+    replace: Callable[[Path, Path], None] | None = None,
+) -> None:
+    """**第二阶段**：逐个 `os.replace`（**中途失败 → 回滚已替换的那些**）。
+
+    ⚠️ **回滚也走原子写**（`atomic_write_bytes`）→ 回滚本身**不会**把文件写成半截。
+
+    ⚠️ **回滚失败不许静默**：回滚不完整 → 诊断正文里**点名**哪些文件没恢复
+    （否则「已回滚」这句话就是**假的**）。
+
+    :param staged: 已落临时文件的写（**顺序 = 替换顺序**）
+    :param replace: 替换实现（**故障注入接缝**；缺省用真实实现）
+    :raises OSError: 替换失败时（**已替换的那些会被回滚**）
+    """
+    do_replace = _replace if replace is None else replace
+    committed: list[StagedWrite] = []
+    for item in staged:
+        try:
+            do_replace(item.temporary, item.target)
+        except BaseException as exc:
+            problems = _restore_committed(committed)
+            if problems:
+                raise OSError(
+                    f"替换失败：{exc}；**回滚不完整** → {problems}"
+                    "（已替换的文件没有全部恢复 → 需要人工核对）"
+                ) from exc
+            raise
+        committed.append(item)
+    for item in committed:
+        _fsync_directory(item.target.parent)
+
+
+def _restore_committed(committed: Sequence[StagedWrite]) -> list[str]:
+    """把**已替换**的文件恢复成替换前的样子（**回滚**）。
+
+    :param committed: 已替换的写（**逆序恢复**）
+    :returns: 恢复失败的描述列表（**空列表 = 全部恢复成功**）
+    """
+    problems: list[str] = []
+    for item in reversed(committed):
+        try:
+            if item.previous is None:
+                item.target.unlink(missing_ok=True)
+            else:
+                atomic_write_bytes(item.target, item.previous, tmp_dir=item.temporary.parent)
+        except OSError as exc:
+            problems.append(f"{item.target}：{exc}")
+    return problems
+
+
+def discard_staged_writes(
+    staged: Sequence[StagedWrite],
+    *,
+    unlink: Callable[[Path], None] | None = None,
+) -> list[Path]:
+    """**放弃**已落临时文件但**还没替换**的写（清掉临时文件）。
+
+    ⚠️ **清理失败不许静默**（审计 **BT2 · P3**）→ 返回残留路径（**空列表 = 全清掉了**）。
+
+    :param staged: 已落临时文件的写
+    :param unlink: 删除实现（**故障注入接缝**；缺省用真实实现）
+    :returns: 残留的临时文件路径
+    """
+    do_unlink = _unlink if unlink is None else unlink
+    leftovers: list[Path] = []
+    for item in staged:
+        leftover = _remove_temporary(item.temporary, do_unlink)
+        if leftover is not None:
+            leftovers.append(leftover)
+    return leftovers
 
 
 @dataclass(frozen=True)

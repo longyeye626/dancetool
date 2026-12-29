@@ -447,6 +447,86 @@ export function putMaterialMotion(
 }
 
 /**
+ * **批量写回**里的**一个成员**（实施计划 **T24** · 审计 **BU2 / BU3**）。
+ */
+export interface MaterialMotionMember {
+  /** 成员 id（**必须在包内 `choreo.tracks[]` 里**）。 */
+  readonly member_id: string;
+  /** 新的轨数据（**base64** · JSON 请求体只能带文本）。 */
+  readonly data_base64: string;
+}
+
+/**
+ * **朝向覆盖登记**的一条（包内 `annotations.facing_overrides[]` 的形状）。
+ *
+ * ⚠️ **由 core 的 `recordFacingOverride` 算出**（审计 **BU3**）→ 前端**不许**自己拼。
+ */
+export interface FacingOverrideRecord {
+  /** 成员 id。 */
+  readonly member_id: string;
+  /** 区间起始（**秒** · 闭）。 */
+  readonly start: number;
+  /** 区间结束（**秒** · 开）。 */
+  readonly end: number;
+  /** 覆盖原因（`manual_flip` / `manual_point` / `temporal_disambig`）。 */
+  readonly reason: string;
+}
+
+/**
+ * **批量写回**的结果（实施计划 **T24** · 审计 **BU2 / BU3**）。
+ */
+export interface MaterialMotionBatchResult {
+  /** 每个成员的落盘结果。 */
+  readonly members: readonly {
+    readonly member_id: string;
+    readonly data: string;
+    readonly bytes: number;
+  }[];
+  /** 落盘的朝向覆盖登记**条数**（**登记一次** · 不重复登记）。 */
+  readonly facing_overrides: number;
+  /** 这次是不是**改了 `package.json`**（带登记时才是 `true`）。 */
+  readonly package_updated: boolean;
+  /** 素材的 `updated_at`（**写回会刷新它** · 审计 **BU5**）。 */
+  readonly updated_at: string;
+}
+
+/**
+ * **批量写回运动数据**（实施计划 **T24** · 审计 **BU2 / BU3**）—— **一个请求**。
+ *
+ * ⚠️ **为什么要有批量端点**：多成员批量翻转若逐个 PUT → 中途失败 → 前 k−1 个
+ *   **已落盘**、第 k 个没改 → 素材停在**半改状态**，且**重做会重复登记**
+ *   → 现在**一次请求写 N 个成员**：**要么全成、要么全不成**。
+ *
+ * ⚠️ **登记与写回是同一个请求**（审计 **BU3**）：`facingOverrides` 由
+ *   **core 的 `recordFacingOverride`** 算好随请求提交 → 后端**一起落盘**
+ *   → 数据与登记**不会**分叉（不变式 ⑧ **不会**假红）。
+ *
+ * ⚠️ **失败不许静默**：后端给 **4xx / 5xx + 拒因码** → 这里抛 {@link ApiError}。
+ *
+ * @param materialId 素材 id
+ * @param members 要写的成员（**同一成员不许出现两次**）
+ * @param facingOverrides 新的**完整**朝向覆盖登记（不给 = 这次不登记）
+ * @returns 落盘结果
+ */
+export function putMaterialMotionBatch(
+  materialId: string,
+  members: readonly MaterialMotionMember[],
+  facingOverrides?: readonly FacingOverrideRecord[],
+): Promise<MaterialMotionBatchResult> {
+  return request<MaterialMotionBatchResult>(
+    `/api/materials/${materialId}/motion`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        members,
+        ...(facingOverrides === undefined ? {} : { facing_overrides: facingOverrides }),
+      }),
+    },
+  );
+}
+
+/**
  * **代理视频**的 URL（给 `<video src>` 用 · 实施计划 **T22**）。
  *
  * ⚠️ **为什么给 URL 而不是 blob**：代理视频是**流式**端点 → `<video>` 自己拉

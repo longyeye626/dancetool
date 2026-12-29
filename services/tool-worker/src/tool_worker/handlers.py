@@ -21,27 +21,42 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import av
+from pipeline.assemble import (
+    FullFrame,
+    MemberSpec,
+    PackageSpec,
+    assemble_package,
+    assert_material_artifacts,
+)
 from pipeline.audio import extract_audio
-from pipeline.beats import build_beat_grid, write_beat_job
+from pipeline.beats import build_beat_grid, read_beat_job, write_beat_job
 from pipeline.candidates import build_candidates
 from pipeline.confidence import run_self_consistency_checks
 from pipeline.facing import resolve_facing
-from pipeline.formation import PIXEL_PROXY_SOURCE, build_root_track, root_from_hips
+from pipeline.formation import (
+    PIXEL_PROXY_SOURCE,
+    RootSample,
+    build_root_track,
+    root_from_hips,
+)
 from pipeline.ingest import SourceSpec, download_file, ingest
 from pipeline.joints import JOINT_NAMES, JointFrame, JointReading
 from pipeline.pose import extract_pose, write_pose_job
 from pipeline.stage_rotation import apply_stage_rotation
 from pipeline.transform import compute_hip_height, compute_scale, to_world
+from tool_api import db, repository
 
 from .contracts import JobContext, StageHandler, StageInputMissingError, StageNotImplementedError
 
 __all__ = [
     "DEFAULT_MEMBER_ID",
     "build_default_handlers",
+    "handle_assemble",
     "handle_beats",
     "handle_candidates",
     "handle_export",
@@ -53,6 +68,14 @@ __all__ = [
 
 #: **单人素材**的成员 id（v1 的走位只有单人像素代理一条路 · 方案 §5.5.4）。
 DEFAULT_MEMBER_ID: str = "center"
+
+#: **包内 `source.kind` 的推导表**（`editorial` / `ugc`）。
+#:
+#: ⚠️ **为什么是推导**：`materials` 表**没有**这一列 —— 那一列的 `source_kind`
+#: 是来源**位置**类型（`url` / `local`），**不是**同一件事
+#: → 真实的「官方剪辑 / 用户自录」这个区分**没有落点** → 组包时按 `version_type` 推导
+#: （`fancam` → `ugc`，其余 → `editorial`）→ **如实登记**（不是登记值，是推导值）。
+_UGC_VERSION_TYPES: Final[frozenset[str]] = frozenset({"fancam"})
 
 #: **代理视频**的文件名（`pipeline.ingest` 的转码产物 · 方案 §5.3）。
 PROXY_FILENAME: str = "proxy.mp4"
@@ -86,6 +109,7 @@ def build_default_handlers() -> dict[str, StageHandler]:
         "beats": handle_beats,
         "pose": handle_pose,
         "candidates": handle_candidates,
+        "assemble": handle_assemble,
         "export": handle_export,
     }
 
@@ -173,6 +197,12 @@ def handle_ingest(context: JobContext) -> None:
             source=source,
             source_fps=source_fps,
             stage_rotation=context.stage_rotation,
+            # ⚠️ **素材 id 也记进导入元数据**（**素材级字段** · 方案 §5.4）
+            # → 组包那一格可以**核对**「这份作业目录属于哪条素材」
+            # → 作业目录被复用 / 串了 → **当场拒**（不把别的素材的数据装进包里）。
+            material_id=(
+                str(context.job["material_id"]) if context.job.get("material_id") else None
+            ),
             # ⚠️ **处置口径不传** → 走 `ingest()` 的默认（`DELETE` = **原片用完即删**，
             # `AGENTS.md` §5 规则 6）→ **显式传 `None` 会把处置记录写成空的**。
         )
@@ -281,6 +311,191 @@ def handle_candidates(context: JobContext) -> None:
         encoding="utf-8",
         newline="\n",
     )
+
+
+def handle_assemble(context: JobContext) -> None:
+    """**组包**（方案 §5.5 ⑫ · **T21-B1**）：把管线产物**组装成素材包**并落盘。
+
+    ⚠️ **产物落点** = `workspace/materials/<material_id>/`（**不进 `jobs/`**）
+    → 与 **T22 / T23** 的读写端点**完全一致**（`GET /api/materials/{id}/package`、
+    `PUT .../motion/...` 都按 `materials/<id>/` 定位）→ **一份包、一处落点**
+    （「两份包」= 两处各说各话 = 本项目最贵的那类洞）。
+    ⚠️ **视频绝不进 `materials/`**（`AGENTS.md` §5 规则 2 / §6）：作业目录里只留
+    **中间产物与代理视频**。
+
+    ⚠️ **spec 的来源 = 作业目录里的中间产物**（**不编数据、不用默认值糊**）：
+    `pose.json`（姿态）· `beats.json`（节拍）· `materials` 行（来源与机位）
+    → 转换 / 朝向 / 走位 / 舞台对齐**用管线里已有的那几件**
+    （与 `handle_candidates` **同一套**）→ **同一个输入 → 同一个包**。
+
+    ⚠️ **写入侧保证**（审计 **BM1 / BM7 / BM8**）：产物落盘**必须经由**
+    `pipeline.assemble.assert_material_artifacts`（包过 schema 校验 + 包内 `id` 对得上
+    + 它声明的 `derived.*` 都真的在位）→ **不许**在接线处另写一份校验。
+
+    ⚠️ **状态位**（审计 **BM1**）：组包**成功** → `materials.status` 由 `draft` → `reviewed`
+    （走**既有状态机** `MATERIAL_STATUS_TRANSITIONS`；跳级 / 回退 / 复活**一律被拒**）；
+    组包**失败** → 状态位**不变**（**不许**先改状态再组装）。
+
+    :param context: 阶段上下文
+    :raises StageInputMissingError: 作业没关联素材 / 素材不在 / 中间产物不在时
+    :raises AssembleError: 组包不满足硬约束时
+    """
+    material_id = context.job.get("material_id")
+    if not isinstance(material_id, str) or material_id == "":
+        raise StageInputMissingError("这条作业没有关联素材 → 无从组包（素材 id 由作业行带）")
+    with db.session(context.db_path) as conn:
+        material = repository.get_material(conn, material_id)
+    if material is None:
+        raise StageInputMissingError(f"素材不存在：{material_id}")
+
+    frames, fps = load_joint_frames(context.job_dir / POSE_FILENAME)
+    grid = read_beat_job(workspace=context.workspace, job_id=context.job_id)
+    metadata = _read_json(context.job_dir / INGEST_FILENAME)
+    # ⚠️ **核对作业目录属于哪条素材**（导入元数据里记着素材 id · 方案 §5.4）
+    # → 作业目录被复用 / 串了 → **当场拒**（不把别的素材的数据装进包里）。
+    ingest_material_id = metadata.get("material_id")
+    if isinstance(ingest_material_id, str) and ingest_material_id != material_id:
+        raise StageInputMissingError(
+            f"作业目录属于素材 {ingest_material_id}，但这条作业关联的是 {material_id}"
+            "（作业目录串了 → 当场拒，不组装）"
+        )
+    stage_rotation = context.stage_rotation
+
+    scale_result = compute_scale(frames)
+    hip_result = compute_hip_height(frames, scale=scale_result.scale)
+    world_frames = tuple(
+        to_world(frame, root=(0.0, 0.0, 0.0), hip_height=hip, scale=scale_result.scale)
+        for frame, hip in zip(frames, hip_result.heights, strict=True)
+    )
+    facing_track = resolve_facing(frames, member_id=DEFAULT_MEMBER_ID, fps=fps)
+    facings = tuple(facing_track.facings)
+    roots = tuple(root_from_hips(world_frame) for world_frame in world_frames)
+    # ⚠️ **舞台对齐取返回值**（`apply_stage_rotation` 返回**新的**一段）：
+    # 关节 + root + facing **整帧**一起旋（红线 §3.1）。
+    aligned = apply_stage_rotation(
+        world_frames=world_frames,
+        roots=roots,
+        facings=facings,
+        radians=stage_rotation,
+    )
+
+    member = MemberSpec(
+        member_id=DEFAULT_MEMBER_ID,
+        kind="full",
+        start_index=0,
+        roots=tuple(
+            RootSample(x=root[0], z=root[2], facing=facing)
+            for root, facing in zip(aligned.roots, aligned.facings, strict=True)
+        ),
+        frames=tuple(
+            FullFrame(
+                joints=world_frame,
+                confidences=tuple(reading.confidence for reading in frame.joints),
+                facing=facing,
+            )
+            for world_frame, frame, facing in zip(
+                aligned.world_frames, frames, aligned.facings, strict=True
+            )
+        ),
+    )
+
+    spec = PackageSpec(
+        material_id=material_id,
+        song=_song_block(material),
+        source=_source_block(material),
+        beats_grid=grid,
+        fps=fps,
+        frame_count=len(frames),
+        members=(member,),
+        stage_rotation=stage_rotation,
+        # ⚠️ **朝向登记**（绝对秒 · **全局帧基准** · 消歧那一格的结论）
+        facing_overrides=tuple(facing_track.to_overrides()),
+    )
+    result = assemble_package(spec, workspace=context.workspace)
+    # ⚠️ **写入侧保证**（审计 BM1 / BM7 / BM8）：**经由**它落盘 → 不另写一份校验。
+    assert_material_artifacts(context.workspace, material_id)
+
+    # ⚠️ **告警如实留痕**（缺失关节 / 缺失朝向 → 二进制里写 0.0）→ 写进作业日志。
+    with db.session(context.db_path) as conn:
+        for warning in result.warnings:
+            repository.write_job_log(
+                conn,
+                job_id=context.job_id,
+                stage=context.stage,
+                level="warn",
+                message=warning,
+                now=context.now,
+            )
+        current = repository.get_material(conn, material_id)
+        if current is not None and str(current["status"]) != "reviewed":
+            # ⚠️ **走既有状态机**（跳级 / 回退 / 复活**一律被拒** · 审计 BM1）。
+            repository.set_material_status(
+                conn,
+                material_id,
+                "reviewed",
+                context.now,
+                workspace=context.workspace,
+            )
+
+
+def _song_block(material: Mapping[str, Any]) -> dict[str, Any]:
+    """素材包 `song` 块（**从素材行取** · 只有 `version_type` 必填）。
+
+    :param material: 素材行
+    :returns: `song` 块
+    """
+    block: dict[str, Any] = {
+        "title": str(material["song"]),
+        "version_type": str(material["version_type"]),
+    }
+    artist = material.get("artist")
+    if isinstance(artist, str) and artist != "":
+        block["artist"] = artist
+    return block
+
+
+def _source_block(material: Mapping[str, Any]) -> dict[str, Any]:
+    """素材包 `source` 块（**权属记录** · `AGENTS.md` §5 规则 4）。
+
+    ⚠️ **`source.kind`（editorial / ugc）是推导出来的**（`materials` 表**没有**这一列
+    —— 那一列的 `source_kind` 是来源**位置**类型：url / local，**不是**同一件事）
+    → 按 `version_type` 推导（`fancam` → `ugc`，其余 → `editorial`）
+    → **如实登记**（计划附录 B 的 T21-B1 条目里写着这条推导）。
+
+    ⚠️ **`reviewed_at` / `captured_at` 是日期**（schema 的 pattern 是 `YYYY-MM-DD`）
+    → 素材行里存的是**时间戳** → 取**日期部分**（不合形状 → schema 校验当场拒）。
+
+    :param material: 素材行
+    :returns: `source` 块
+    """
+    version_type = str(material["version_type"])
+    block: dict[str, Any] = {
+        "kind": "ugc" if version_type in _UGC_VERSION_TYPES else "editorial",
+        "url": str(material["source_url"]),
+        "license": str(material["license"]),
+        "reviewer": str(material["reviewer"]),
+        "reviewed_at": _date_part(material.get("reviewed_at")),
+        "captured_at": _date_part(material.get("source_captured_at")),
+    }
+    evidence = material.get("license_evidence")
+    if isinstance(evidence, str) and evidence != "":
+        block["license_evidence"] = evidence
+    return block
+
+
+def _date_part(value: Any) -> str | None:
+    """取一个时间戳的**日期部分**（`YYYY-MM-DD`）。
+
+    ⚠️ **不合形状就原样交出去** → 由 **schema 校验**当场拒（**不许**这里悄悄改写）。
+
+    :param value: 时间戳（字符串）或 `None`
+    :returns: 日期部分（`None` = 没有值）
+    """
+    if not isinstance(value, str) or value == "":
+        return None
+    if len(value) >= 10 and value[4] == "-" and value[7] == "-":
+        return value[:10]
+    return value
 
 
 def handle_export(context: JobContext) -> None:

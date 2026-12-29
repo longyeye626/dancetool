@@ -51,7 +51,7 @@ def test_a_job_runs_through_every_stage_of_its_queue(
     workspace: object,
     clock: object,
 ) -> None:
-    """**一条作业跑完整条推理轨**（四个阶段 → `candidates_done` → `done`）。
+    """**一条作业跑完整条推理轨**（五个阶段 → `reviewed` → `done`）。
 
     ⚠️ **反例**：让 worker **只跑一格**就退出 → 作业永远停在中间 → 本用例**红**。
     """
@@ -66,13 +66,14 @@ def test_a_job_runs_through_every_stage_of_its_queue(
     outcome = worker.run_once()
     assert outcome is not None
     assert outcome.result == "done"
-    assert ran == ["ingest", "beats", "pose", "candidates"]
+    assert ran == ["ingest", "beats", "pose", "candidates", "assemble"]
 
     with db.session(db_path) as conn:
         job = repository.get_job(conn, "job_w")
     assert job is not None
     assert job["status"] == "done"
-    assert job["stage"] == "candidates_done"
+    # ⚠️ **推理轨的最后一格 = 组包**（**T21-B1**）→ 作业停在 `reviewed`。
+    assert job["stage"] == "reviewed"
     assert job["progress"] == 1.0
 
 
@@ -126,13 +127,13 @@ def test_the_worker_resumes_from_the_stage_it_stopped_at(
     # `run()` = **启动时的崩溃恢复** + 领活 → 这正是「重启 worker」那条路径
     processed = restarted.run()
     assert processed == 1, "重启后的 worker 必须处理那一条作业"
-    assert second_ran == ["beats", "pose", "candidates"], "续跑必须跳过已完成的阶段"
+    assert second_ran == ["beats", "pose", "candidates", "assemble"], "续跑必须跳过已完成的阶段"
 
     with db.session(db_path) as conn:
         job = repository.get_job(conn, "job_w")
     assert job is not None
     assert job["status"] == "done"
-    assert job["stage"] == "candidates_done"
+    assert job["stage"] == "reviewed"
 
     # **产物齐全**
     job_dir = workspace.ensure_job("job_w")  # type: ignore[attr-defined]

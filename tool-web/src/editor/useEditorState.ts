@@ -8,16 +8,11 @@
  * ⚠️ **朝向覆盖的登记走 core 的 recordFacingOverride**（登记职责在 core，不在 UI）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  recordFacingOverride,
-  type FacingOverrideReason,
-  type Material,
-} from '@material/material/core/model';
+import type { Material } from '@material/material/core/model';
 
 import { ApiError, listSectionLabels, patchMaterialAnnotations } from '../api/client';
 import {
   buildTimelineEdits,
-  setFacingOverrides,
   toPatch,
   type TimelineEdits,
 } from './timeline-edit';
@@ -59,13 +54,12 @@ export interface EditorStateApi {
   undoEdit(): void;
   /** 重做一步。 */
   redoEdit(): void;
-  /** **登记一段朝向覆盖**（**登记走 core** —— 界面只给帧号区间）。 */
-  registerFacingOverride(
-    memberId: string,
-    startFrame: number,
-    endFrame: number,
-    reason: FacingOverrideReason,
-  ): void;
+  /**
+   * **把运行时的朝向登记口复位成草稿里的那份**（审计 **BU3**）。
+   *
+   * ⚠️ **登记本身走 core**（审计 **F7**）→ 本函数**只复位**，**不登记**。
+   */
+  syncFacingOverridePort(): void;
 }
 
 /** 编辑状态的**入参**。 */
@@ -221,41 +215,33 @@ export function useEditorState(options: EditorStateOptions): EditorStateApi {
     void commit();
   }, [commit]);
 
-  const registerFacingOverride = useCallback(
-    (
-      memberId: string,
-      startFrame: number,
-      endFrame: number,
-      reason: FacingOverrideReason,
-    ): void => {
-      const stack = stackRef.current;
-      const current = material;
-      if (stack === null || current === null) return;
-      const track = current.tracks.find((item) => item.memberId === memberId);
-      const records = current.annotations?.facing_overrides;
-      if (track === undefined || records === undefined) return;
-      // ⚠️ **先复位成草稿里的那份** → core 的登记口与草稿**永远是同一份**。
-      records.length = 0;
-      for (const record of stack.present.facingOverrides) {
-        records.push({
-          member_id: record.memberId,
-          start: record.start,
-          end: record.end,
-          reason: record.reason,
-        });
-      }
-      // ⚠️ **登记职责在 core**（界面不许自己往包里拼 annotations.facing_overrides）。
-      recordFacingOverride(track, startFrame, endFrame, reason);
-      const next = records.map((record) => ({
-        memberId: record.member_id,
+  /**
+   * **把运行时的朝向登记口复位成草稿里的那份**（审计 **BU3 · P3**）。
+   *
+   * ⚠️ **为什么需要**：core 的登记口 = 包内 `annotations.facing_overrides` 的
+   *   **同一个数组对象** → 批量写回要**自己算**登记内容随请求提交
+   *   → 算之前必须让登记口与草稿**一致**（否则提交的是**上一轮**的登记）。
+   *
+   * ⚠️ **登记本身仍然由 core 负责**（审计 **F7**）：本函数**只复位**，
+   *   **不登记** —— 真正的登记发生在共享层的编辑动作里（`recordFacingOverride`）。
+   */
+  const syncFacingOverridePort = useCallback((): void => {
+    const stack = stackRef.current;
+    const current = material;
+    if (stack === null || current === null) return;
+    const records = current.annotations?.facing_overrides;
+    if (records === undefined) return;
+    // ⚠️ **复位成草稿里的那份** → core 的登记口与草稿**永远是同一份**。
+    records.length = 0;
+    for (const record of stack.present.facingOverrides) {
+      records.push({
+        member_id: record.memberId,
         start: record.start,
         end: record.end,
         reason: record.reason,
-      }));
-      applyEdit(setFacingOverrides(stack.present, next));
-    },
-    [material, applyEdit],
-  );
+      });
+    }
+  }, [material]);
 
   const stack = stackRef.current;
   const baseline = baselineRef.current;
@@ -276,6 +262,6 @@ export function useEditorState(options: EditorStateOptions): EditorStateApi {
     endDragEdit,
     undoEdit,
     redoEdit,
-    registerFacingOverride,
+    syncFacingOverridePort,
   };
 }

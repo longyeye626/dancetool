@@ -108,7 +108,7 @@ export function EditorView({ materialId, onClose }: Props) {
   const motion = useMotionEditor({
     material,
     materialId,
-    registerFacingOverride: editor.registerFacingOverride,
+    syncFacingOverridePort: editor.syncFacingOverridePort,
     reload,
   });
 

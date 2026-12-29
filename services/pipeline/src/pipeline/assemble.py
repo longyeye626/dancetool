@@ -417,6 +417,11 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
     二进制是定长 float32）→ **不许**写时间戳 / `datetime.now()` / 随机数。
     ⚠️ **产物目录** = `workspace/materials/<material_id>/`（**不进版本库**）。
     ⚠️ **顺序**：**先校验 → 再写二进制 → 最后写 manifest** → 校验不过时**不留下半成品**。
+    ⚠️ **写盘失败 → 回滚**（审计 **BU1 · P3**）：**原子写只保证「单个文件」原子**，
+    不保证「多文件事务」→ 写 `package.json` 失败时若不回滚，目录里会留下
+    「**新一版的 `.bin` + 上一版的 `package.json`**」→ 按 §3.3 的**轨长校验**
+    这条素材**读不出来**（一条本来可用的素材变成废品，且**重跑才恢复**）
+    → 现在失败时**逐个恢复本次写过的文件** → 目录要么是**旧状态**、要么**完全干净**。
 
     :param spec: 组包输入
     :param workspace: 工作区（`workspace/` 的布局入口）
@@ -433,32 +438,55 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
     warnings: list[str] = []
     track_paths: list[Path] = []
     expected_names: set[str] = set()
-    for member in spec.members:
-        data_path = _track_data_path(member)
-        expected_names.add(data_path.rsplit("/", 1)[-1])
-        target = material_dir / data_path
-        if member.kind == "full":
-            payload = pack_full_track(member.frames)
-            warnings.extend(_full_track_warnings(member))
-        else:
-            payload = pack_root_track(member.roots)
-            warnings.extend(_root_track_warnings(member))
-        _write_bytes(target, payload, tmp_dir=workspace.tmp_root)
-        actual = target.stat().st_size
-        if actual != len(payload):
-            raise AssembleError(
-                f"{data_path} 写完后的字节数是 {actual}，与打包结果 {len(payload)} 不符 → 数据损坏"
-            )
-        track_paths.append(target)
+    # ⚠️ **回滚账本**（审计 **BU1 · P3**）：本次**动过**的每个文件 + 它**替换前**的字节
+    # → 写盘失败时**逐个恢复** → 目录要么是**旧状态**、要么**完全干净**
+    # → **绝不**留下「新 `.bin` + 旧 `package.json`」的混合目录
+    # （那种目录按 §3.3 的轨长校验**读不出来** → 一条本来可用的素材变成废品）。
+    touched: list[tuple[Path, bytes | None]] = []
+    try:
+        for member in spec.members:
+            data_path = _track_data_path(member)
+            expected_names.add(data_path.rsplit("/", 1)[-1])
+            target = material_dir / data_path
+            if member.kind == "full":
+                payload = pack_full_track(member.frames)
+                warnings.extend(_full_track_warnings(member))
+            else:
+                payload = pack_root_track(member.roots)
+                warnings.extend(_root_track_warnings(member))
+            previous = target.read_bytes() if target.is_file() else None
+            _write_bytes(target, payload, tmp_dir=workspace.tmp_root)
+            touched.append((target, previous))
+            actual = target.stat().st_size
+            if actual != len(payload):
+                raise AssembleError(
+                    f"{data_path} 写完后的字节数是 {actual}，"
+                    f"与打包结果 {len(payload)} 不符 → 数据损坏"
+                )
+            track_paths.append(target)
 
-    # 产物目录里**不许**留下上一次的陈旧二进制（否则「逐字节相同」只对包内文件成立，
-    # 目录内容会随重跑次数变化）→ 只清理 motion/ 直属的、这次不产生的 .bin。
-    for stale in sorted(motion_dir.glob("*.bin")):
-        if stale.name not in expected_names:
-            stale.unlink()
+        # 产物目录里**不许**留下上一次的陈旧二进制（否则「逐字节相同」只对包内文件成立，
+        # 目录内容会随重跑次数变化）→ 只清理 motion/ 直属的、这次不产生的 .bin。
+        for stale in sorted(motion_dir.glob("*.bin")):
+            if stale.name not in expected_names:
+                previous = stale.read_bytes()
+                stale.unlink()
+                touched.append((stale, previous))
 
-    package_path = material_dir / PACKAGE_FILE_NAME
-    _write_bytes(package_path, package_bytes(package), tmp_dir=workspace.tmp_root)
+        package_path = material_dir / PACKAGE_FILE_NAME
+        _write_bytes(package_path, package_bytes(package), tmp_dir=workspace.tmp_root)
+    except BaseException as exc:
+        # ⚠️ **回滚**（审计 **BU1 · P3**）：失败 → **把本次动过的文件恢复回去**
+        # → 目录回到**旧状态**（之前没有组过包 → 就是**完全干净**）。
+        problems = _rollback_written(touched, tmp_dir=workspace.tmp_root)
+        note = (
+            "组包写盘失败 → **已回滚本次写过的文件**"
+            "（目录回到失败前的状态：新旧混合的不一致目录**不会**留下 · 审计 BU1）"
+        )
+        if problems:
+            note += f"；⚠️ **回滚不完整** → {problems}（需要人工核对）"
+        exc.add_note(note)
+        raise
     return AssembleResult(
         material_dir=material_dir,
         package_path=package_path,
@@ -567,6 +595,34 @@ def _write_bytes(path: Path, payload: bytes, *, tmp_dir: Path) -> None:
     :param tmp_dir: 专用临时目录（**不在素材目录内** · 与目标同一文件系统）
     """
     atomic_write_bytes(path, payload, tmp_dir=tmp_dir)
+
+
+def _rollback_written(
+    touched: Sequence[tuple[Path, bytes | None]],
+    *,
+    tmp_dir: Path,
+) -> list[str]:
+    """把**本次写过的文件**恢复成写之前的样子（**回滚** · 审计 **BU1 · P3**）。
+
+    ⚠️ **回滚也走原子写**（`atomic_write_bytes`）→ 回滚本身**不会**把文件写成半截。
+
+    ⚠️ **回滚失败不许静默** → 返回恢复失败的描述（**空列表 = 全部恢复成功**）
+    → 调用方把它**写进异常附注**（不许让「已回滚」这句话变成**假的**）。
+
+    :param touched: （文件 · 替换前的字节；`None` = 原来没有这个文件）
+    :param tmp_dir: 专用临时目录（回滚的原子写也落这里）
+    :returns: 恢复失败的描述列表
+    """
+    problems: list[str] = []
+    for path, previous in reversed(touched):
+        try:
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_write_bytes(path, previous, tmp_dir=tmp_dir)
+        except OSError as exc:
+            problems.append(f"{path}：{exc}")
+    return problems
 
 
 def _finite(value: float) -> float:

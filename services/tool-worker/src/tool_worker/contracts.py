@@ -49,6 +49,7 @@ class JobContext:
     :param lease_epoch: **本次领用的凭据**（租约世代号 · 审计 **BE2**）
     :param workspace: 工作区（产物落 `jobs/<job_id>/`）
     :param job_dir: 作业目录
+    :param db_path: 库文件路径（**要改素材行**的那一格用它 · 组包那一格）
     :param now: 当前时间戳（**由调用方注入** → 处理器里不许读系统时间）
     :param stage_rotation: **机位角**（弧度 · 来自**素材行** · 方案 §5.4）
     """
@@ -60,6 +61,7 @@ class JobContext:
     lease_epoch: int
     workspace: Workspace
     job_dir: Path
+    db_path: Path
     now: str
     stage_rotation: float = 0.0
 

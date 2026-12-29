@@ -33,6 +33,8 @@ __all__ = [
     "MaterialOut",
     "MaterialRegister",
     "MaterialStatusUpdate",
+    "MotionBatchIn",
+    "MotionBatchMemberIn",
     "RequestCreate",
     "RequestOut",
     "RequestUpdate",
@@ -309,6 +311,40 @@ class AnnotationPatchIn(BaseModel):
     cues: list[dict[str, Any]] | None = None
     facing_overrides: list[dict[str, Any]] | None = None
     formation_events: list[dict[str, Any]] | None = None
+
+
+class MotionBatchMemberIn(BaseModel):
+    """**批量写回**里的**一个成员**（实施计划 **T24** · 审计 **BU2 / BU3**）。
+
+    ⚠️ **二进制走 base64**：批量写回是 **JSON** 请求体（多个成员 + 朝向登记）
+    → 二进制只能编码进 JSON → **解不开就是请求体坏了** → 落盘层**当场拒**
+    （`motion_invalid_payload`）。
+
+    :param member_id: 成员 id（**必须在包内 `choreo.tracks[]` 里**）
+    :param data_base64: 新的轨数据（base64）
+    """
+
+    member_id: str = Field(min_length=1)
+    data_base64: str = Field(min_length=1)
+
+
+class MotionBatchIn(BaseModel):
+    """**批量写回运动数据**的请求体（实施计划 **T24** · 审计 **BU2 / BU3**）。
+
+    ⚠️ **登记与写回是同一个请求**（审计 **BU3 · P3**）：登记**不是**另一条请求
+    → 数据已改、登记未写 → 不变式 ⑧ **假红** → 现在**同一个请求里一起落盘**。
+
+    ⚠️ **`facing_overrides` 是「新的完整列表」**（**整块替换**语义）
+    → 重做同一次批量写回**不会重复登记**（替换 ≠ 追加）。
+
+    :param members: 要写的成员（**同一成员不许出现两次**）
+    :param facing_overrides: 新的**完整**朝向覆盖登记（`None` = 这次不登记）
+    """
+
+    # ⚠️ **不写 `min_length=1`**：空批次要**走到落盘层**去拿**机器可读的拒因码**
+    # （`motion_batch_empty`）→ FastAPI 的 422 只会给一条**没有码**的校验错误。
+    members: list[MotionBatchMemberIn] = Field(default_factory=list)
+    facing_overrides: list[dict[str, Any]] | None = None
 
 
 class BatchTakedown(BaseModel):

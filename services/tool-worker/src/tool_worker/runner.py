@@ -330,6 +330,8 @@ class Worker:
             lease_epoch=lease_epoch,
             workspace=self._workspace,
             job_dir=job_dir,
+            # ⚠️ **库文件路径也注入**（组包那一格要改**素材行**的状态位 · T21-B1）
+            db_path=self._db_path,
             now=self._now(),
             stage_rotation=stage_rotation,
         )

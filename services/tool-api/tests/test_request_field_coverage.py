@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import Any, get_type_hints
+from typing import Any, get_args, get_type_hints
 
 import pytest
 from fastapi.routing import APIRoute
@@ -36,6 +36,8 @@ from tool_api.models import (
     JobRetryRequest,
     MaterialRegister,
     MaterialStatusUpdate,
+    MotionBatchIn,
+    MotionBatchMemberIn,
     RequestCreate,
     RequestUpdate,
     SettingPut,
@@ -68,6 +70,10 @@ FIELD_COVERAGE_CASES: tuple[tuple[str, type[Any], str, str | None], ...] = (
     ("takedown_materials", BatchTakedown, "body", None),
     ("put_setting", SettingPut, "body", None),
     ("patch_material_annotations", AnnotationPatchIn, "body", None),
+    # ⚠️ **批量写回**（审计 **BU2 / BU3**）：登记与写回**同一个请求** → 落点是
+    # `motion_write.write_motion_batch`（写文件那一族 · 不是 `repository`）。
+    ("put_material_motion_batch", MotionBatchIn, "body", None),
+    ("put_material_motion_batch", MotionBatchMemberIn, "member", None),
 )
 
 #: **不写库的路由**（写文件）用**另一族落盘层** —— 判据对两族**一视同仁**。
@@ -78,6 +84,9 @@ FIELD_COVERAGE_CASES: tuple[tuple[str, type[Any], str, str | None], ...] = (
 #:   → 改成「按路由查它的落点前缀」→ **强度不变**（字段仍必须真的进实参）。
 SINK_PREFIXES: dict[str, str] = {
     "patch_material_annotations": "annotation_write",
+    # ⚠️ **批量写回落盘层**（审计 **BU2 / BU3**）：它写的是 `motion/*.bin` + `package.json`
+    # → 落点是 `motion_write`（**写文件那一族** · 不写库）。
+    "put_material_motion_batch": "motion_write",
 }
 
 
@@ -432,6 +441,11 @@ def _nested_models(model: type[BaseModel]) -> list[type[BaseModel]]:
     藏在 `ImportRequest.material` 里 → 对照表里**另有一行**
     → 枚举若不算这一层 → 会把它**误判成漏登记**。
 
+    ⚠️ **列表里的模型也算**（批量写回那一族 · 审计 **BU2**）：
+    `MotionBatchIn.members` 是 `list[MotionBatchMemberIn]` → 那一族的字段
+    （`member_id` / `data_base64`）**同样不许**「收下了却不落盘」
+    → 枚举若不剥这一层 → 它们的字段**不受任何守门**。
+
     :param model: 请求模型
     :returns: 嵌套模型列表
     """
@@ -440,6 +454,13 @@ def _nested_models(model: type[BaseModel]) -> list[type[BaseModel]]:
         annotation = field.annotation
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
             nested.append(annotation)
+            continue
+        # ⚠️ **列表元素**：把 `list[Model]` 的元素类型也剥出来（**一层**）。
+        args = get_args(annotation)
+        if len(args) == 1:
+            element = args[0]
+            if isinstance(element, type) and issubclass(element, BaseModel):
+                nested.append(element)
     return nested
 
 

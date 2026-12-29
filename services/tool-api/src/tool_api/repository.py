@@ -1282,6 +1282,37 @@ def set_material_status(
     return updated
 
 
+def touch_material(
+    conn: sqlite3.Connection,
+    material_id: str,
+    now: str,
+) -> dict[str, Any]:
+    """**刷新**素材的 `updated_at`（**只改这一列** · 审计 **BU5 · P3**）。
+
+    ⚠️ **为什么要有它**：`materials.updated_at` 的列注释明写
+    「状态位一变就刷新 → 列表里的『更新时间』是真的」
+    → 但**编辑**（写回运动数据 / 写回标注）**不改它**
+    → 被编辑过的素材在「最近更新」排序里**位置不变**
+    → 用户**以为没改过**（素材库是按「最近更新」找活干的入口）→ **说谎**。
+
+    ⚠️ **时间由调用方注入**（`now`）→ **不引入第二个时间源**（`AGENTS.md` §4 / §8）。
+
+    ⚠️ **不许**用它改状态位 → 状态位**只**走 `set_material_status`（状态机那一条路）。
+
+    :param conn: 数据库连接
+    :param material_id: 素材 id
+    :param now: 时间戳（**由调用方注入**）
+    :returns: 更新后的素材行
+    :raises MaterialNotFoundError: 素材不存在时
+    """
+    if get_material(conn, material_id) is None:
+        raise MaterialNotFoundError(f"素材不存在：{material_id}")
+    conn.execute("UPDATE materials SET updated_at = ? WHERE id = ?", (now, material_id))
+    updated = get_material(conn, material_id)
+    assert updated is not None
+    return updated
+
+
 def takedown_materials(
     conn: sqlite3.Connection,
     material_ids: list[str],
