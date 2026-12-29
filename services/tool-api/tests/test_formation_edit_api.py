@@ -361,3 +361,91 @@ def test_the_formation_endpoints_refuse_an_unknown_material(
         json={"points": [{"frame": 0, "x": 1.0, "z": 1.0}]},
     )
     assert response.status_code == 404, response.text
+
+
+# ── BX2 · 轨长口径（`start_index > 0` 的轨） ─────────────────────────────
+
+#: BX2 用：整包帧数。
+OFFSET_FRAME_COUNT: int = 4
+#: BX2 用：该轨的起始全局帧号（**中途入场**）。
+OFFSET_START_INDEX: int = 2
+
+
+def _write_package_with_offset(settings: Settings, material_id: str) -> None:
+    """写一份**带 `start_index > 0` 的轨**的素材包（**合法包** · `AGENTS.md` §3.3）。
+
+    ⚠️ **审计 BX2 · P2**：轨长 = `frame_count − start_index` → 这份包**合法**。
+    此前队形编辑端点按 `stride * frame_count` 判长度 → 这份**合法包被判「数据损坏」**。
+    """
+    material_dir = _material_dir(settings, material_id)
+    (material_dir / "motion").mkdir(parents=True, exist_ok=True)
+    package = json.loads(_package_bytes().decode("utf-8"))
+    package["choreo"]["frame_count"] = OFFSET_FRAME_COUNT
+    package["choreo"]["tracks"][0]["start_index"] = OFFSET_START_INDEX
+    (material_dir / "package.json").write_bytes(
+        json.dumps(package, ensure_ascii=False, indent=2).encode("utf-8")
+    )
+    track_frames = OFFSET_FRAME_COUNT - OFFSET_START_INDEX
+    (material_dir / "motion" / "center.bin").write_bytes(b"\x00" * (track_frames * ROOT_STRIDE * 4))
+
+
+def test_a_track_with_a_start_index_is_not_treated_as_corrupt(
+    client: TestClient, settings: Settings, material_payload: dict[str, str]
+) -> None:
+    """**`start_index > 0` 的合法包 → 落盘成功**（不许被判「数据损坏」）。
+
+    ⚠️ **审计 BX2 · P2**：轨长 = `frame_count − start_index`（`AGENTS.md` §3.3）
+    → 此前按 `stride * frame_count` 判 → **合法包被判 500「数据损坏」**
+    → 而同服务的 `motion_write` 判「长度正确」→ **两条落盘路径结论相反**。
+    """
+    material_id = _register(client, material_payload)
+    _write_package_with_offset(settings, material_id)
+    response = client.patch(
+        f"/api/materials/{material_id}/members/center/root",
+        json={"points": [{"frame": OFFSET_START_INDEX, "x": 1.5, "z": -0.5}]},
+    )
+    assert response.status_code == 200, response.text
+    values = _floats(_material_dir(settings, material_id) / "motion" / "center.bin")
+    # 轨内第 0 帧 = 全局帧 `start_index`。
+    assert values[0] == 1.5
+    assert values[1] == -0.5
+
+
+def test_a_frame_outside_the_track_global_range_is_refused(
+    client: TestClient, settings: Settings, material_payload: dict[str, str]
+) -> None:
+    """**越出该轨的全局帧区间 → 400**（不许放进「整包帧数」那个更宽的区间）。
+
+    ⚠️ 轨覆盖的全局帧区间 = `[start_index, start_index + 轨长)`（`AGENTS.md` §3.3）。
+    """
+    material_id = _register(client, material_payload)
+    _write_package_with_offset(settings, material_id)
+    before = (_material_dir(settings, material_id) / "motion" / "center.bin").read_bytes()
+    for frame in (OFFSET_START_INDEX - 1, OFFSET_FRAME_COUNT):
+        response = client.patch(
+            f"/api/materials/{material_id}/members/center/root",
+            json={"points": [{"frame": frame, "x": 1.0, "z": 1.0}]},
+        )
+        assert response.status_code == 400, response.text
+        assert "reason" in response.json()
+    after = (_material_dir(settings, material_id) / "motion" / "center.bin").read_bytes()
+    assert after == before, "被拒的请求**一个字节都不许动**"
+
+
+def test_a_track_with_a_wrong_byte_length_is_still_refused(
+    client: TestClient, settings: Settings, material_payload: dict[str, str]
+) -> None:
+    """**长度真的不符 → 仍然报错**（不许为了修 BX2 把校验删了）。
+
+    ⚠️ 这是**负控制**：若把长度校验整个去掉，BX2 那条会绿，但这条立刻红。
+    """
+    material_id = _register(client, material_payload)
+    _write_package_with_offset(settings, material_id)
+    path = _material_dir(settings, material_id) / "motion" / "center.bin"
+    path.write_bytes(b"\x00" * (99 * ROOT_STRIDE * 4))
+    response = client.patch(
+        f"/api/materials/{material_id}/members/center/root",
+        json={"points": [{"frame": OFFSET_START_INDEX, "x": 1.0, "z": 1.0}]},
+    )
+    assert response.status_code == 500, response.text
+    assert response.json()["reason"] == "motion_length_mismatch"

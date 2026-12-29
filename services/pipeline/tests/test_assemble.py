@@ -47,6 +47,7 @@ from pipeline.assemble import (
     build_package_json,
     pack_full_track,
     pack_root_track,
+    rollback_assembly_report,
     skeleton_spec,
     validate_package,
 )
@@ -966,3 +967,45 @@ def test_the_material_artifacts_check_accepts_a_package_that_passes_the_schema_c
     validate_package(package)
 
     assert_material_artifacts(workspace, MATERIAL_ID)
+
+
+# ------------------------------------------------- ⑪ 回滚账本（审计 BX3）
+
+
+def test_the_package_json_is_in_the_rollback_ledger(tmp_path: Path) -> None:
+    """**`package.json` 也进回滚账本**（审计 **BX3 · P2**）。
+
+    ⚠️ 此前账本里**只有 `.bin`** → CAS 失败时回滚把 `.bin` 还原了、
+    **却把新写的 `package.json` 留在原地** → 目录变成「旧 .bin + 新 manifest」
+    → 按 §3.3 的**轨长校验**这条素材**读不出来**（一条本来可用的素材变成废品），
+    而回滚**自认「干净」**（返回空问题列表）→ **不报错**。
+    """
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    touched_names = {path.name for path, _ in result.touched}
+    assert "package.json" in touched_names, (
+        "package.json 必须进回滚账本（否则回滚会留下新旧混合的废品目录）"
+    )
+
+
+def test_the_rollback_restores_the_directory_to_the_pre_assembly_state(tmp_path: Path) -> None:
+    """**回滚后目录逐文件核对 == 组包前**（审计 **BX3 · P2**）。
+
+    ⚠️ 这条是 BX3 的**可证伪判据**：若 `package.json` 不在账本里 → 回滚后它还在
+    → `leftover` 非空 → `is_clean` 为假 → 这条立刻红。
+    """
+    workspace = Workspace(root=tmp_path)
+    result = assemble_package(_spec(), workspace=workspace)
+    assert result.package_path.is_file()
+    report = rollback_assembly_report(
+        result.touched,
+        tmp_dir=workspace.tmp_root,
+        material_dir=result.material_dir,
+        expected_files=result.pre_existing_files,
+    )
+    assert not report.problems, report.problems
+    assert not report.leftover, report.leftover
+    assert not report.missing, report.missing
+    assert report.is_clean is True
+    assert not result.package_path.exists(), "回滚后 package.json 必须回到「组包前不存在」"
+    assert not list(result.material_dir.rglob("*.bin")), "回滚后 .bin 必须回到「组包前不存在」"

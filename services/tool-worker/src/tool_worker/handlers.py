@@ -32,7 +32,7 @@ from pipeline.assemble import (
     PackageSpec,
     assemble_package,
     assert_material_artifacts,
-    rollback_assembly,
+    rollback_assembly_report,
 )
 from pipeline.audio import extract_audio
 from pipeline.beats import build_beat_grid, read_beat_job, write_beat_job
@@ -457,14 +457,34 @@ def handle_assemble(context: JobContext) -> None:
             now=context.now,
         )
     if not advanced:
-        problems = rollback_assembly(result.touched, tmp_dir=context.workspace.tmp_root)
+        # ⚠️ **失败正文要写明目录现状**（审计 **BX3 · P2**）：
+        #   「已回滚」这句话必须**是真的** → 回滚之后**逐文件核对**目录
+        #   → 有残留 / 有丢失 / 恢复失败 → **如实写出来**（不许让「已回滚」变成假话）。
+        report = rollback_assembly_report(
+            result.touched,
+            tmp_dir=context.workspace.tmp_root,
+            material_dir=result.material_dir,
+            expected_files=result.pre_existing_files,
+        )
         note = (
             "组包写完，但**素材状态位已被别人改过**"
             f"（期望 {current_status!r}）→ **已回滚本次写过的文件**"
-            "（目录回到失败前的状态：新旧混合的不一致目录**不会**留下 · 审计 BW4）"
+            "（目录回到失败前的状态：新旧混合的不一致目录**不会**留下 · 审计 BW4 / BX3）"
         )
-        if problems:
-            note += f"；⚠️ **回滚不完整** → {problems}（需要人工核对）"
+        if report.problems:
+            note += f"；⚠️ **回滚不完整** → {list(report.problems)}（需要人工核对）"
+        if report.leftover:
+            note += (
+                "；⚠️ **目录里有残留**（本次没写过、但失败前不存在）"
+                f"→ {list(report.leftover)}（需要人工核对）"
+            )
+        if report.missing:
+            note += (
+                "；⚠️ **目录里少了文件**（失败前存在、回滚后不见了）"
+                f"→ {list(report.missing)}（需要人工核对）"
+            )
+        if report.is_clean:
+            note += "；**目录现状已逐文件核对 = 失败前的状态**（无残留 · 无丢失）"
         raise StageConflictError(note)
 
 

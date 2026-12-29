@@ -30,6 +30,7 @@ from . import editor
 from .motion_write import (
     MotionWriteEntry,
     MotionWriteError,
+    expected_motion_length,
     find_member_track,
     read_material_package,
     write_motion_batch,
@@ -110,11 +111,17 @@ def _encode(values: Sequence[float]) -> bytes:
 
 
 def _track_shape(package: Mapping[str, Any], track: Mapping[str, Any]) -> tuple[str, int, int, int]:
-    """取一条轨的**形状**（kind · stride · 起始帧 · 帧数）。
+    """取一条轨的**形状**（kind · stride · 起始帧 · **轨长**）。
+
+    ⚠️ **轨长 = `choreo.frame_count − tracks[].start_index`**（`AGENTS.md` §3.3）
+      → 这里返回的第四项是**这条轨自己的帧数**（**不是**整包的帧数）。
+      → 审计 **BX2 · P2**：此前这里返回的是**整包帧数** → 长度校验按整包帧数判
+      → `start_index > 0` 的**合法包**被当成「数据损坏」（而同一个服务的
+      `motion_write.expected_motion_length` 判「长度正确」）→ **两条落盘路径结论相反**。
 
     :param package: 包对象
     :param track: 轨描述
-    :returns: `(kind, stride, start_index, frame_count)`
+    :returns: `(kind, stride, start_index, track_frames)`
     :raises MotionWriteError: 包 / 轨不合法时
     """
     kind = track.get("kind")
@@ -143,7 +150,8 @@ def _track_shape(package: Mapping[str, Any], track: Mapping[str, Any]) -> tuple[
             f"轨的 start_index 不合法：{start_index!r}",
             status_code=500,
         )
-    return str(kind), stride, start_index, frame_count
+    # ⚠️ **轨长 = 整包帧数 − start_index**（`AGENTS.md` §3.3）—— **不是**整包帧数。
+    return str(kind), stride, start_index, frame_count - start_index
 
 
 def _load(
@@ -154,12 +162,12 @@ def _load(
     :param workspace_root: 工作区根目录
     :param material_id: 素材 id
     :param member_id: 成员 id
-    :returns: `(package, track, kind, stride, start_index, frame_count, values)`
+    :returns: `(package, track, kind, stride, start_index, track_frames, values)`
     :raises MotionWriteError: 包 / 成员 / 数据不在位或读不出时
     """
     package = read_material_package(workspace_root, material_id)
     track = find_member_track(package, member_id)
-    kind, stride, start_index, frame_count = _track_shape(package, track)
+    kind, stride, start_index, track_frames = _track_shape(package, track)
     try:
         data, _relative = editor.read_motion_bytes(workspace_root, material_id, member_id)
     except editor.EditorReadError as exc:
@@ -169,22 +177,31 @@ def _load(
             status_code=404,
         ) from exc
     values = _decode(data)
-    if len(values) != stride * frame_count:
+    # ⚠️ **长度口径只有一处**（审计 **BX2 · P2**）：直接用
+    #   `motion_write.expected_motion_length`（= `frame_count − start_index` × stride × 4）
+    #   → **不许**在本文件再写一遍（两套口径 → 合法包被判「数据损坏」· **不报错**）。
+    expected_bytes = expected_motion_length(package, track)
+    if len(data) != expected_bytes:
         raise _reject(
             "motion_length_mismatch",
             f"成员 {member_id} 的轨数据长度与轨长不符"
-            f"（{len(values)} 个 float ≠ {frame_count} 帧 × {stride}）→ 数据损坏",
+            f"（{len(values)} 个 float ≠ {track_frames} 帧 × {stride}）→ 数据损坏",
             status_code=500,
         )
-    return package, track, kind, stride, start_index, frame_count, values
+    return package, track, kind, stride, start_index, track_frames, values
 
 
-def _check_frame(frame: int, start_index: int, frame_count: int, member_id: str) -> int:
+def _check_frame(frame: int, start_index: int, track_frames: int, member_id: str) -> int:
     """校验**全局帧号**并换算成**轨内帧号**（越界 → 当场拒）。
+
+    ⚠️ **上界用「轨长」**（审计 **BX2 · P2**）：该轨覆盖的全局帧区间 =
+      `[start_index, start_index + 轨长)`（轨长 = `frame_count − start_index`）
+      → **不是** `[start_index, start_index + 整包帧数)`（那会让 `start_index > 0`
+      的轨**允许越出全局帧范围**的帧号）。
 
     :param frame: 全局帧号
     :param start_index: 该轨的起始全局帧号
-    :param frame_count: 轨长（帧）
+    :param track_frames: 轨长（帧）
     :param member_id: 成员 id（诊断用）
     :returns: 轨内帧号
     :raises MotionWriteError: 帧号越界时
@@ -194,11 +211,11 @@ def _check_frame(frame: int, start_index: int, frame_count: int, member_id: str)
             WRITE_REASON_FRAME_OUT_OF_RANGE,
             f"成员 {member_id} 的帧号不合法：{frame!r}",
         )
-    if frame < start_index or frame >= start_index + frame_count:
+    if frame < start_index or frame >= start_index + track_frames:
         raise _reject(
             WRITE_REASON_FRAME_OUT_OF_RANGE,
             f"成员 {member_id} 的帧号 {frame} 越界 —— 该轨覆盖全局帧 "
-            f"[{start_index}, {start_index + frame_count})",
+            f"[{start_index}, {start_index + track_frames})",
         )
     return frame - start_index
 
@@ -245,11 +262,11 @@ def write_member_root(
             WRITE_REASON_EMPTY_POINTS,
             "队形编辑没有要写的帧（points 为空）→ 当场拒，不落盘",
         )
-    _package, _track, kind, stride, start_index, frame_count, values = _load(
+    _package, _track, kind, stride, start_index, track_frames, values = _load(
         workspace_root, material_id, member_id
     )
     for point in points:
-        frame = _check_frame(int(point.get("frame", -1)), start_index, frame_count, member_id)
+        frame = _check_frame(int(point.get("frame", -1)), start_index, track_frames, member_id)
         x = _check_finite(float(point.get("x", 0.0)), "x", member_id)
         z = _check_finite(float(point.get("z", 0.0)), "z", member_id)
         base = frame * stride
@@ -307,11 +324,11 @@ def write_member_facing(
             WRITE_REASON_EMPTY_POINTS,
             "队形编辑没有要写的朝向（facing 为空）→ 当场拒，不落盘",
         )
-    _package, _track, kind, stride, start_index, frame_count, values = _load(
+    _package, _track, kind, stride, start_index, track_frames, values = _load(
         workspace_root, material_id, member_id
     )
     for point in facing_points:
-        frame = _check_frame(int(point.get("frame", -1)), start_index, frame_count, member_id)
+        frame = _check_frame(int(point.get("frame", -1)), start_index, track_frames, member_id)
         facing = _check_finite(float(point.get("facing", 0.0)), "facing", member_id)
         base = frame * stride
         if kind == "full":

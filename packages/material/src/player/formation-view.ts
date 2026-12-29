@@ -188,6 +188,16 @@ export interface FormationProjection {
   readonly px: number;
   /** 纵向位置（0 = 最上 = `-Z`，1 = 最下 = `+Z`）。 */
   readonly py: number;
+  /**
+   * **这个位置是不是越界**（**越界 → 被夹到画面边缘**）。
+   *
+   * ⚠️ **为什么要有它**（审计 **BX5 · P3**）：越界的走位（写坏 / 单位错 / 量纲错）
+   *   被 `clamp01` **夹到画面边缘** → 「人在贴边站着」看起来还挺像回事
+   *   → **错误数据被画成正常画面**，且**不报错、不告警**。
+   * → 这里**只给信号**（绘制口径**不变** · 本轮不必改画法）→ 由**调用方**决定
+   *   画「越界标记」还是至少在工具端提示一句。
+   */
+  readonly clamped: boolean;
 }
 
 /**
@@ -225,7 +235,30 @@ export function projectStageToFormation(
 ): FormationProjection {
   const px = (x - bounds.x.min) / (bounds.x.max - bounds.x.min);
   const py = (z - bounds.z.min) / (bounds.z.max - bounds.z.min);
-  return { px: clamp01(px), py: clamp01(py) };
+  // ⚠️ **越界信号**（审计 **BX5 · P3**）：夹取**不拦下**这件事 → 把它**标出来**。
+  const clamped = !isWithinStage(x, z, bounds);
+  return { px: clamp01(px), py: clamp01(py), clamped };
+}
+
+/**
+ * 某个走位**在不在舞台范围内**（**米**）。
+ *
+ * ⚠️ **越界不是「画边上」**（审计 **BX5 · P3**）：越界说明**数据有问题**
+ *   （写坏 / 单位错 / 量纲错 / 坐标系搞反）→ 调用方**必须能发现**它
+ *   → 本函数是那一份**判定**（与 `projectStageToFormation` 的 `clamped` **同一口径**）。
+ *
+ * @param x 走位横坐标（**米**）
+ * @param z 走位纵深坐标（**米**）
+ * @param bounds 舞台范围（**米**；缺省 = 契约值）
+ * @returns 在范围内时为 `true`
+ */
+export function isWithinStage(
+  x: number,
+  z: number,
+  bounds: FormationStageBounds = DEFAULT_FORMATION_STAGE_BOUNDS,
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+  return x >= bounds.x.min && x <= bounds.x.max && z >= bounds.z.min && z <= bounds.z.max;
 }
 
 /**
@@ -512,6 +545,18 @@ function drawFormationEventStrip(
 }
 
 /**
+ * `drawFormation` 的**结果**（**越界信号** · 审计 **BX5 · P3**）。
+ *
+ * ⚠️ **为什么要有它**：越界的走位被**夹到画面边缘**（画法不变）→ 光看画面**发现不了**
+ *   → 这里把**越界的成员**点名报出来 → 调用方（工具端 / 导出 / 产品端）
+ *   **能画「越界标记」或至少提示一句** → 错误数据不再被画成正常画面。
+ */
+export interface FormationDrawReport {
+  /** **走位越界**的成员 id（**顺序 = `options.members` 的顺序**）。 */
+  readonly outOfBoundsMemberIds: readonly string[];
+}
+
+/**
  * **画俯视队形图**（**唯一的绘制实现** · 计划 §9.3）。
  *
  * ⚠️ **纯函数**：同一组参数 → **同一张图**（逐笔相同）
@@ -520,12 +565,13 @@ function drawFormationEventStrip(
  *
  * @param ctx 2D 画布上下文
  * @param options 参数（成员 / 走位轨 / 队形变化点 / 时刻 / 呈现参数）
+ * @returns 绘制报告（**越界信号** · 审计 **BX5 · P3**）
  * @throws {PlayerError} 视口尺寸拿不到时
  */
 export function drawFormation(
   ctx: FormationCanvasContext,
   options: FormationViewOptions,
-): void {
+): FormationDrawReport {
   const viewport = resolveViewport(ctx, options.viewport);
   const bounds = options.stageBounds ?? DEFAULT_FORMATION_STAGE_BOUNDS;
   const presentation = options.presentation;
@@ -535,12 +581,16 @@ export function drawFormation(
 
   ctx.save();
   drawStageGrid(ctx, bounds, viewport.width, mapHeight, presentation);
+  const outOfBoundsMemberIds: string[] = [];
   for (const member of options.members) {
     const track = options.rootTracks.find((item) => item.memberId === member.memberId);
     if (track === undefined) continue;
     const sample = sampleFormationTrack(track, options.time);
     if (sample === null) continue;
     drawMember(ctx, member, sample, bounds, viewport.width, mapHeight, presentation);
+    // ⚠️ **越界信号**（审计 **BX5 · P3**）：夹到边缘的成员**点名报出来**
+    //   → 调用方能发现「错误数据被画成正常画面」。
+    if (!isWithinStage(sample.x, sample.z, bounds)) outOfBoundsMemberIds.push(member.memberId);
   }
   drawFormationEventStrip(
     ctx,
@@ -551,4 +601,5 @@ export function drawFormation(
     presentation,
   );
   ctx.restore();
+  return { outOfBoundsMemberIds };
 }

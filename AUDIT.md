@@ -25072,3 +25072,122 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 - **工作树纪律**：变异实验**全部**备份式还原 + **sha256 逐字节校验** + 清 `__pycache__` · **全程未用** `git checkout -- .`；
 - **本轮改动**：**只** `AUDIT.md`（**三段 · 只追加**：`0.95` / `7CA` / 附录 `ZBG`）→ **一个提交**；
 - **未做**：未改任何**红线** · 未改**数据契约** · 未碰**受保护路径** · 未改实现代码 · 未发布 · 本轮**不调全局审计**。
+
+## 7CB 实施方**闭环台账**（第七十六轮整改批 · 清 `BX` 段六条 · 2026-12-30）
+
+### 7CB.1 范围 · 纪律
+
+- **范围**：清第七十五轮实施审计（`AUDIT.md` **§0.95 / §7CA / 附录 ZBG** · 编号段 `BX` · 提交 `170bb15` · 结论 **❌ 不通过**）新开的 **BX1 ~ BX6**（**3 条 P2 + 3 条 P3**）；
+- ⚠️ **本棒是纯整改批**：**没有**新增功能 · **不扩项** · **不改红线** · **不改数据契约** · **不发布**；
+- ⚠️ **契约零变化**：`schema/material.schema.json` **未动** · `packages/material/fixtures/**` **未动** · `services/pipeline/src/pipeline/generated/**` **未重生成** · `uv.lock` / `pnpm-lock.yaml` **未动** · `schema_version` 仍为 **1** · **未新增依赖** · 共享层 `packages/material/src/core/**` **一行未改** → **`AGENTS.md` 一字未动**；
+- ⚠️ **§11 第 1 步不触发**：六条都是「**实现没做到规格**」→ **规格本身没变**（轨长口径 §3.3 与半开区间口径早已写死）→ **第 2 步不触发**；
+- **中途的一次故障**：实施棒在落代码途中**输出流损坏**（末条消息漏出裸工具调用）→ **一个提交都没留下** → **主会话接手**（把半成品读完 → 逐条核对 → **补齐全部判据** → 跑完验收 → 落文档 → 提交）。
+
+### 7CB.2 上一轮（第七十五轮）的 **BX1 ~ BX6** —— 逐条状态
+
+| 编号 | 级别 | 触发条件 | 本棒的整改落点 | 状态 |
+|---|---|---|---|---|
+| **BX1** | P2 | 队形图拖朝向箭头松手（登记没跟着走 → 不变式 ⑧ 假红） | `tool-web/src/editor/formation-commit.ts`（**新**）+ 共享层 `recordFormationFacingOverride` → **登记与数据同一个请求** · 登记由 **core 的登记口**算 | ✅ **已清** |
+| **BX2** | P2 | 包里有 `start_index > 0` 的轨（合法包被判「数据损坏」） | `formation_write.py` **复用** `motion_write.expected_motion_length` + 帧号上界改成**该轨的全局帧区间** | ✅ **已清** |
+| **BX3** | P2 | 组包成功但状态位 CAS 失败（回滚漏了 `package.json` → 废品目录且不报错） | `assemble.py` 把 `package.json` **纳入回滚账本** + `rollback_assembly_report` **逐文件核对**目录现状 → worker 失败正文**如实写明** | ✅ **已清** |
+| **BX4** | P3 | 照 TSDoc 读区间（文档写「闭区间」· 实现半开） | `formation-edit.ts` 的 TSDoc **改成半开** + **源码级守门**（不许再写成「闭区间」） | ✅ **已清** |
+| **BX5** | P3 | 走位超出舞台范围（夹到边缘 → 错误数据画成正常画面） | `projectStageToFormation` 给出 `clamped` **越界信号** + `drawFormation` 返回 `outOfBoundsMemberIds` | ✅ **已清** |
+| **BX6** | P3 | 零位移 `pointermove` 后松手（发「什么都没改」的请求） | `finishFormationDrag` **加严**为「位移与朝向档位都没变」→ 不产出提交载荷 | ✅ **已清** |
+
+### 7CB.3 下一棒的**准入清单**
+
+- ✅ **可开工**：**BX 段已清零** → **T26**（候选生成）· **T20-B1**（`job_files` 建表）；
+- ❌ **前置未解除**：**T27**（导出处理器未实现）· **T28**（发布链路的 ④「状态链已到 `exported`」不成立）；
+- 📌 **留给下一轮审计裁决的两处**：① **BX6 的「档位」口径**代价（同档位内拖动不吸附到扇区中心 · 已如实登记）；
+  ② `实施方案.md` §3.2 的 `facing_overrides` 措辞写「闭区间」而实现是**半开**（属**受保护文本** · 本批未改）。
+
+---
+
+## 附录 ZBH：**实施方执行记录**（第七十六轮整改批 · BX1 ~ BX6 · 2026-12-30）
+
+### ZBH.1 改动清单（**逐条落点** · **只追加**）
+
+| 条 | 落点 | 做了什么 |
+|---|---|---|
+| **BX1** | `tool-web/src/editor/formation-commit.ts`（**新**）· `tool-web/src/views/EditorView.tsx` · `packages/material/src/tool/formation-edit.ts` · `packages/material/src/tool/index.ts` | 新增纯逻辑模块 `commitFormationFacing`（**登记走 core 的登记口** → 前端**不许**自己拼）→ 朝向提交**随同一个请求**带上**完整的**登记；共享层新增 `recordFormationFacingOverride`（**逐段连续**登记 · 区间 = **实际写入的那些帧** · 不外扩） |
+| **BX2** | `services/tool-api/src/tool_api/formation_write.py` | 长度校验**复用** `motion_write.expected_motion_length`；`_track_shape` 返回**轨长**（= `frame_count − start_index`）而不是整包帧数；`_check_frame` 的上界改成**该轨的全局帧区间** |
+| **BX3** | `services/pipeline/src/pipeline/assemble.py` · `services/tool-worker/src/tool_worker/handlers.py` | `package.json` **进回滚账本**；新增 `RollbackReport` / `material_dir_files` / `rollback_assembly_report`（**逐文件核对**残留 / 丢失）→ worker 的失败正文**如实写明目录现状** |
+| **BX4** | `tool-web/src/editor/formation-edit.ts` | TSDoc 改成「`startFrame` **闭** / `endFrame` **开**」· 历史说明改写（不再出现「闭区间」字样） |
+| **BX5** | `packages/material/src/player/formation-view.ts` · `tool-web/src/panes/FormationPane.tsx` | 新增 `isWithinStage`；`projectStageToFormation` 返回 `clamped`；`drawFormation` 返回 `FormationDrawReport.outOfBoundsMemberIds` → 工具端**点名提示**越界成员 |
+| **BX6** | `tool-web/src/editor/formation-edit.ts` | 新增 `isFormationDragUnchanged`（位移与朝向**档位**都没变 = 什么都没改）→ `finishFormationDrag` 不产出提交载荷 |
+
+### ZBH.2 判据（**新增用例** · 每条整改**至少一处**能触发它的反例）
+
+| 条 | 判据落点 | 判据分型 |
+|---|---|---|
+| **BX1** | `packages/material/test/tool-formation-edit.test.ts`（登记落进 `annotations` · 区间 = 实际写入的帧 · 不连续帧分段 · 空帧不登记）+ `tool-web/test/editor-formation-commit.test.ts`（**新文件**：请求体**带着登记** · 登记是**完整的那份** · 成员不存在**当场抛错** · 源码级守卫） | 许可型 + 拒绝型 + 登记型 |
+| **BX2** | `services/tool-api/tests/test_formation_edit_api.py`（`start_index > 0` 的合法包 → **落盘成功** · 越出该轨全局区间 → **400** · 长度真的不符 → **仍然报错**（**负控制**）） | 许可型 + 拒绝型 + 负控制 |
+| **BX3** | `services/pipeline/tests/test_assemble.py`（`package.json` **在账本里** · 回滚后**目录逐文件核对 == 组包前**） | 许可型 + 可证伪 |
+| **BX4** | `tool-web/test/editor-formation-edit.test.ts`（落盘帧**不含** `endFrame` · 上界 = `endFrame` **减一** · 源码级守门：**不许**再写成「闭区间」） | 公式型 + 拒绝型 |
+| **BX5** | `packages/material/test/formation-view.test.ts`（界内**不算**越界 · 越界**标出来** · 非有限数**算**越界 · 边界值**不算** · `drawFormation` **点名**越界成员 · 全部界内**一个都不点名**） | 许可型 + 拒绝型 |
+| **BX6** | `tool-web/test/editor-formation-edit.test.ts`（**零位移** → 无提交 · 位移**不为零** → 有提交 · 朝向**没换档位** → 无提交 · 朝向**换了档位** → 有提交） | 许可型 + 拒绝型 |
+
+⚠️ **一条既有用例被改动**（如实登记）：`tool-web/test/editor-formation-edit.test.ts` 的「拖到**正下** → **1 点**」
+原从 **1 点**出发拖到正下 → 按 **BX6** 那就是「**什么都没改**」→ **不提交** → 该用例的**本意**（验**方向映射**）
+必须换一个起点（改为从 **5 点**出发）→ **起点改了，映射的断言没变**。
+
+### ZBH.3 变异实测（**6 处** · **备份式还原** + sha256 逐字节校验 · **绝不用** `git checkout -- .` · 变异后清 `__pycache__`）
+
+| 变异 | 锚点命中 | 实测 | 还原 |
+|---|---|---|---|
+| 朝向提交**不带登记**（第 4 个参数不传） | **1** 次 | 前端提交载荷用例 **FAILED**（2 例红） | sha256 **一致** |
+| 长度校验改回**整包帧数** | **1** 次 | BX2 两条 **FAILED** | sha256 **一致** |
+| `package.json` **不进回滚账本** | **1** 次 | BX3 两条 **FAILED** | sha256 **一致** |
+| 落盘区间改成**闭区间**（`endFrame + 1`） | **1** 次 | BX4 用例 **FAILED** | sha256 **一致** |
+| 越界信号**恒为 false** | **1** 次 | BX5 用例 **FAILED**（2 例红） | sha256 **一致** |
+| 去掉「什么都没改就不提交」的判定 | **1** 次 | BX6 用例 **FAILED**（2 例红） | sha256 **一致** |
+
+### ZBH.4 验收实测（**实施方亲自跑** · 2026-12-30）
+
+| 项 | 命令 | 实测 |
+|---|---|---|
+| **门禁** | `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（退出码 0）· 跳过项：**跨宿主 parity**（产品端未实现）· **线上渲染器校验**（产品端未实现 + CDN 未配置）→ **跳过原因已打印** |
+| **后端** | `uv run --no-sync pytest -q -rs` | **1031 passed / 5 skipped**（上一批 **1026 / 5** → **+5** · **未下降**） |
+| **后端格式** | `uv run ruff format --check services scripts` | **全过**（新增的两处先 `ruff format` 落定） |
+| **后端 lint** | `uv run ruff check services scripts` | **All checks passed!** |
+| **TS 类型** | `pnpm -r typecheck` | 退出码 **0** |
+| **TS 单测** | `pnpm -r test` | `@material/material` **20 文件 / 374 例**（上一批 20 / 364 → **+10**）· `tool-web` **20 文件 / 205 例**（上一批 19 / 194 → **+1 文件 / +11 例**）· **0 失败** |
+| **门禁基线** | `scripts/gate-baseline.json` | 已同步为 **20/374** 与 **20/205**（回写前先做**逐字节往返比对** → 序列化格式**零漂移**） |
+| **受保护路径** | `git diff --name-status <base> HEAD -- schema packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` | **空** |
+| **共享层 core** | `packages/material/src/core/**` | **一行未改** |
+
+⚠️ **一处编码事故（如实登记）**：实施棒写入 `tool-web/src/panes/FormationPane.tsx` 时把**两个 NUL 字节**写进了
+**源码字符串字面量**（`join('\u0000')` 被写成裸 NUL）→ **git 把该文件当二进制**（diff 变成 `Bin`）→
+主会话用**备份式还原 + sha256** 把它改成**转义写法**（`join('\\u0000')`）→ 语义不变、文件回到**文本**。
+
+### ZBH.5 `AUDIT.md` 字节级校验（**只追加**）
+
+| 项 | 实测 |
+|---|---|
+| 追加前工作树 | **0003132267** 字节 · **CRLF 00025193** · **孤立 LF 0** · 无 BOM · **U+FFFD 2** |
+| 本批追加区 | **000013447** 字节（**0003132267** → **003145714**） |
+| 前缀关系 | **追加前**的逐字节内容**仍是**追加后文件的**前缀** → **§0.84 ~ §0.95 / §7BX ~ §7CA / 附录 ZBB ~ ZBG 逐字节未改** |
+| 行尾 | 追加后**全 CRLF** · **孤立 LF 0** |
+| U+FFFD | **2** 枚（**基线既有** · 按口径**不修**）· **本批追加区 0** 枚 |
+| 段号占用 | `7CB` / `ZBH` 各 **1** 处（追加前各 **0** 次）→ 门禁 ⑳ **通过** |
+
+### ZBH.6 未做 / 未验证（**如实登记** · **不许**装作验过）
+
+- **前端界面从未在浏览器人工看过**（**浏览器 MCP 不可用**）→ 队形图的实际观感**无人眼确认**（方向靠**用例**钉死，**观感**没人看过）；
+- **组件本体无单测**（本仓**无 jsdom** 且**不新增依赖**）→ 可测的那一半已抽成**纯函数**，**渲染出来的组件**未测；
+- **BX6 的口径代价**：现在「同档位内拖动」**不提交** → 若成员的 `facing` **不在扇区中心**（生产数据常态），
+  用户在同一档位内拖动**不会**把它吸附到扇区中心（箭头看着动了、落盘没动）→ **本批按审计「档位」口径实现**的**已知代价** → **留给下一轮裁决**；
+- **一处文档口径疑点（未改）**：`实施方案.md` §3.2 的 `facing_overrides` 措辞写「**闭区间**」而实现是**半开**
+  → 属**受保护文本**且 schema 的 `description` 同样这么写 → 改它要动**唯一真相源** → **本批按纪律留着**；
+- **`formation.png` 的真实导出未跑**（**T27**）→ 「工具端与 `formation.png` 像素级一致」仍只到「**同一函数、同一参数**」这一层；
+- **导出处理器未实现** → **`published` 仍不可达**；
+- **真实素材手性未验**（门禁 ⑫ **层 2** 未启用 · MediaPipe 权重缺失）；
+- **并发未用真 worker 复验**（BW4 / BX3 的 CAS **有单测**，**进程级并发**未压）；
+- **多成员 / `start_index > 0` 的真实包未在前端跑过**（BX2 用的是**自造包**）；
+- **BW3 的 409 / 422 只到仓储层与代码层**，未做 **HTTP 端到端**探针（上一批已登记，仍未补）。
+
+### ZBH.7 收尾
+
+- **工作树纪律**：变异实验**全部**备份式还原 + **sha256 逐字节校验** · **全程未用** `git checkout -- .` · 收尾 `git status --short --untracked-files=all` → **空**（提交后）；
+- **本批**：`AUDIT.md`（**两段 · 只追加**）· `后台工具实施计划.md`（**§9.9**）· 代码（共享层 / 后端 / 前端）→ **一个提交**；
+- **未做**：未改任何**红线** · 未改**数据契约** · 未碰**受保护路径** · 未发布 · **本轮不调全局审计**。

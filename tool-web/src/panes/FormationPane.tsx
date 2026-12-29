@@ -125,6 +125,9 @@ export function FormationPane({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [state, setState] = useState<FormationEditState>(EMPTY_FORMATION_EDIT_STATE);
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  // ⚠️ **越界的成员**（审计 **BX5 · P3**）：走位越界被**夹到画面边缘** →
+  //   光看画面**发现不了**（错误数据被画成正常画面）→ 这里**点名报出来**。
+  const [outOfBounds, setOutOfBounds] = useState<readonly string[]>([]);
 
   /** 各成员在画布上的**屏幕位置**（**由数据推导** → 不累加）。 */
   const spots = (): ScreenSpot[] => {
@@ -153,7 +156,7 @@ export function FormationPane({
     if (canvas === null) return;
     const ctx = canvas.getContext('2d');
     if (ctx === null) return;
-    drawFormation(ctx, {
+    const report = drawFormation(ctx, {
       members,
       rootTracks,
       formationEvents,
@@ -161,6 +164,12 @@ export function FormationPane({
       presentation,
       viewport: { width: CANVAS_SIZE, height: CANVAS_SIZE },
     });
+    // ⚠️ **越界信号**（审计 **BX5 · P3**）：夹到边缘的成员**必须被看见**。
+    setOutOfBounds((current) =>
+      current.join('\u0000') === report.outOfBoundsMemberIds.join('\u0000')
+        ? current
+        : report.outOfBoundsMemberIds,
+    );
   }, [members, rootTracks, formationEvents, time, presentation]);
 
   useEffect(() => {
@@ -271,6 +280,12 @@ export function FormationPane({
         ⚠️ **v1 走位是相对量**（像素代理的参考系是**图像**、不是舞台）→ 图上**不标米数**。
         拖成员位置点 = 改走位；拖朝向箭头 = **落成 8 点整数档**（更省事）。
       </p>
+      {outOfBounds.length === 0 ? null : (
+        <p className="pane__note">
+          ⚠️ **走位越界**：{outOfBounds.join('、')} 的走位**超出舞台范围**
+          （图上被**夹到边缘**）→ **数据有问题**（单位错 / 量纲错 / 坐标系搞反）。
+        </p>
+      )}
     </section>
   );
 }

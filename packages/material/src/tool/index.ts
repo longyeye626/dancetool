@@ -46,5 +46,6 @@ export {
   formationFacingPointAngle,
   formationFacingPointIndex,
   formationFramesFromKeyPoints,
+  recordFormationFacingOverride,
   upsertFormationKeyPoint,
 } from './formation-edit.js';

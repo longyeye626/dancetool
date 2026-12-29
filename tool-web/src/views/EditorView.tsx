@@ -28,6 +28,7 @@ import {
   formationFramesForCommit,
   type FormationDragCommit,
 } from '../editor/formation-edit';
+import { commitFormationFacing } from '../editor/formation-commit';
 import { frameRangeOfGroup, groupAt } from '../editor/motion-edit';
 import { buildEditorTimeline, loadEditorMaterial, readFormationEntries } from '../editor/material-source';
 import { resolveShortcut, type ShortcutAction } from '../editor/shortcuts';
@@ -118,6 +119,13 @@ export function EditorView({ materialId, onClose }: Props) {
   }, [materialId]);
 
   const editor = useEditorState({ material, materialId });
+  /**
+   * **把运行时的朝向登记口复位成草稿里的那份**（**登记之前必须做**）。
+   *
+   * ⚠️ **为什么**：core 的登记口 = 包内 `annotations.facing_overrides` 的**同一个数组对象**
+   *   → 登记之前必须让登记口与草稿**一致**（否则提交的是**上一轮**的登记 · 审计 **BU3 / BX1**）。
+   */
+  const syncFacingOverridePort = editor.syncFacingOverridePort;
   const motion = useMotionEditor({
     material,
     materialId,
@@ -217,19 +225,36 @@ export function EditorView({ materialId, onClose }: Props) {
               frames.map((frame) => ({ frame: frame.frame, x: frame.x, z: frame.z })),
             );
           } else {
-            await patchMaterialMemberFacing(
-              materialId,
-              commit.memberId,
-              frames.map((frame) => ({ frame: frame.frame, facing: frame.facing })),
+            // ⚠️ **登记与数据同一个请求**（审计 **BX1 · P2**）：
+            //   队形朝向这一路**也必须带登记** → 数据改了、登记没改
+            //   → 不变式 ⑧「按记录跳过」跳不掉那些帧 → **假红**（数据本身是对的）。
+            //   登记由 **core 的登记口**算（前端**不许**自己拼 · 审计 **F7**）。
+            syncFacingOverridePort();
+            await commitFormationFacing(
+              {
+                material,
+                materialId,
+                memberId: commit.memberId,
+                frames: frames.map((frame) => ({ frame: frame.frame, facing: frame.facing })),
+              },
+              patchMaterialMemberFacing,
             );
           }
           await reload();
         } catch (cause) {
           setError(describeEditorError(cause));
+          // ⚠️ **失败后复位登记口**：core 的登记口**已经被写进了一条记录** →
+          //   重新读一遍素材 → 运行时与服务端**一致**
+          //   （否则下一次提交会带上**幻影登记** · 与 T24 的 `restore()` 同款口径）。
+          try {
+            await reload();
+          } catch {
+            // 读不回来也不许盖掉原本的错误（**如实汇报**上面那条）。
+          }
         }
       })();
     },
-    [material, materialId, formationKeyPoints, reload],
+    [material, materialId, formationKeyPoints, reload, syncFacingOverridePort],
   );
 
   const candidates = useMemo(() => collectCandidates(), []);

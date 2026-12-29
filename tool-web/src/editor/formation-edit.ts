@@ -175,15 +175,48 @@ export function dragFormationPointer(
  * **松手**（`mouseup`）—— **这时才产出提交载荷**。
  *
  * ⚠️ **一次没动过的拖拽 → 没有提交**（不许发一个「什么都没改」的请求）。
+ * ⚠️ **「没动过」= 位移与朝向档位都没变**（审计 **BX6 · P3**）——
+ *   零位移的 `pointermove` 也**不算改动**（值完全相同 → 白发一次请求 + 刷新 `updated_at`）。
  *
  * @param state 当前状态
  * @returns 新的状态（带 `commit`）
  */
+/**
+ * 这次拖拽**到底改没改**（**位移与朝向档位都没变** = 什么都没改）。
+ *
+ * ⚠️ **为什么要单独判**（审计 **BX6 · P3**）：「一次没动过的拖拽 → 没有提交」
+ *   此前**只兑现了一半** —— 只判「有没有 `pointermove`」→ 一次**零位移**的
+ *   `pointermove`（手抖 / 浏览器补一次事件）照样产出**值完全相同**的提交载荷
+ *   → 「什么都没改」的请求被发了 → 还**刷新了 `updated_at`**（素材库「最近更新」被顶上去）。
+ *
+ * ⚠️ **朝向那一条的口径**：朝向的值**恒为扇区中心** → 「值变了」等价于「**档位换了**」
+ *   → 判**档位**（不是判角度相等）：原朝向不在扇区中心时，零位移也会把它**吸附**到扇区中心
+ *   → 那**是真的改了** → 不许用「值相同」把它滤掉（否则用户拖到哪都提交不了）。
+ *
+ * @param drag 拖拽会话
+ * @param preview 拖拽中的预览
+ * @returns 位移与朝向档位都没变时为 `true`
+ */
+export function isFormationDragUnchanged(
+  drag: FormationDragSession,
+  preview: FormationDragPreview,
+): boolean {
+  const samePosition = preview.x === drag.originX && preview.z === drag.originZ;
+  const sameFacingSector =
+    formationFacingPointIndex(preview.facing) === formationFacingPointIndex(drag.originFacing);
+  return samePosition && sameFacingSector;
+}
+
 export function finishFormationDrag(state: FormationEditState): FormationEditState {
   const drag = state.drag;
   const preview = state.preview;
   if (drag === null || preview === null) {
     return { ...state, drag: null, preview: null };
+  }
+  // ⚠️ **什么都没改 → 不提交**（审计 **BX6 · P3**）：位移与朝向档位都没变
+  //   → 产出的载荷**值完全相同** → 不许发那个「什么都没改」的请求（还会刷新 `updated_at`）。
+  if (isFormationDragUnchanged(drag, preview)) {
+    return { ...state, drag: null, preview: null, commit: null };
   }
   return {
     drag: null,
@@ -220,7 +253,11 @@ export function clearFormationCommit(state: FormationEditState): FormationEditSt
  * @param time 被拖的关键点的时刻（**秒**）
  * @param fps 帧率
  * @param frameCount 整段帧数
- * @returns 帧区间（**闭区间** · 全局帧号）
+ * @returns 帧区间（`startFrame` **闭** / `endFrame` **开** · 全局帧号）
+ *
+ * ⚠️ **半开**（审计 **BX4 · P3**）：落盘的帧 = `[startFrame, endFrame)` → **`endFrame` 那一帧不在内**
+ *   （邻居关键点**自己那一帧**不动 · 它有自己的值）。
+ *   → 文档口径与实现**必须一致**（此前这里写成**全闭**、实现却是半开 → 后人按全闭去理解会算错帧数）。
  */
 export function formationAffectedFrames(
   points: readonly FormationKeyPoint[],

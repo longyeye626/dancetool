@@ -89,12 +89,15 @@ __all__ = [
     "FullFrame",
     "MemberSpec",
     "PackageSpec",
+    "RollbackReport",
     "assemble_package",
     "assert_material_artifacts",
     "build_package_json",
+    "material_dir_files",
     "pack_full_track",
     "pack_root_track",
     "rollback_assembly",
+    "rollback_assembly_report",
     "skeleton_spec",
     "validate_package",
 ]
@@ -241,6 +244,11 @@ class AssembleResult:
     #:   → 按 §3.3 的**轨长校验**这条素材**读不出来**）。
     #: → **复用这里的回滚机制**（`rollback_assembly`）→ **不另写一份**。
     touched: tuple[tuple[Path, bytes | None], ...] = ()
+    #: **组包前**素材目录里已有的文件（相对路径 · 排序）。
+    #:
+    #: ⚠️ **为什么需要**（审计 **BX3 · P2**）：回滚之后要能**逐文件核对**
+    #:   「目录 == 失败前的状态」→ 没有这份基线就**只能靠嘴说**。
+    pre_existing_files: tuple[str, ...] = ()
 
 
 def skeleton_spec() -> dict[str, object]:
@@ -447,6 +455,8 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
     warnings: list[str] = []
     track_paths: list[Path] = []
     expected_names: set[str] = set()
+    # ⚠️ **组包前**目录里已有的文件（**回滚后要逐文件核对** · 审计 **BX3 · P2**）。
+    pre_existing_files: tuple[str, ...] = material_dir_files(material_dir)
     # ⚠️ **回滚账本**（审计 **BU1 · P3**）：本次**动过**的每个文件 + 它**替换前**的字节
     # → 写盘失败时**逐个恢复** → 目录要么是**旧状态**、要么**完全干净**
     # → **绝不**留下「新 `.bin` + 旧 `package.json`」的混合目录
@@ -483,7 +493,14 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
                 touched.append((stale, previous))
 
         package_path = material_dir / PACKAGE_FILE_NAME
+        # ⚠️ **`package.json` 也进回滚账本**（审计 **BX3 · P2**）：
+        #   此前账本里**只有 `.bin`** → CAS 失败时回滚把 `.bin` 还原了、
+        #   **却把新写的 `package.json` 留在原地** → 目录变成「旧 .bin + 新 manifest」
+        #   → 按 §3.3 的**轨长校验**这条素材**读不出来**（一条本来可用的素材变成废品），
+        #   而回滚**自认「干净」**（返回空问题列表）→ **不报错**。
+        previous_package = package_path.read_bytes() if package_path.is_file() else None
         _write_bytes(package_path, package_bytes(package), tmp_dir=workspace.tmp_root)
+        touched.append((package_path, previous_package))
     except BaseException as exc:
         # ⚠️ **回滚**（审计 **BU1 · P3**）：失败 → **把本次动过的文件恢复回去**
         # → 目录回到**旧状态**（之前没有组过包 → 就是**完全干净**）。
@@ -502,6 +519,7 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
         track_paths=tuple(track_paths),
         warnings=tuple(warnings),
         touched=tuple(touched),
+        pre_existing_files=pre_existing_files,
     )
 
 
@@ -633,6 +651,81 @@ def _rollback_written(
         except OSError as exc:
             problems.append(f"{path}：{exc}")
     return problems
+
+
+@dataclass(frozen=True, slots=True)
+class RollbackReport:
+    """**回滚的结果**（**目录现状** · 审计 **BX3 · P2**）。
+
+    ⚠️ **为什么要有它**：回滚函数只回答「**我写过的文件**恢复成功了吗」
+      → 调用方拿到一个**空列表**就会以为「目录干净了」
+      → 而实际上目录里可能还留着**本次没写过的**残留（新旧混合 → 素材读不出来）
+      → 这里把**目录现状**一并报出来 → 「已回滚」这句话**才是真的**。
+
+    :param problems: 恢复失败的描述（**空 = 本次写过的文件全部恢复成功**）
+    :param leftover: 回滚后**仍在**目录里、但**失败前不存在**的文件（**残留**）
+    :param missing: **失败前存在**、但回滚后**不见了**的文件（**丢失**）
+    """
+
+    problems: tuple[str, ...] = ()
+    leftover: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+
+    @property
+    def is_clean(self) -> bool:
+        """目录是不是**逐文件核对** = 失败前的状态。
+
+        :returns: 没有恢复失败 / 没有残留 / 没有丢失时为 `True`
+        """
+        return not self.problems and not self.leftover and not self.missing
+
+
+def material_dir_files(material_dir: Path) -> tuple[str, ...]:
+    """列出素材目录下的**文件**（相对路径 · POSIX 分隔 · 排序）。
+
+    ⚠️ **只列文件**（不列目录）→ 目录本身不算「残留」（空目录留着无害）。
+
+    :param material_dir: 素材目录
+    :returns: 相对路径元组（**排序** → 可逐项比对）
+    """
+    if not material_dir.is_dir():
+        return ()
+    return tuple(
+        sorted(
+            path.relative_to(material_dir).as_posix()
+            for path in material_dir.rglob("*")
+            if path.is_file()
+        )
+    )
+
+
+def rollback_assembly_report(
+    touched: Sequence[tuple[Path, bytes | None]],
+    *,
+    tmp_dir: Path,
+    material_dir: Path,
+    expected_files: Sequence[str],
+) -> RollbackReport:
+    """**回滚一次组包写盘**并**报出目录现状**（审计 **BX3 · P2**）。
+
+    ⚠️ **复用 {@link _rollback_written}**（**不另写一份回滚**）→ 恢复动作与
+      {@link rollback_assembly} **完全一致**；本函数只多报一件事：
+      **回滚之后的目录 == 失败前的状态吗**（逐文件核对）。
+
+    :param touched: （文件 · 替换前的字节；`None` = 原来没有这个文件）
+    :param tmp_dir: 专用临时目录（回滚的原子写也落这里）
+    :param material_dir: 素材目录（用来核对目录现状）
+    :param expected_files: **组包前**目录里已有的文件（相对路径）
+    :returns: 回滚报告（**目录现状** + 恢复失败清单）
+    """
+    problems = _rollback_written(touched, tmp_dir=tmp_dir)
+    current = set(material_dir_files(material_dir))
+    expected = set(expected_files)
+    return RollbackReport(
+        problems=tuple(problems),
+        leftover=tuple(sorted(current - expected)),
+        missing=tuple(sorted(expected - current)),
+    )
 
 
 def rollback_assembly(

@@ -256,3 +256,56 @@ describe('俯视队形图 · 源码级守门', () => {
     expect(derived.gridStrokeWidthPx).toBe(2);
   });
 });
+
+
+describe('俯视队形图 · 越界信号（审计 BX5）', () => {
+  it('界内 → **不算越界**（许可型）', () => {
+    expect(projectStageToFormation(0, 0).clamped).toBe(false);
+  });
+
+  it('越界（x 或 z 超出舞台范围）→ **标出来**（不再静默夹成正常画面）', () => {
+    expect(projectStageToFormation(99, 0).clamped).toBe(true);
+    expect(projectStageToFormation(0, 99).clamped).toBe(true);
+    expect(projectStageToFormation(-99, -99).clamped).toBe(true);
+  });
+
+  it('非有限数 → **算越界**（不许当成「在画面里」）', () => {
+    expect(projectStageToFormation(Number.NaN, 0).clamped).toBe(true);
+    expect(projectStageToFormation(0, Number.POSITIVE_INFINITY).clamped).toBe(true);
+  });
+
+  it('**正好在舞台边缘** → 不算越界（边界是闭区间）', () => {
+    expect(projectStageToFormation(DEFAULT_FORMATION_STAGE_BOUNDS.x.max, 0).clamped).toBe(false);
+    expect(projectStageToFormation(0, DEFAULT_FORMATION_STAGE_BOUNDS.z.max).clamped).toBe(false);
+    expect(projectStageToFormation(DEFAULT_FORMATION_STAGE_BOUNDS.x.min, 0).clamped).toBe(false);
+  });
+
+  it('`drawFormation` → **点名报出越界的成员**（界内的**不许**被点名）', () => {
+    const { ctx } = createFakeContext();
+    const report = drawFormation(ctx, {
+      members: [{ memberId: 'inside' }, { memberId: 'outside' }],
+      rootTracks: [
+        { memberId: 'inside', points: [point(0, 0, 0)] },
+        { memberId: 'outside', points: [point(0, 99, 0)] },
+      ],
+      formationEvents: [],
+      time: 0,
+      presentation: PRESENTATION,
+      viewport: VIEWPORT,
+    });
+    expect(report.outOfBoundsMemberIds).toEqual(['outside']);
+  });
+
+  it('全部界内 → **一个都不点名**（不许误报）', () => {
+    const { ctx } = createFakeContext();
+    const report = drawFormation(ctx, {
+      members: [{ memberId: 'm1' }],
+      rootTracks: [{ memberId: 'm1', points: [point(0, 1, 1)] }],
+      formationEvents: [],
+      time: 0,
+      presentation: PRESENTATION,
+      viewport: VIEWPORT,
+    });
+    expect(report.outOfBoundsMemberIds).toEqual([]);
+  });
+});

@@ -16,7 +16,7 @@
  *
  * 红线（`AGENTS.md` §4）：本文件不读时钟、不发网络、不持久化。
  */
-import { facingIndex } from '@material/material/core/model';
+import { facingIndex, recordFacingOverride, type TrackView } from '@material/material/core/model';
 import {
   sampleFormationTrack,
   type FormationKeyPoint,
@@ -156,6 +156,52 @@ export function applyFormationFacingEdit(
     endFrame,
     formationFacingPointAngle(pointIndex),
   );
+}
+
+/**
+ * **登记队形朝向拖拽的那一段覆盖**（**走 core 的登记口** · 审计 **BX1 · P2**）。
+ *
+ * ⚠️ **为什么必须登记**：数据改了、登记没改 → 不变式 ⑧「按记录跳过」跳不掉那些帧
+ *   → **假红**（数据本身是对的，登记是旧的）→ 登记与数据**必须同一个请求**
+ *   （审计 **BU3** 同款口径）。
+ * ⚠️ **登记由 core 算**（`recordFacingOverride` → **帧→秒的换算只发生在 core 的一处**）
+ *   → 前端**不许**自己拼登记（审计 **F7**）。
+ * ⚠️ **登记区间 = 实际写入的那些帧**（**逐段连续**，不外扩）
+ *   → 多覆盖一帧 = 不变式 ⑧ 白白跳过一个**本该被检查**的帧 → **假绿**。
+ *
+ * @param track 目标轨（**运行时轨道视图** · 登记口在它身上）
+ * @param frames 这次**实际写入**的帧号（**全局帧号**）
+ */
+export function recordFormationFacingOverride(track: TrackView, frames: readonly number[]): void {
+  if (frames.length === 0) return;
+  const sorted = [...frames].sort((left, right) => left - right);
+  // ⚠️ **该轨覆盖的全局帧区间**（`AGENTS.md` §3.3）：`[startIndex, startIndex + 轨长)`。
+  const first = track.startIndex;
+  const last = track.startIndex + track.frameCount;
+  let runStart: number | null = null;
+  let previous: number | null = null;
+  const flush = (): void => {
+    if (runStart === null || previous === null) return;
+    const start = Math.max(runStart, first);
+    const end = Math.min(previous + 1, last);
+    if (start < end) recordFacingOverride(track, start, end, 'manual_point');
+  };
+  for (const frame of sorted) {
+    if (previous !== null && frame === previous) continue;
+    if (runStart === null) {
+      runStart = frame;
+      previous = frame;
+      continue;
+    }
+    if (previous !== null && frame === previous + 1) {
+      previous = frame;
+      continue;
+    }
+    flush();
+    runStart = frame;
+    previous = frame;
+  }
+  flush();
 }
 
 /**

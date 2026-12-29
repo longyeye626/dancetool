@@ -19,6 +19,7 @@ import {
   formationFacingPointAngle,
   formationFacingPointIndex,
   formationFramesFromKeyPoints,
+  recordFormationFacingOverride,
   upsertFormationKeyPoint,
   type MotionEditInput,
 } from '../src/tool/index';
@@ -180,5 +181,49 @@ describe('共享层 · 队形编辑 · 拖位置点', () => {
     const snapshot = new Float32Array(input.values);
     applyFormationRootEdit(input, 3, 5, -2);
     expect(Array.from(input.values)).toEqual(Array.from(snapshot));
+  });
+});
+
+
+describe('共享层 · 队形朝向的登记（审计 BX1）', () => {
+  it('登记**落进 `annotations.facing_overrides`**（走 core 的登记口）', () => {
+    const material = readBase();
+    const track = material.tracks[0];
+    if (track === undefined) throw new Error('缺少轨');
+    const before = material.annotations?.facing_overrides?.length ?? 0;
+    recordFormationFacingOverride(track, [2, 3, 4]);
+    const records = material.annotations?.facing_overrides ?? [];
+    expect(records.length).toBe(before + 1);
+    expect(records[records.length - 1]?.reason).toBe('manual_point');
+  });
+
+  it('登记区间 = **实际写入的那些帧**（**不外扩** → 不变式 ⑧ 不会假绿）', () => {
+    const material = readBase();
+    const track = material.tracks[0];
+    if (track === undefined) throw new Error('缺少轨');
+    recordFormationFacingOverride(track, [2, 3, 4]);
+    const records = material.annotations?.facing_overrides ?? [];
+    const record = records[records.length - 1];
+    expect(record?.start).toBeCloseTo(2 / BASE_FPS, 6);
+    expect(record?.end).toBeCloseTo(5 / BASE_FPS, 6);
+  });
+
+  it('**不连续的帧** → 分段登记（连续段各一条，不合成一大条）', () => {
+    const material = readBase();
+    const track = material.tracks[0];
+    if (track === undefined) throw new Error('缺少轨');
+    const before = material.annotations?.facing_overrides?.length ?? 0;
+    recordFormationFacingOverride(track, [2, 3, 10, 11]);
+    const records = material.annotations?.facing_overrides ?? [];
+    expect(records.length).toBe(before + 2);
+  });
+
+  it('一个帧都没写 → **不登记**（不许凭空多一条）', () => {
+    const material = readBase();
+    const track = material.tracks[0];
+    if (track === undefined) throw new Error('缺少轨');
+    const before = material.annotations?.facing_overrides?.length ?? 0;
+    recordFormationFacingOverride(track, []);
+    expect((material.annotations?.facing_overrides ?? []).length).toBe(before);
   });
 });

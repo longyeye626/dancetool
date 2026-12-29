@@ -150,7 +150,9 @@ describe('队形图编辑 · 朝向落 8 点整数档', () => {
   });
 
   it('拖到**正下** → **1 点**（+Z = 舞台前方 = 图下）', () => {
-    let state = startFormationDrag('m1', 'facing', 1, 0, 0, 0);
+    // ⚠️ **起点必须是别的档位**（审计 BX6）：从 **1 点**拖到**正下** = **什么都没改**
+    //   → **不许提交**（零改动 → 不发请求）→ 这里从 **5 点**出发 → 拖到正下**是真的换档**。
+    let state = startFormationDrag('m1', 'facing', 1, 0, 0, Math.PI);
     state = dragFormationPointer(state, 0, 100, 0, 0, 0.01);
     state = finishFormationDrag(state);
     expect(state.commit?.facingIndex).toBe(0);
@@ -239,5 +241,77 @@ describe('队形图编辑 · 源码级守门', () => {
     expect(source).toContain('formationFacingPointIndex');
     expect(source).toContain('formationFacingPointAngle');
     expect(source).not.toContain('Math.PI / 4');
+  });
+});
+
+
+describe('队形图编辑 · 什么都没改就不提交（审计 BX6）', () => {
+  it('**零位移**的拖拽 → **没有提交**（不许发一个「什么都没改」的请求）', () => {
+    let state = startFormationDrag('m1', 'position', 1, 0, 0, 0);
+    state = dragFormationPointer(state, 0, 0, 0, 0, 0.01);
+    state = finishFormationDrag(state);
+    expect(state.commit).toBeNull();
+  });
+
+  it('位移**不为零**（再小也算改）→ **有提交**', () => {
+    let state = startFormationDrag('m1', 'position', 1, 0, 0, 0);
+    state = dragFormationPointer(state, 1, 0, 0, 0, 0.01);
+    state = finishFormationDrag(state);
+    expect(state.commit).not.toBeNull();
+  });
+
+  it('朝向**没换档位** → **没有提交**（同一档位 = 什么都没改）', () => {
+    let state = startFormationDrag('m1', 'facing', 1, 0, 0, 0);
+    state = dragFormationPointer(state, 1, 100, 0, 0, 0.01);
+    state = finishFormationDrag(state);
+    expect(state.commit).toBeNull();
+  });
+
+  it('朝向**换了档位** → **有提交**', () => {
+    let state = startFormationDrag('m1', 'facing', 1, 0, 0, 0);
+    state = dragFormationPointer(state, 100, 0, 0, 0, 0.01);
+    state = finishFormationDrag(state);
+    expect(state.commit).not.toBeNull();
+  });
+});
+
+describe('队形图编辑 · 区间口径（审计 BX4）', () => {
+  it('落盘的帧**不含 `endFrame`**（半开 · 邻居关键点自己那一帧不动）', () => {
+    const points = [
+      { time: 0, x: 0, z: 0, facing: 0 },
+      { time: 2, x: 2, z: 4, facing: 0 },
+    ];
+    const range = formationAffectedFrames(points, 2, 30, 120);
+    const frames = formationFramesForCommit(points, range.startFrame, range.endFrame, 30);
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.some((frame) => frame.frame === range.startFrame)).toBe(true);
+    expect(frames.some((frame) => frame.frame === range.endFrame)).toBe(false);
+  });
+
+  it('落盘帧的上界 = **endFrame 减一**（半开 · 把实现口径钉死）', () => {
+    const points = [
+      { time: 0, x: 0, z: 0, facing: 0 },
+      { time: 2, x: 2, z: 4, facing: 0 },
+    ];
+    const range = formationAffectedFrames(points, 2, 30, 120);
+    const frames = formationFramesForCommit(points, range.startFrame, range.endFrame, 30);
+    const last = Math.max(...frames.map((frame) => frame.frame));
+    expect(last).toBe(range.endFrame - 1);
+    expect(frames.length).toBe(range.endFrame - range.startFrame);
+  });
+
+  it('源码级守门：区间口径**不许**再写成「闭区间」', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'editor', 'formation-edit.ts'),
+      'utf8',
+    );
+    // ⚠️ **只看这个函数自己的文档块**（别处提到「闭区间」的历史说明**不算**）。
+    const marker = 'export function formationAffectedFrames(';
+    const index = source.indexOf(marker);
+    expect(index).toBeGreaterThan(-1);
+    const docStart = source.slice(0, index).lastIndexOf('/**');
+    const doc = source.slice(docStart, index);
+    expect(doc).not.toContain('闭区间');
+    expect(doc).toContain('半开');
   });
 });
