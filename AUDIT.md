@@ -24784,3 +24784,291 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 - **工作树纪律**：变异实验**全部**备份式还原 + **sha256 逐字节校验** · **全程未用** `git checkout -- .` · 收尾 `git status --short --untracked-files=all` → **空**（提交后）；
 - **本批**：`AUDIT.md`（**两段 · 只追加**）· `实施方案.md`（**§5.4 / §13.25**）· `后台工具实施计划.md`（**§6.1 / §6.3 / §9.8 / 附录 B**）· 代码（共享层 / 后端 / 前端）→ **一个提交**；
 - **未做**：未改任何**红线** · 未改**数据契约** · 未碰**受保护路径** · 未发布 · **本轮不调全局审计**。
+## 0.95 本轮结论摘要与**施工指令**（第七十五轮 · 第七十五轮整改批 `BW1 ~ BW4` + `T25` 的实施审计 · 2026-12-29）
+
+> ⚠️ **本轮结论：❌ 不通过** —— **3 条 P2（`BX1` ~ `BX3`）+ 3 条 P3（`BX4` ~ `BX6`）**。
+>
+> **主干判据全部实测成立**：契约零变化 · 共享层红线 · 方向红线（非镜像 / `+Z` 在下 / `+X` 在右）·
+> 8 点方位走 core 原语 · R10 一份实现 · 松手才提交 · 逐帧写回语义（帧号 / 平移 / 拒因码）·
+> **BW1 ~ BW4 四条整改的主干全部成立**。
+>
+> **但三处 P2 缺口必须先整改**：① **队形朝向拖拽把「登记」丢了**（数据改了、登记没改 → 不变式 ⑧ **假红**）；
+> ② **轨长在同一个服务里写了两套**（合法包被判「数据损坏」）；
+> ③ **组包回滚的账本漏了 `package.json`**（CAS 失败 → 留下**废品目录**，且回滚自认「干净」）。
+
+### 0.95.1 一句话
+
+**方向是对的、登记与回滚两头漏**：俯视队形图的**方向 / 8 点方位 / 折线插值 / 一份实现**都**实测与红线一致**，
+后端逐帧写回的**帧号 / 平移 / 拒因码**也**实测成立**；可**队形朝向那条路没带登记**、
+**轨长口径一服务两套**、**回滚账本少了 `package.json`** —— 三者都属于「**照这样写就会产出错误数据、且不报错**」那一类。
+
+### 0.95.2 判据核对表（**逐条实测** · 不采信自检）
+
+| # | 判据 | 审计方实测（证据见附录 ZBG） | 结论 |
+|---|---|---|---|
+| D1 | **契约零变化**（`schema/` · `fixtures/` · `generated/` · `uv.lock` · `pnpm-lock.yaml` · `AGENTS.md` · `packages/material/src/core/**`） | 提交区间内这些路径的 `git diff --stat` **全为空**；`schema_version` 仍为 1；无新增依赖 | ✅ |
+| D2 | **共享层红线**（两个新增文件：无 fetch / 持久化 / `Math.random()` / `performance.now()` / 宿主判定 / 写死色值线宽字号） | 源码自读未见；**门禁 ⑬ 对这两个文件有牙**：注入 `fetch(...)` → 门禁红并报 `formation-view.ts:222`；注入 `localStorage` → 门禁红并报 `formation-edit.ts:46`（两次均备份式还原 + sha256 逐字节校验） | ✅ |
+| D3 | **方向红线**（正上方俯视 · 非镜像 · `+Z` 在下 · `+X` 在右） | 探针 T75-A：`+X` → px 变大、`+Z` → py 变大、`-X` 更左、`-Z` 更上；舞台范围 = 契约值。**变异 y 轴翻转 → 探针当场红** | ✅ |
+| D4 | **8 点方位走 core 原语**（不手抄角度表）+ 与箭头方向自洽 | 探针 T75-B：8/8 档 `facingIndex(扇区中心角) = 序号`、文案 = `FACING_8_LABELS[序号]`、屏幕方向与「3 点 = 角色右手 = 图的正左」逐档吻合 | ✅ |
+| D5 | **落盘的 8 点整数档在 float32 量化后不翻扇区** | 探针 T75-B（8/8） | ✅ |
+| D6 | **R10 一份实现三个消费者**（不许在 tool-web 另画一份） | 全仓 `drawFormation` 只有 `packages/material/src/player/formation-view.ts` 一处实现；`tool-web` 走 `@material/material/player` | ✅ |
+| D7 | **松手才提交**（`mousemove` 一个请求都不发） | `FormationPane.tsx:221-239` 的 `onPointerMove` 只改本地 state；探针 T75-F：**无 pointermove → 无提交载荷** | ✅（另见 **BX6**） |
+| D8 | **帧号 = 全局帧号**；越界 → 当场拒 | 探针 E3：越上界 / 负帧 → **400 + `formation_frame_out_of_range`**；探针 E4：NaN → **400 + `formation_invalid_value`** | ✅ |
+| D9 | **`kind == "full"` 成员平移该帧全部关节**（Y 不变） | 探针 E1：**19/19** 关节的 x/z 同步平移、**Y 全部不变**、facing 槽不变 | ✅ |
+| D10 | **root 轨只写 x/z**（facing 不动） | 探针 E2 | ✅ |
+| D11 | **登记与数据同一个请求**（不变式 ⑧ 不假红） | 探针 E6：**不带登记 → 二进制 facing 已改、`package.json` 字节未变、`annotations` 前后都是 `null`** | ❌ **BX1** |
+| D12 | **轨长口径**（`= choreo.frame_count − tracks[].start_index`） | 探针 E5：**同一份合法包**，`motion_write` 口径判定「长度正确」，`formation_write` 判「**数据损坏**」并回 **500** | ❌ **BX2** |
+| D13 | **BW4：CAS 是真条件更新**（不是「再读一次」） | 探针 BW4：第一次 CAS 成功、**同一个期望状态再改一次 → 失败**（状态未被二次改写）；SQL = `UPDATE … WHERE id = ? AND status = ?` + 受影响行数判定 | ✅ |
+| D14 | **BW4：CAS 失败 → 回滚本次写过的文件 → 不留废品目录** | 探针 E8：回滚账本里**只有 `.bin`、没有 `package.json`** → 回滚后目录仍留着**新写的 `package.json`**、它声明的轨文件已被删 → **废品目录**，且回滚函数返回**空问题列表** | ❌ **BX3** |
+| D15 | **BW3：只改 `content_kind` 一列**（外加 `updated_at`）+ 取值机 + 非法值拒 | 探针 BW3：列级 diff = `content_kind` + `updated_at` **仅此两列**；非法值 → `ValueError`（API 层 422） | ✅ |
+| D16 | **BW2：§5.4 列清单含 `content_kind` 与 `stage_rotation`**，与 §6.1 建表语句逐项一致 | 原文逐项核对（列序、类型、`NOT NULL DEFAULT 0`） | ✅ |
+| D17 | **BW1：订正行的数字属实**（两个口径写清） | **原始字节**复核：追加前工作树 = 库内 blob(`3ccd9fe`) 的 LF 形态 + CR 还原 → **与订正行写的字节数 / CRLF 数一致**；追加后工作树实测与订正行一致；「库内 blob 纯 LF / 工作树 CRLF」两个口径**已写清** | ✅ |
+| D18 | **门禁与回归**（审计方自己跑） | 全绿（详见 0.95.4）；跳过项**均打印原因** | ✅ |
+| D19 | **范围**：本批**没做** T26 / T27 / T20-B1 / T28 | 提交区间内**无**候选生成、**无**导出处理器、**无** `job_files` 建表 | ✅ |
+| D20 | **探针自造**：不复用实施方用例 | 审计方探针全部落在 `workspace/audit_t75/`（gitignore 内），**不复用** `services/tool-api/tests/test_formation_edit_api.py` 等实施方用例 | ✅ |
+
+### 0.95.3 本轮**新开**（编号段 `BX` · `BX1` ~ `BX6`）
+
+#### **BX1** · **P2** · 队形朝向拖拽：**数据改了、登记没改**（不变式 ⑧ 假红）
+
+- **触发条件**：工具端队形图拖**朝向箭头**松手 → `tool-web/src/views/EditorView.tsx:220` 的 facing 分支调
+  `patchMaterialMemberFacing(materialId, commit.memberId, frames.map(...))` —— **第 4 个参数 `facingOverrides` 没有传**
+  → `tool-web/src/api/client.ts:709` 的请求体里**根本没有 `facing_overrides` 这个键**
+  → 后端 `formation_write.write_member_facing(..., facing_overrides=None)` → `motion_write.write_motion_batch(..., facing_overrides=None)`
+  → **只改 `.bin`，不碰 `package.json`**。
+- **观察到的影响**：包内 `annotations.facing_overrides` 与实际数据**分叉** → 不变式 ⑧「按记录跳过」**跳过不了那些帧**
+  → **假红**（数据本身是对的，登记是旧的）；共享层里**带登记**的编辑原语
+  `applyFormationFacingEdit`（`packages/material/src/tool/formation-edit.ts:147` → `overrideFacingPointInTrack` → 一次区间级登记）
+  在 **tool-web 里零调用**（全仓 grep 只有定义）→ 队形路径**绕开了**那条带登记的通路。
+- **证据**：探针 E6 —— `.bin` 的 facing 槽写成 `3.1415927…`，而 `package.json` 的 `annotations` **前后都是 `null`**、
+  **字节未变**；探针 E7（带登记那条路）→ 登记正常落盘 → **说明后端那半是好的，缺的是前端那一半**。
+- **声称不实**：端点 docstring（`services/tool-api/src/tool_api/app.py` 的 `patch_material_member`）与 `client.ts:700-701` 都写
+  「登记与数据同一个请求 → 现在**不会**分叉」—— 对 **T24 批量翻转**成立，对 **T25 队形朝向拖拽**不成立。
+- **整改落点**：`tool-web/src/views/EditorView.tsx`（`onFormationCommit` 的 facing 分支）→ 用 core 的 `recordFacingOverride` 语义算出
+  **完整**登记（`tool-web/src/editor/motion-batch.ts` 的 `facingOverrideRecords` 已有同款转出）→ **随同一个请求提交**；
+  或改走共享层 `applyFormationFacingEdit`（它自带区间级登记）。同时把「**T25 朝向路径也必须带登记**」写进
+  `后台工具实施计划.md` §9.8 的自检清单，别让下一棒再漏。
+
+#### **BX2** · **P2** · 轨长口径**一服务两套** → 合法包被判「数据损坏」
+
+- **触发条件**：素材包里有 `start_index > 0` 的轨（`AGENTS.md` §3.3 明确允许：轨长 = `choreo.frame_count − tracks[].start_index`）。
+- **观察到的影响**：`services/tool-api/src/tool_api/formation_write.py:172` 的长度校验用 `stride * frame_count`
+  → 对 `start_index > 0` 的轨**必然判「不符」** → 回 **500 `motion_length_mismatch`**，诊断写「**数据损坏**」
+  → **合法包被当成坏包**、**队形编辑整条路不可用**、且**报错信息把人引向错误方向**（去重做素材而不是修口径）。
+  同一个服务里的 `motion_write.expected_motion_length`（`frame_count − start_index`）对**同一份包**给出的却是「长度正确」
+  → **两条落盘路径对同一素材包结论相反**。
+  同一根因的第二处：`formation_write.py:197` 的 `_check_frame` 上界用 `start_index + frame_count`
+  → 对 `start_index > 0` 的轨**允许全局帧号 ≥ `choreo.frame_count`**（越出全局帧范围）。
+- **证据**：探针 E5 —— `.bin` 实际 1020 字节 =（90 − 5）× 3 × 4 = `motion_write` 的期望值（**对**）；
+  `formation_write` 却按 90 帧判 → 拒。**变异实验 M4**：把那一行改成 `stride * (frame_count - start_index)`
+  → 探针 E5 **当场从「拒」变成「写成功」** → 证明这是**口径分叉**（一行可修），不是设计意图。
+- **整改落点**：`services/tool-api/src/tool_api/formation_write.py` 的 `_load` 与 `_check_frame` → 轨长一律取
+  `choreo.frame_count − tracks[].start_index`（**直接复用 `motion_write.expected_motion_length`**，别再写第二遍）；
+  补一条 `start_index > 0` 的反例用例（**否则这条约束又变成「没人证明在拦」**）。
+
+#### **BX3** · **P2** · BW4 的回滚账本**漏了 `package.json`** → CAS 失败留下废品目录
+
+- **触发条件**：组包成功、但**状态位 CAS 失败**（并发改了同一条素材的状态）→ `handle_assemble` 调
+  `rollback_assembly(result.touched, ...)`。
+- **观察到的影响**：`services/pipeline/src/pipeline/assemble.py:486` 写完 `package.json` **没有** `touched.append`
+  → 账本里**只有 `.bin`** → 回滚把 `.bin` 删掉 / 还原，**却把新写的 `package.json` 留在原地**
+  → 目录里剩下一个**声明着已不存在的轨**的 `package.json` → 按 §3.3 的轨长校验这条素材**读不出来**
+  → **一条本来可用的素材变成废品**（正是 BW4 要避免的那种混合目录）；而 `rollback_assembly` 返回**空问题列表**
+  → 调用方**无从知道**目录已经是废品 → **不报错**。
+- **证据**：探针 E8 —— `touched_names = ["m1.root.bin"]`、`package_json_in_touched = false`；
+  回滚后目录 = `["motion", "package.json"]`、`rollback_problems = []`、`leftover_is_clean = false`。
+- **整改落点**：`services/pipeline/src/pipeline/assemble.py` 的 `assemble_package` → **把 `package.json` 也纳入 `touched` 账本**
+  （写前存旧字节、写后 append）；`rollback_assembly` 的返回值要能表达「目录里还有残留、但不是本次写过的」
+  → 至少在 `services/tool-worker/src/tool_worker/handlers.py` 的失败正文里**写明目录现状**（别让「已回滚」变成假话）。
+
+#### **BX4** · **P3** · `formationAffectedFrames` 的 TSDoc 写「闭区间」，实现是**半开**
+
+- **触发条件**：任何人照 `tool-web/src/editor/formation-edit.ts:223` 的「@returns 帧区间（**闭区间** · 全局帧号）」去读这个返回值。
+- **观察到的影响**：实现是 `endFrame = min(frameCount, max(nextFrame, frame) + 1)`（同文件 239 行）→ **开区间**；
+  而相邻的 `formationFramesForCommit` 的 TSDoc 反而写对了（startFrame 闭 / endFrame 开）→ **同一份文档里两个口径**
+  → 后人按「闭区间」理解会以为多写了一帧（或少判一帧）。
+- **证据**：探针 T75-D —— `formationAffectedFrames(points, 1, 1, 10)` → `{startFrame: 0, endFrame: 3}`；
+  实际落盘帧 = `[0, 1, 2]`（**不含 3**）。
+- **整改落点**：`tool-web/src/editor/formation-edit.ts` 的 `formationAffectedFrames` TSDoc → 改成「`startFrame` **闭** / `endFrame` **开**」。
+
+#### **BX5** · **P3** · 越界走位被 `clamp01` 夹到画面边缘（数据错误被画成「贴边的人」）
+
+- **触发条件**：包内某成员的走位超出舞台范围（写坏 / 单位错 / 量纲错 / 坐标系搞反）。
+- **观察到的影响**：`packages/material/src/player/formation-view.ts` 的 `projectStageToFormation` 用 `clamp01` 夹取
+  → 越界成员被**画在边上**、**不报错、不告警** → 「人在贴边站着」看起来还挺像回事 → **错误数据被画成正常画面**。
+- **证据**：探针 T75-A —— `projectStageToFormation(99, 0).px === 1`、`(-99, 0).px === 0`。
+- **整改落点**：`packages/material/src/player/formation-view.ts` → 给调用方一个**越界信号**（返回值加 `clamped`，或另出一个
+  `isWithinStage`），让三个消费者能画「越界标记」或至少在工具端提示；本轮**不必**改绘制口径。
+
+#### **BX6** · **P3** · 「不发什么都没改的请求」只覆盖「**完全没有 pointermove**」
+
+- **触发条件**：按下后有一次**零位移**的 `pointermove`（手抖 / 浏览器补一次事件）再松手。
+- **观察到的影响**：`tool-web/src/editor/formation-edit.ts` 的 `finishFormationDrag` 只判 `preview === null`
+  → 零位移也会产出**值完全相同**的提交载荷 → `EditorView` 照发一次写回请求 → **「什么都没改」的请求**被发了，
+  并且**刷新了 `updated_at`**（素材库「最近更新」被一次空操作顶上去）。自订口径「一次没动过的拖拽 → 没有提交」**只兑现了一半**。
+- **证据**：探针 T75-F —— 零位移 `pointermove` 后 `commit !== null` 且 `x/z` 与原值完全相同；
+  （朝向那路更微妙：原朝向不在扇区中心时，**零位移**也会把朝向**吸附**到扇区中心 → 那一处**值真的变了**，不能靠「值相同」过滤。）
+- **整改落点**：`tool-web/src/editor/formation-edit.ts` 的 `finishFormationDrag` → 增加「**位移与朝向都没变**」的判定
+  （位置零位移 **且** 朝向档位未变）才放弃提交；或由宿主在比对「提交值 == 原值」时跳过请求。
+
+### 0.95.4 门禁 / 回归 / 契约 / 文档核对（**审计方自己跑** · 不采信自检）
+
+| 项 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | **通过项非空 · 失败项为空**；跳过项**均打印原因**（门禁 ⑫ 层 2 未启用 · 依赖未就位）；门禁 ⑬ / ⑭ / ⑮ / ⑯ / ⑳ 全过 |
+| `pnpm -r typecheck` | **EXIT = 0** |
+| `pnpm -r test` | 两个包**全过** · **EXIT = 0** |
+| `uv run --no-sync pytest -q -rs` | **无失败**；跳过项**均打印原因** |
+| `uv run ruff format --check services scripts` | **EXIT = 0**（全部已格式化） |
+| `uv run ruff check services scripts` | **EXIT = 0**（All checks passed） |
+| 受保护路径 `git diff --stat 3ccd9fe..a00706b -- <path>` | **全为空**（schema / fixtures / generated / uv.lock / pnpm-lock.yaml / AGENTS.md / `packages/material/src/core/**`） |
+| `AUDIT.md` 追加纪律 | 本轮**只追加**：追加前逐字节前缀**未变** · **全 CRLF** · **孤立 LF 0** · U+FFFD **仍为基线那 2 枚**（本轮追加区 0 枚） |
+
+### 0.95.5 任务级结论与「下一棒能不能开工」
+
+| 任务 | 结论 | 说明 |
+|---|---|---|
+| **BW1**（`AUDIT.md` 只追加 + 数字订正） | ✅ **通过** | 原始字节复核：订正数字**属实**；两个口径已写清 |
+| **BW2**（§5.4 列清单） | ✅ **通过** | 与 §6.1 建表语句逐项一致 |
+| **BW3**（`content-kind` 补录端点） | ✅ **通过** | 只改该列 + `updated_at`；取值机校验；包与登记真值分叉 → 409（代码级核对，**未做 HTTP 端到端探针**） |
+| **BW4**（CAS 状态推进） | 🚧 **有条件通过** | **CAS 本身成立且有牙**（真条件更新）；但**回滚没闭合** → **BX3** 必须整改后才算清 |
+| **T25**（俯视队形图） | 🚧 **有条件通过** | 共享层 / 编辑层 / 后端端点**主干实测成立**；但**队形朝向路径没带登记** → **BX1** 必须整改后才算清 |
+| **契约零变化** | ✅ **通过** | 受保护路径 diff 全空 |
+
+- **下一棒能不能开工**：**可以开工，但只能开「整改 BX1 ~ BX3」这一棒**（**P2 三条**，外加顺手带上 BX4 ~ BX6 三条 P3）。
+- **不准开工的**：T26（候选生成）/ T27（导出处理器 · `formation.png`）/ T20-B1（`job_logs` / `job_files` 建表）——
+  在 **BX1 ~ BX3** 清掉之前扩项，只会让「登记分叉」「口径分叉」「废品目录」这三处**跟着新代码一起长大**。
+- **整改棒的边界**：**不改** `schema/` · **不改** `packages/material/src/core/**` · **不改** `AGENTS.md` ·
+  **不碰** `packages/material/fixtures/` · **不扩项** · **不发布**。
+
+## 7CA 本轮**未清项台账**（第七十五轮 · 编号段 `BX` · 2026-12-29）
+
+### 7CA.1 范围 · 纪律
+
+- **被审批次**：提交 `a00706b`（父 `3ccd9fe`）· 范围 = **BW1 ~ BW4** + **T25（俯视队形图）**；
+- **审计方**只做**只读复核 + 自造探针 + 变异实验** → **不改任何实现代码**（问题写在本台账，由实施方整改）；
+- **探针**全部落在 `workspace/audit_t75/`（gitignore 内）→ **不复用**实施方用例；
+- **变异实验**一律**备份式还原 + sha256 逐字节校验 + 清 `__pycache__`** → **全程未用** `git checkout -- .`；
+- 本轮**新开编号段 = `BX`**（`BW` 已被上一轮占用）→ 本轮新发现 = `BX1` ~ `BX6`。
+
+### 7CA.2 上一轮（第七十四轮）的 **BW1 ~ BW4** —— 逐条状态
+
+| 编号 | 级别 | 状态 | 审计方实测（证据见 0.95.2 / 附录 ZBG） |
+|---|---|---|---|
+| **BW1** | P3 | ✅ **已清** | `AUDIT.md` 的追加区**只追加**（旧段逐字节未改）；订正数字经**原始字节**复核**属实**（追加前工作树字节 / CRLF 与订正行一致）；「库内 blob 纯 LF / 工作树 CRLF」两个口径**已写清** |
+| **BW2** | P3 | ✅ **已清** | `实施方案.md` §5.4 的 `materials` 列清单**含** `content_kind` 与 `stage_rotation`，且与 `后台工具实施计划.md` §6.1 的建表语句**逐项一致**（列序、类型、`NOT NULL DEFAULT 0`） |
+| **BW3** | P3 | ✅ **已清** | 新端点 `PATCH /api/materials/{id}/content-kind` **只改该列 + `updated_at`**（探针 BW3 列级 diff 仅此两列）；取值机非法 → `ValueError`（API 层 422）；包已组好且 `source.kind` 不同 → 409（**代码级核对**，未做 HTTP 端到端探针）；前端取值机**从后端取**（`tool-web/src` 内 `editorial|ugc` 零命中） |
+| **BW4** | P3 | 🚧 **未清**（CAS 成立 · **回滚没闭合**） | CAS **是真条件更新**且**有牙**（探针：第一次成功 / 同一期望状态第二次失败 / 列级 diff 仅 `status` + `updated_at`）；但**回滚账本漏了 `package.json`** → CAS 失败留下**废品目录**且回滚自认「干净」 → **BX3** |
+
+### 7CA.3 本轮**新开**（`BX1` ~ `BX6` · **全部未清**）
+
+| 编号 | 级别 | 触发条件 | 观察或推断的影响 | 整改落点 |
+|---|---|---|---|---|
+| **BX1** | **P2** | 工具端队形图拖**朝向箭头**松手（`EditorView.tsx:220` 的 facing 分支**不传** `facingOverrides`） | 包内 `annotations.facing_overrides` 与数据**分叉** → 不变式 ⑧「按记录跳过」**跳不掉** → **假红**（数据对、登记旧）；共享层带登记的原语 `applyFormationFacingEdit` 在 tool-web **零调用** | `tool-web/src/views/EditorView.tsx`（`onFormationCommit` 的 facing 分支）→ 用 core 的 `recordFacingOverride` 语义算出**完整**登记**随同一个请求提交**；或改走 `applyFormationFacingEdit`；并在 `后台工具实施计划.md` §9.8 补「T25 朝向路径也必须带登记」 |
+| **BX2** | **P2** | 包里有 `start_index > 0` 的轨 | `formation_write` 的长度校验用 `stride * frame_count` → **合法包被判「数据损坏」**并回 500；同服务的 `motion_write` 却判「长度正确」 → **两条落盘路径结论相反**；同根因的 `_check_frame` 上界**允许越出全局帧范围** | `services/tool-api/src/tool_api/formation_write.py` 的 `_load` / `_check_frame` → 轨长一律 = `frame_count − start_index`（**复用 `motion_write.expected_motion_length`**）· 补 `start_index > 0` 的反例用例 |
+| **BX3** | **P2** | 组包成功但**状态位 CAS 失败**（并发） | `touched` 账本里**没有 `package.json`** → 回滚把 `.bin` 删了却把**新 manifest** 留下 → 目录是**废品目录**（声明着不存在的轨）→ 素材**读不出来**；回滚返回**空问题列表** → 调用方**不知情**、**不报错** | `services/pipeline/src/pipeline/assemble.py` 的 `assemble_package` → **把 `package.json` 纳入 `touched`**；`rollback_assembly` 要能报出「目录里还有残留」→ `services/tool-worker/src/tool_worker/handlers.py` 的失败正文**写明目录现状** |
+| **BX4** | **P3** | 照 `formationAffectedFrames` 的 TSDoc 理解返回值 | 文档写「**闭区间**」· 实现是**半开** → 同文件两处口径不一 → 后人按闭区间理解会算错受影响帧数 | `tool-web/src/editor/formation-edit.ts:223` 的 TSDoc → 改成「`startFrame` 闭 / `endFrame` **开**」 |
+| **BX5** | **P3** | 包内走位超出舞台范围 | `clamp01` 把越界坐标夹到画面边缘 → **画成贴边的人**、**不报错不告警** → 错误数据被画成正常画面 | `packages/material/src/player/formation-view.ts` 的 `projectStageToFormation` → 给调用方**越界信号**（返回值加 `clamped` 或另出 `isWithinStage`） |
+| **BX6** | **P3** | 按下后有**一次零位移**的 `pointermove` 再松手 | `finishFormationDrag` 只判 `preview === null` → 产出**值完全相同**的提交载荷 → **「什么都没改」的请求**被发、并**刷新 `updated_at`**（素材库「最近更新」被空操作顶上去） | `tool-web/src/editor/formation-edit.ts` 的 `finishFormationDrag` → 增加「位移与朝向档位**都没变**」的判定才放弃提交；或宿主比对「提交值 == 原值」时跳过 |
+
+### 7CA.4 下一棒的**准入清单**
+
+**这一棒只做整改**（**P2 三条必须** · P3 三条顺手带上）：
+
+| # | 落点 | 必须做到的 | 验收方式（**审计方会复跑**） |
+|---|---|---|---|
+| 1 | `tool-web/src/views/EditorView.tsx` | 队形朝向提交**带上完整登记**（或改走 `applyFormationFacingEdit`） | 探针：带登记落盘后 `package.json` 的 `annotations.facing_overrides` **与 `.bin` 同时**变化；**不带登记的调用必须不存在** |
+| 2 | `services/tool-api/src/tool_api/formation_write.py` | 轨长 = `frame_count − start_index`（**一处口径**）· `_check_frame` 的上界不越出全局帧范围 | 探针 E5：`start_index > 0` 的合法包**写成功**；越界帧仍 **400 + 拒因码** |
+| 3 | `services/pipeline/src/pipeline/assemble.py`（+ worker 的失败正文） | `package.json` 进回滚账本；CAS 失败后目录**要么旧状态、要么完全干净** | 探针 E8：回滚后目录**无残留**（或残留被明确报出） |
+| 4 | `tool-web/src/editor/formation-edit.ts` | TSDoc 口径与实现一致；零位移**不提交** | 探针 T75-D / T75-F 重跑 |
+| 5 | `packages/material/src/player/formation-view.ts` | 越界**有信号**（不必改绘制口径） | 探针 T75-A 重跑 + 越界用例 |
+
+**边界**：**不改** `schema/` · **不改** `packages/material/src/core/**` · **不改** `AGENTS.md` ·
+**不碰** `packages/material/fixtures/` · **不扩项**（T26 / T27 / T20-B1 **先不开**）· **不发布** ·
+**不改** 本轮已成立的实现（方向 / 8 点 / 折线 / 一份实现 / 逐帧语义 / CAS 本身）。
+
+---
+
+## 附录 ZBG：**审计方取证记录**（第七十五轮 · BW1 ~ BW4 + T25 复审 · 2026-12-29）
+
+### ZBG.1 自造探针（全部在 `workspace/audit_t75/` · gitignore 内 · **不复用**实施方用例）
+
+| 文件 | 内容 | 断言要点 |
+|---|---|---|
+| `formation.probe.test.ts` | **方向 / 8 点 / 采样 / 区间语义**（vitest · root = 探针目录 · 别名直指共享层源码） | 方向：`+X` 右、`+Z` 下、`-X` 左、`-Z` 上；舞台范围 = 契约值；8 档「序号 ↔ 文案 ↔ 屏幕方向」逐档吻合；float32 量化后**不翻扇区**；`sampleFormationTrack` 的空轨 / 单点 / 越界 / 折线 / 跨 ±π 最短弧；`formationFramesFromKeyPoints` 的 **endFrame 开区间** |
+| `formation2.probe.test.ts` | **松手才提交 / 零位移** | 无 pointermove → 无提交载荷；零位移 pointermove → **仍有提交载荷**（值相同） |
+| `probe_backend.py` | **后端逐帧写回**（自造素材包 + 自造 `.bin`） | E1 full 轨平移 19/19 关节、Y 不变；E2 root 轨只写 x/z；E3 越界帧 → 400 + 拒因码；E4 NaN → 400 + 拒因码；E5 **`start_index > 0` 的轨被拒**；E6 **不带登记 → `package.json` 字节未变**；E7 带登记 → 登记落盘；E8 **回滚账本无 `package.json`** |
+| `probe_cas.py` | **CAS / 取值机** | CAS 第一次成功、**同一期望状态第二次失败**（状态未被二次改写）；`content_kind` 列级 diff 仅两列；非法值 → `ValueError` |
+| `measure_audit.py` | **`AUDIT.md` 字节口径**（用 `git cat-file` 的**原始字节**，不经 PowerShell 管道） | 工作树 / 两个 blob 的字节数、CRLF、孤立 LF、BOM、U+FFFD、前缀关系 |
+| `mutate.py` / `mutate2.py` | **变异实验** | 见 ZBG.2 |
+
+> ⚠️ **一处测量假象的登记（审计方自查）**：最初用 `git cat-file … | python -c …`（**PowerShell 管道**）读 blob 字节时，
+> 管道会**给输出加 BOM 并改写字节** → 曾据此得出「blob 有 BOM / 工作树无 BOM」的假象；改用 `subprocess` 取**原始字节**后，
+> 真相是：**库内 blob 纯 LF（无 BOM）· 工作树 CRLF（无 BOM）** → **实施方 BW1 的两个口径与订正数字属实**。
+
+### ZBG.2 变异实验（**备份式 + sha256 逐字节校验 + 清 `__pycache__`** · **未用** `git checkout -- .`）
+
+| 编号 | 注入 / 变异 | 期望 | 实测 | 还原校验 |
+|---|---|---|---|---|
+| **M1** | `packages/material/src/player/formation-view.ts` 注入**类型合法**的 `fetch(...)` 调用 | 门禁 ⑬ **红** | **红**：`[失败] 共享层出现红线禁止项（AGENTS.md §4）：packages/material/src/player/formation-view.ts:222 fetch(...)` | sha256 **一致** |
+| **M2** | `packages/material/src/tool/formation-edit.ts` 注入**类型合法**的 `localStorage` 调用 | 门禁 ⑬ **红** | **红**：`… formation-edit.ts:46 localStorage（禁止任何持久化）` | sha256 **一致** |
+| **M3** | `projectStageToFormation` 的 `py` 改成**y 轴翻转** | 方向判据**红** | **红**：探针 T75-A 的两条方向断言 + 越界断言同时失败 | sha256 **一致** |
+| **M4** | `formation_write._load` 的长度校验改成 `stride * (frame_count - start_index)` | 探针 E5 从「拒」变成「写成功」 | **正是如此**：E5 由 500 `motion_length_mismatch` 变为 **`NO_ERROR`** → 证明 BX2 是**口径分叉**、一行可修 | sha256 **一致** |
+
+> 📌 **M1 ~ M4 全部由审计方独立执行**（**不采信**实施方自报的 M1 ~ M8）→ **红的正是目标判据**（不是别的用例连带变红），
+> 且**四次还原后 sha256 与备份、与原始文件逐字节一致**。
+
+### ZBG.3 后端探针输出要点（**原样取自探针**，不加工）
+
+| 探针 | 实测 |
+|---|---|
+| E1 | `joints_moved = 19 / joint_count = 19` · `y_unchanged = true` · `facing_slot_unchanged = true` |
+| E2 | `x = 0.5` · `z = -1.25` · `facing_untouched = true` |
+| E3 | 越上界 → `{reason: formation_frame_out_of_range, status: 400}`；负帧 → 同 |
+| E4 | `{reason: formation_invalid_value, status: 400}` |
+| E5 | `{reason: motion_length_mismatch, status: 500}`，诊断原文「**255 个 float ≠ 90 帧 × 3 → 数据损坏**」；同包 `motion_write` 期望 **1020** 字节、实际 `.bin` **1020** 字节、`formation_write` 却按 **1080** 字节判 → **两套口径** |
+| E6 | `bin_facing_written = 3.1415927…` · `package_annotations_before = null` · `package_annotations_after = null` · `package_bytes_changed = false` |
+| E7 | 带登记 → `annotations.facing_overrides = [{member_id: m1, start: 0.0666…, end: 0.1, reason: manual_flip}]` |
+| E8 | `touched_names = ["m1.root.bin"]` · `package_json_in_touched = false` · `dir_after_assemble = ["motion","package.json"]` · `rollback_problems = []` · `dir_after_rollback = ["motion","package.json"]` · `leftover_is_clean = false` |
+| CAS | 第一次 `true` · **同一期望状态第二次 `false`** · 列级 diff = `status` + `updated_at`（仅此两列） |
+| 取值机 | `content_kind` 列级 diff = `content_kind` + `updated_at`（仅此两列）；非法值 → `ValueError`（取值机 = `('editorial','ugc')`） |
+
+### ZBG.4 `AUDIT.md` 字节级校验（**只追加**）
+
+| 项 | 实测（**原始字节**） |
+|---|---|
+| 本轮追加前工作树 | **全 CRLF** · **孤立 LF 0** · **无 BOM** · **U+FFFD 2**（基线既有 · 按口径**不修**） |
+| 本轮追加区 | 追加后**仍是**「全 CRLF · 孤立 LF 0」；**追加前内容逐字节仍是前缀**；U+FFFD **仍为 2**（追加区 **0** 枚） |
+| 段号占用 | `0.95` / `7CA` / `ZBG` 追加前**各 0 次** → 门禁 ⑳ **通过** |
+| 两个口径 | **库内 blob 纯 LF**（`git cat-file` 原始字节实测 CRLF = 0）· **工作树 CRLF** → 引用时**必须标明用哪个口径** |
+
+### ZBG.5 门禁 / 回归 / 契约（**审计方自己跑**）
+
+| 项 | 结果 |
+|---|---|
+| `node scripts/check.mjs` | 通过项**非空** · 失败项**为空** · 跳过项**均打印原因**；门禁 ⑬ / ⑭ / ⑮ / ⑯ / ⑳ **全过**；门禁 ⑫ **层 2 未启用**（依赖未就位） |
+| `pnpm -r typecheck` | **EXIT = 0** |
+| `pnpm -r test` | 两个包**全过** · **EXIT = 0** |
+| `uv run --no-sync pytest -q -rs` | **无失败** · 跳过项**均打印原因** |
+| `uv run ruff format --check services scripts` | **EXIT = 0** |
+| `uv run ruff check services scripts` | **EXIT = 0** |
+| 受保护路径 diff | **全为空**（schema / fixtures / generated / uv.lock / pnpm-lock.yaml / AGENTS.md / `packages/material/src/core/**`） |
+| `drawFormation` 全仓分布 | **只有一处实现**（`packages/material/src/player/formation-view.ts`）→ R10 成立 |
+
+### ZBG.6 审计方**未验证项**（**如实登记** · 不许装作验过）
+
+- **前端界面从未在浏览器人工看过**（本仓**无 jsdom**、组件本体**无单测**）→ 队形图的**实际观感**无人眼确认（方向靠**用例**钉死）；
+- **`formation.png` 的真实导出未跑**（**导出处理器属 T27**）→「工具端与导出**像素级一致**」目前**只核到「同一函数」这一层**；
+- **导出处理器未实现** → `published` **仍不可达**；
+- **真实素材手性未验**（门禁 ⑫ **层 2** 未启用 · MediaPipe 权重缺失）；
+- **并发未用真 worker 复验**（BW4 的 CAS 有我的**单线程探针** + 单测，**进程级并发**未压）；
+- **多成员 / `start_index > 0` 的真实包未在前端跑过**（BX2 的探针用的是**审计方自造包**；真实管线 v1 是否产出 `start_index > 0` 未验）；
+- **BW3 的 409 / 422 只做到仓储层与代码层核对**（**未做 HTTP 端到端探针**）；
+- **门禁 ⑬ 不覆盖 `tool-web/*.html` 里的内联脚本**（沿用既有登记）；
+- **T26（候选生成）/ T27（导出）/ T20-B1（`job_logs` · `job_files`）本批未做** → 不在本轮判据内。
+
+### ZBG.7 收尾
+
+- **工作树纪律**：变异实验**全部**备份式还原 + **sha256 逐字节校验** + 清 `__pycache__` · **全程未用** `git checkout -- .`；
+- **本轮改动**：**只** `AUDIT.md`（**三段 · 只追加**：`0.95` / `7CA` / 附录 `ZBG`）→ **一个提交**；
+- **未做**：未改任何**红线** · 未改**数据契约** · 未碰**受保护路径** · 未改实现代码 · 未发布 · 本轮**不调全局审计**。
