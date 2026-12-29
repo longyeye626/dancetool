@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .candidates import CANDIDATE_KINDS, DECISIONS
 from .stages import CONTENT_KINDS, JOB_STATUSES, SOURCE_KINDS
 
 #: 一整圈（弧度）—— `stage_rotation` 的取值域是 ±2π。
@@ -20,6 +21,11 @@ TWO_PI: float = 6.283185307179586
 __all__ = [
     "AnnotationPatchIn",
     "BatchTakedown",
+    "CandidateDecisionIn",
+    "CandidateDecisionOut",
+    "CandidateKindOut",
+    "CandidateListOut",
+    "CandidateOut",
     "ContentKindOut",
     "FormationFacingPointIn",
     "FormationMemberEditIn",
@@ -98,6 +104,81 @@ class Health(BaseModel):
 
     status: str
     version: str
+
+
+#: **候选类别**的取值机（**从管线那一份派生** · 唯一真相源）。
+#:
+#: ⚠️ **为什么不另抄一份**：候选类别决定「**接受**写回包的哪一块」
+#: → 前端 / 后端各写一份 = **各说各话**（界面能选、后端不认 · **不报错**）。
+CandidateKindName = Literal[tuple(CANDIDATE_KINDS)]
+
+#: **候选决策**的取值机（**接受 / 改后接受 / 拒绝**）。
+CandidateDecisionName = Literal[tuple(DECISIONS)]
+
+
+class CandidateKindOut(BaseModel):
+    """**候选类别**的一项（取值机 · 唯一真相源 = 管线那一份）。"""
+
+    key: str
+    label: str
+
+
+class CandidateOut(BaseModel):
+    """**一条候选**（对外形状）。
+
+    ⚠️ **`id` 由后端派生**（客户端**不许**自己拼 → 拼错就是「找不到这条」）。
+    """
+
+    id: str
+    kind: str
+    label: str
+    start: float
+    end: float
+    reason: str
+    detail: dict[str, Any]
+    decision: str | None = None
+    decided_at: str | None = None
+    elapsed_ms: int | None = None
+    written: bool | None = None
+
+
+class CandidateListOut(BaseModel):
+    """**一条素材的候选**（待处理 / 已接受 / 已拒绝 三段）。
+
+    ⚠️ **拒绝过的不在待处理段里**（计划 §10.2 第 5 条：避免下次又被提出来）。
+    """
+
+    pending: list[CandidateOut]
+    accepted: list[CandidateOut]
+    rejected: list[CandidateOut]
+    count: int
+
+
+class CandidateDecisionIn(BaseModel):
+    """**候选决策**的请求体（接受 / 改后接受 / 拒绝）。
+
+    ⚠️ **`elapsed_ms` 必填**：计划 §10.3 的验收指标是「**人工耗时**」
+    → 每条决策都**必须**带耗时（不许「有时候记一下」）。
+    """
+
+    decision: CandidateDecisionName
+    elapsed_ms: int = Field(ge=0)
+    start: float | None = None
+    end: float | None = None
+    note: str | None = None
+
+
+class CandidateDecisionOut(BaseModel):
+    """**候选决策**的结果（**写了什么 / 没写什么**都如实报）。"""
+
+    candidate_id: str
+    kind: str
+    decision: str
+    written: bool
+    package_updated: bool
+    decided_at: str
+    elapsed_ms: int
+    note: str
 
 
 class JobCreate(BaseModel):

@@ -74,6 +74,8 @@ __all__ = [
     "CANDIDATE_EIGHT_COUNT",
     "CANDIDATE_FACING_BLOCK",
     "CANDIDATE_FORMATION_CHANGE",
+    "CANDIDATE_KINDS",
+    "CANDIDATE_KIND_LABELS",
     "CANDIDATE_LOW_CONFIDENCE",
     "CANDIDATE_STATUS",
     "FORMATION_SHIFT_THRESHOLD_M",
@@ -98,6 +100,33 @@ CANDIDATE_LOW_CONFIDENCE: Final[str] = "low_confidence"
 
 #: 候选的**状态**（**恒为**这个值 —— 候选**不是**权威值）。
 CANDIDATE_STATUS: Final[str] = "candidate"
+
+#: 候选类别的**取值机**（**唯一真相源 = 本模块**）。
+#:
+#: ⚠️ **为什么要有它**（实施计划 **T26**）：工具端要显示候选、也要按类别**分别**写回
+#:   → 类别清单**不许**在前端自带一份（两处各说各话 → 界面能选、后端不认 · **不报错**）
+#:   → 后端端点 `GET /api/candidates/kinds` **从本模块派生**。
+#:
+#: ⚠️ **四类**（方案 §5.5 第 ⑪ 步）—— `point_part` 与「歌曲段落」**v1 不产出**
+#:   （**缺数据源** → 由人直接标注）。
+CANDIDATE_KINDS: Final[tuple[str, ...]] = (
+    CANDIDATE_EIGHT_COUNT,
+    CANDIDATE_FACING_BLOCK,
+    CANDIDATE_FORMATION_CHANGE,
+    CANDIDATE_LOW_CONFIDENCE,
+)
+
+#: 候选类别的**显示名**（工具端界面用 · **唯一一份**）。
+#:
+#: ⚠️ **为什么在前端之前定**：界面文案**不许**由前端自己编（改文案要在**一处**改）。
+CANDIDATE_KIND_LABELS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        CANDIDATE_EIGHT_COUNT: "8 拍边界",
+        CANDIDATE_FACING_BLOCK: "朝向分段（8 点方位）",
+        CANDIDATE_FORMATION_CHANGE: "队形变化点",
+        CANDIDATE_LOW_CONFIDENCE: "低置信度段",
+    }
+)
 
 #: **队形变化点**的位移阈值（米）—— 走位与「上一个锚点」的水平距离达到它就算一次变化。
 #:

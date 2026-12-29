@@ -49,6 +49,7 @@ from pipeline.ingest import SourceSpec, download_file, ingest
 from pipeline.joints import JOINT_NAMES, JointFrame, JointReading
 from pipeline.pose import extract_pose, write_pose_job
 from pipeline.stage_rotation import apply_stage_rotation
+from pipeline.store import atomic_write_bytes
 from pipeline.transform import compute_hip_height, compute_scale, to_world
 from tool_api import db, repository
 from tool_api.stages import CONTENT_KINDS, assert_material_status_transition
@@ -430,6 +431,29 @@ def handle_assemble(context: JobContext) -> None:
     # ⚠️ **写入侧保证**（审计 BM1 / BM7 / BM8）：**经由**它落盘 → 不另写一份校验。
     assert_material_artifacts(context.workspace, material_id)
 
+    # ⚠️ **候选复制到素材目录**（实施计划 **T26** · 阶段 ⑦）：
+    #   `jobs/<job_id>/candidates.json` **用完即删** → 不复制的话素材审完后候选就没了
+    #   → 抽屉**恒空**（那正是本棒要消灭的那个洞）。
+    #   · **不进包**（`package.json` 里没有这个键 · schema 是 `additionalProperties: false`）
+    #     → **契约零变化**（`schema_version` 仍为 1）；
+    #   · **不进 CDN 上传清单**（发布清单是固定的那几项 · 它不在其中）；
+    #   · **不含任何媒体**（R7）。
+    # ⚠️ **进回滚账本**：CAS 失败时**一并回滚** → 目录回到失败前的状态
+    #   （否则会留下一个「组包失败却多了候选文件」的目录 → 回滚报告**如实**报出来）。
+    touched = result.touched
+    candidates_source = context.job_dir / CANDIDATES_FILENAME
+    if candidates_source.is_file():
+        candidates_target = result.material_dir / CANDIDATES_FILENAME
+        previous_candidates = (
+            candidates_target.read_bytes() if candidates_target.is_file() else None
+        )
+        atomic_write_bytes(
+            candidates_target,
+            candidates_source.read_bytes(),
+            tmp_dir=context.workspace.tmp_root,
+        )
+        touched = (*touched, (candidates_target, previous_candidates))
+
     # ⚠️ **告警如实留痕**（缺失关节 / 缺失朝向 → 二进制里写 0.0）→ 写进作业日志。
     with db.session(context.db_path) as conn:
         for warning in result.warnings:
@@ -461,7 +485,7 @@ def handle_assemble(context: JobContext) -> None:
         #   「已回滚」这句话必须**是真的** → 回滚之后**逐文件核对**目录
         #   → 有残留 / 有丢失 / 恢复失败 → **如实写出来**（不许让「已回滚」变成假话）。
         report = rollback_assembly_report(
-            result.touched,
+            touched,
             tmp_dir=context.workspace.tmp_root,
             material_dir=result.material_dir,
             expected_files=result.pre_existing_files,

@@ -29,6 +29,7 @@ from tool_api import Settings, create_app, db, repository
 from tool_api.models import (
     AnnotationPatchIn,
     BatchTakedown,
+    CandidateDecisionIn,
     FormationFacingPointIn,
     FormationMemberEditIn,
     FormationRootEditIn,
@@ -86,6 +87,8 @@ FIELD_COVERAGE_CASES: tuple[tuple[str, type[Any], str, str | None], ...] = (
     ("patch_material_member_root", FormationRootPointIn, "point", None),
     ("patch_material_member", FormationMemberEditIn, "body", None),
     ("patch_material_member", FormationFacingPointIn, "point", None),
+    # ⚠️ **候选决策**（实施计划 **T26**）：落盘层 = `candidates`（写素材包 + 候选记录）。
+    ("decide_material_candidate", CandidateDecisionIn, "body", None),
 )
 
 #: **不写库的路由**（写文件）用**另一族落盘层** —— 判据对两族**一视同仁**。
@@ -102,6 +105,9 @@ SINK_PREFIXES: dict[str, str] = {
     # ⚠️ **队形编辑写回**（T25）：它写的是 `motion/*.bin` → 落点是 `formation_write`。
     "patch_material_member_root": "formation_write",
     "patch_material_member": "formation_write",
+    # ⚠️ **候选决策落盘层**（实施计划 **T26**）：它写素材包（`package.json`）
+    #   + 候选记录（`materials/<id>/candidates.json`）→ 落点是 `candidates`。
+    "decide_material_candidate": "candidates",
 }
 
 

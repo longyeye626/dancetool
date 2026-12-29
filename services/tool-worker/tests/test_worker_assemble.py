@@ -25,7 +25,7 @@ import pytest
 from pipeline.assemble import PACKAGE_FILE_NAME, AssembleError, assert_material_artifacts
 from pipeline.beats import BeatCue, BeatGrid, EightCount
 from pipeline.joints import JOINT_NAMES
-from pipeline.store import Workspace
+from pipeline.store import Workspace, assert_materials_clean
 from tool_api import db, repository
 from tool_api.stages import MaterialStatusTransitionError
 from tool_worker import handlers
@@ -526,3 +526,62 @@ def test_a_failing_artifact_assertion_leaves_the_material_status_untouched(
     assert material["status"] == "draft", (
         "写入侧保证不过 → 状态位不许变（不许先改状态再落盘 · 审计 BM1）"
     )
+
+
+def test_the_assemble_handler_copies_the_candidates_into_the_material_directory(
+    db_path: Path, workspace: Workspace
+) -> None:
+    """**候选被复制到素材目录**（`jobs/` **用完即删** → 不复制候选就没了 · **T26**）。
+
+    ⚠️ **为什么承重**：候选只落在 `jobs/<job_id>/candidates.json` → 作业目录一清
+    → 素材审完后**候选就没了** → 抽屉**恒空**（那正是本任务要消灭的那个洞）。
+
+    ⚠️ **反例**：不复制 → 素材目录里没有 candidates.json → 本用例**红**。
+
+    :param db_path: 库文件
+    :param workspace: 工作区
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    job_dir = _write_job_products(workspace, "job_assemble", MATERIAL_ID)
+    (job_dir / "candidates.json").write_text(
+        json.dumps(
+            {
+                "status": "candidate",
+                "count": 1,
+                "candidates": [
+                    {
+                        "kind": "facing_block",
+                        "start": 0.0,
+                        "end": 0.5,
+                        "reason": "facing_block_change",
+                        "status": "candidate",
+                        "confirmed": False,
+                        "detail": {"from_label": "1 点", "to_label": "3 点"},
+                    }
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    handle_assemble(_context(db_path, workspace, "job_assemble", MATERIAL_ID))
+
+    material_root = workspace.root / "materials" / MATERIAL_ID
+    copied = material_root / "candidates.json"
+    assert copied.is_file(), "候选必须复制到素材目录（jobs/ 用完即删）"
+    payload = json.loads(copied.read_text(encoding="utf-8"))
+    assert payload["count"] == 1
+    assert payload["candidates"][0]["kind"] == "facing_block"
+
+    # ⚠️ **不进包**：package.json 里不许多这个键（schema 是 additionalProperties: false）
+    #   → **契约零变化**（schema_version 仍为 1）。
+    package = json.loads((material_root / PACKAGE_FILE_NAME).read_text(encoding="utf-8"))
+    assert "candidates" not in package
+    assert "candidates.json" not in json.dumps(package, ensure_ascii=False)
+
+    # ⚠️ **素材目录守卫不许把它判成「无法判定的文件」**（`.json` 在允许集里）。
+    assert_materials_clean(workspace.materials_root)

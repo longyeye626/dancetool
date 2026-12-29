@@ -30,12 +30,16 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pipeline.ingest import STAGE_ROTATION_PRESETS
 from pipeline.store import InvalidIdentifierError, NonAsciiFilenameError, Workspace
 
-from . import annotation_write, db, editor, formation_write, motion_write, repository
+from . import annotation_write, candidates, db, editor, formation_write, motion_write, repository
 from .clock import Clock, SystemClock, iso_timestamp
 from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
     AnnotationPatchIn,
     BatchTakedown,
+    CandidateDecisionIn,
+    CandidateDecisionOut,
+    CandidateKindOut,
+    CandidateListOut,
     ContentKindOut,
     FormationMemberEditIn,
     FormationRootEditIn,
@@ -823,6 +827,91 @@ def create_app(
         with db.session(current_settings.db_path) as conn:
             repository.touch_material(conn, material_id, _now(request))
         return merged
+
+    # ── 候选（阶段 ⑦ · 实施计划 **T26**）────────────────────────────────
+    @app.get("/api/candidates/kinds", response_model=list[CandidateKindOut])
+    def list_candidate_kinds() -> list[dict[str, Any]]:
+        """**候选类别的取值机**（唯一真相源 = **管线那一份** · 实施计划 **T26**）。
+
+        ⚠️ **前端不许自带一份**（与 `content-kinds` / 作业状态同款口径）：
+        候选类别决定「**接受**写回包的哪一块」→ 两处各说各话 = 界面能选、后端不认
+        （**不报错**）→ 那是本项目最贵的那类洞。
+        """
+        return [{"key": key, "label": label} for key, label in candidates.candidate_kinds()]
+
+    @app.get("/api/materials/{material_id}/candidates", response_model=CandidateListOut)
+    def list_material_candidates(material_id: str, request: Request) -> dict[str, Any]:
+        """**列这条素材的候选**（待处理 / 已接受 / 已拒绝）。
+
+        ⚠️ **真实数据**：候选由管线产出 → **组包成功时**复制到
+        `materials/<id>/candidates.json`（`jobs/` **用完即删** → 不复制就没了）。
+
+        ⚠️ **拒绝过的不再出现**（计划 §10.2 第 5 条：「避免下次又被提出来」）。
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=candidates.REASON_MATERIAL_NOT_FOUND,
+                )
+        try:
+            return candidates.list_candidates(current_settings.workspace_root, material_id)
+        except candidates.CandidateError as exc:
+            raise ReasonedError(exc.status_code, exc.detail, reason=exc.reason) from exc
+
+    @app.post(
+        "/api/materials/{material_id}/candidates/{candidate_id}/decision",
+        response_model=CandidateDecisionOut,
+    )
+    def decide_material_candidate(
+        material_id: str, candidate_id: str, body: CandidateDecisionIn, request: Request
+    ) -> dict[str, Any]:
+        """**对一条候选做决策**（**接受 / 改后接受 / 拒绝** · 实施计划 **T26**）。
+
+        ⚠️ **写回落点按类别分别对待**（**不许一刀切**）：
+        `formation_change` → `choreo.formation_events[]` ·
+        `facing_block` → `annotations.cues[]`（⚠️ **不是** sections）·
+        `eight_count` → `beats.eight_counts[]`（**先查**写回允许集里有没有 `beats`）·
+        `low_confidence` → **没有**写回落点（**只标记已处理**）。
+
+        ⚠️ **候选不许自动变成正式标注**（`AGENTS.md` §7.2）→ 这里是**人的动作**。
+
+        ⚠️ **每条决策都带耗时**（`elapsed_ms` 必填 · 计划 §10.3 的验收指标）。
+
+        :param material_id: 素材 id
+        :param candidate_id: 候选 id（**由后端派生** · 客户端不许自己拼）
+        :param body: 请求体
+        :param request: 请求
+        :returns: 决策结果
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=candidates.REASON_MATERIAL_NOT_FOUND,
+                )
+        try:
+            result = candidates.decide_candidate(
+                current_settings.workspace_root,
+                material_id,
+                candidate_id,
+                decision=body.decision,
+                elapsed_ms=body.elapsed_ms,
+                start=body.start,
+                end=body.end,
+                note=body.note,
+                now=_now(request),
+            )
+        except candidates.CandidateError as exc:
+            raise ReasonedError(exc.status_code, exc.detail, reason=exc.reason) from exc
+        # ⚠️ **改了包才刷新 `updated_at`**（审计 **BU5** 的同款口径）：
+        #   「拒绝」与「只标记已处理」**没有改包** → 素材库的「最近更新」不许说谎。
+        if result["package_updated"]:
+            with db.session(current_settings.db_path) as conn:
+                repository.touch_material(conn, material_id, _now(request))
+        return result
 
     @app.put("/api/materials/{material_id}/motion/{member_id}")
     async def put_material_motion(
