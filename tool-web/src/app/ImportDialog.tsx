@@ -6,6 +6,9 @@
  *
  * ⚠️ **机位四档也按后端给的**（`GET /api/stage-rotation-presets`）
  * → 档位表**只有一份** → 措辞（「舞者左侧 / 舞者右侧」）由后端说了算。
+ *
+ * ⚠️ **素材内容类型也按后端给的**（`GET /api/content-kinds` · 审计 **BV1** · **P2**）
+ * → 前端**不许自带取值机** → 也不许**推导**（那是**编造的权属记录**）。
  */
 
 import { useEffect, useState } from 'react';
@@ -14,8 +17,10 @@ import { describeApiError } from './conflictNotice';
 
 import {
   importMaterial,
+  listContentKinds,
   listImportFields,
   listStageRotationPresets,
+  type ContentKind,
   type ImportField,
   type SourceKind,
   type StageRotationPreset,
@@ -60,6 +65,8 @@ function messageOf(cause: unknown, conflictReasons: Readonly<Record<string, stri
 export function ImportDialog({ conflictReasons, onClose, onImported }: Props) {
   const [fields, setFields] = useState<readonly ImportField[]>([]);
   const [presets, setPresets] = useState<readonly StageRotationPreset[]>([]);
+  const [contentKinds, setContentKinds] = useState<readonly ContentKind[]>([]);
+  const [contentKind, setContentKind] = useState('');
   const [sourceKind, setSourceKind] = useState<SourceKind>('url');
   const [source, setSource] = useState('');
   const [materialId, setMaterialId] = useState('');
@@ -76,9 +83,10 @@ export function ImportDialog({ conflictReasons, onClose, onImported }: Props) {
     let cancelled = false;
     const load = async (): Promise<void> => {
       try {
-        const [loadedFields, loadedPresets] = await Promise.all([
+        const [loadedFields, loadedPresets, loadedKinds] = await Promise.all([
           listImportFields(),
           listStageRotationPresets(),
+          listContentKinds(),
         ]);
         if (cancelled) {
           return;
@@ -86,6 +94,10 @@ export function ImportDialog({ conflictReasons, onClose, onImported }: Props) {
         setFields(loadedFields);
         setPresets(loadedPresets);
         setPresetKey(loadedPresets[0]?.key ?? '');
+        // ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：取值机**从后端取**
+        // → 默认选**第一项**（**不许**在前端写死任何一个取值）。
+        setContentKinds(loadedKinds);
+        setContentKind(loadedKinds[0]?.key ?? '');
       } catch (cause) {
         if (!cancelled) {
           setError(messageOf(cause, conflictReasons));
@@ -122,6 +134,12 @@ export function ImportDialog({ conflictReasons, onClose, onImported }: Props) {
       setError(rotation.error);
       return;
     }
+    // ⚠️ **素材内容类型必选**（审计 **BV1** · **P2**）：它是**权属记录**
+    // → 没选就不许提交（后端也会拒 → 但那时用户已经填完一堆）。
+    if (contentKind === '') {
+      setError('还没选素材内容类型');
+      return;
+    }
     const state: ImportFormState = {
       sourceKind,
       source,
@@ -130,6 +148,7 @@ export function ImportDialog({ conflictReasons, onClose, onImported }: Props) {
       artist,
       values,
       fileBase64,
+      contentKind,
       stageRotation: rotation.radians,
     };
     setBusy(true);
@@ -241,6 +260,21 @@ export function ImportDialog({ conflictReasons, onClose, onImported }: Props) {
             )}
           </label>
         ))}
+
+        <label className="field">
+          <span className="field__label">素材内容类型</span>
+          <select
+            className="field__input"
+            value={contentKind}
+            onChange={(event) => setContentKind(event.target.value)}
+          >
+            {contentKinds.map((kind) => (
+              <option key={kind.key} value={kind.key}>
+                {kind.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <label className="field">
           <span className="field__label">机位</span>

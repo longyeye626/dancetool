@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .stages import JOB_STATUSES, SOURCE_KINDS
+from .stages import CONTENT_KINDS, JOB_STATUSES, SOURCE_KINDS
 
 #: 一整圈（弧度）—— `stage_rotation` 的取值域是 ±2π。
 TWO_PI: float = 6.283185307179586
@@ -20,6 +20,7 @@ TWO_PI: float = 6.283185307179586
 __all__ = [
     "AnnotationPatchIn",
     "BatchTakedown",
+    "ContentKindOut",
     "Health",
     "ImportFieldOut",
     "ImportRequest",
@@ -75,6 +76,16 @@ RequestStatusName = Literal["open", "planned", "fulfilled", "declined"]
 #: ⚠️ **从 `stages.SOURCE_KINDS` 派生**（审计 **BK1** · **P2**）：**不另抄一份**
 #: → 抄一份 = 两处各说各话（改了一处、另一处还在）→ 素材那一侧就会落**任意字符串**。
 SourceKindName = Literal[tuple(SOURCE_KINDS)]
+
+#: `source.kind` 的取值机（**素材内容类型** · 审计 **BV1** · **P2**）。
+#:
+#: ⚠️ **从 `stages.CONTENT_KINDS` 派生**（它**逐字取自** schema 生成物）
+#: → 不许在这里抄一份字面量（抄一份 = 两处各说各话 → schema 改了一个取值、
+#: 这边还在 → **组包时写出一个 schema 不认的值**）。
+#:
+#: ⚠️ **为什么它必须由人登记**（BV1 的原病灶）：旧写法按 `version_type` **推导**
+#: → **编造的权属记录**（`AGENTS.md` §5 规则 4）→ 现在**登记真值**。
+ContentKindName = Literal[tuple(CONTENT_KINDS)]
 
 
 class Health(BaseModel):
@@ -189,6 +200,12 @@ class MaterialRegister(BaseModel):
     # → 来源记录可落**任意字符串**（**不报错**）→ 现在**非法值进不来**（422）。
     source_kind: SourceKindName | None = None
     source_captured_at: str = Field(min_length=1)
+    # ⚠️ **素材内容类型**（包内 `source.kind` · 审计 **BV1** · **P2**）：**必填**。
+    # → 它是**权属记录字段**（`AGENTS.md` §5 规则 4）→ 旧写法按 `version_type`
+    # **推导**（`fancam` → `ugc`，其余 → `editorial`）= **编造的权属记录**
+    # → 现在**由人登记**：取值机 = `ContentKindName`（**逐字取自 schema 生成物**）
+    # → 非法值**当场拒**（422）；**缺这一项也拒**（不许「先记着以后补」）。
+    content_kind: ContentKindName
     # ⚠️ **取值域 = ±2π**（审计 **BA9**）：它是**机位角** → 施加错 = **8 点方位系统性错位且不报错**。
     stage_rotation: float = Field(default=0.0, ge=-TWO_PI, le=TWO_PI)
     # ⚠️ **艺人**（素材包 `song.artist` · **可选**）：导入弹窗采集它 → 落这一列
@@ -228,6 +245,7 @@ class MaterialOut(BaseModel):
     reviewed_at: str
     source_kind: str | None = None
     source_captured_at: str
+    content_kind: str | None = None
     stage_rotation: float
     artist: str | None = None
     created_at: str
@@ -270,6 +288,20 @@ class ImportFieldOut(BaseModel):
     label: str
     kind: Literal["text", "file"]
     required: bool
+
+
+class ContentKindOut(BaseModel):
+    """**素材内容类型**的一项（唯一真相源 = **schema 生成物** · 审计 **BV1** · **P2**）。
+
+    ⚠️ **前端不许自带取值机**：自带 = **两处各说各话**（schema 改了这里没改）
+    → 界面能选、后端不认（**不报错**）→ 现在**从后端取**。
+
+    :param key: 取值机里的那一个（**逐字取自 schema**）
+    :param label: 显示用标签（**后端给的措辞**）
+    """
+
+    key: str
+    label: str
 
 
 class StageRotationPresetOut(BaseModel):

@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
 import av
 from pipeline.assemble import (
@@ -50,6 +50,7 @@ from pipeline.pose import extract_pose, write_pose_job
 from pipeline.stage_rotation import apply_stage_rotation
 from pipeline.transform import compute_hip_height, compute_scale, to_world
 from tool_api import db, repository
+from tool_api.stages import CONTENT_KINDS, assert_material_status_transition
 
 from .contracts import JobContext, StageHandler, StageInputMissingError, StageNotImplementedError
 
@@ -68,14 +69,6 @@ __all__ = [
 
 #: **单人素材**的成员 id（v1 的走位只有单人像素代理一条路 · 方案 §5.5.4）。
 DEFAULT_MEMBER_ID: str = "center"
-
-#: **包内 `source.kind` 的推导表**（`editorial` / `ugc`）。
-#:
-#: ⚠️ **为什么是推导**：`materials` 表**没有**这一列 —— 那一列的 `source_kind`
-#: 是来源**位置**类型（`url` / `local`），**不是**同一件事
-#: → 真实的「官方剪辑 / 用户自录」这个区分**没有落点** → 组包时按 `version_type` 推导
-#: （`fancam` → `ugc`，其余 → `editorial`）→ **如实登记**（不是登记值，是推导值）。
-_UGC_VERSION_TYPES: Final[frozenset[str]] = frozenset({"fancam"})
 
 #: **代理视频**的文件名（`pipeline.ingest` 的转码产物 · 方案 §5.3）。
 PROXY_FILENAME: str = "proxy.mp4"
@@ -411,6 +404,18 @@ def handle_assemble(context: JobContext) -> None:
         # ⚠️ **朝向登记**（绝对秒 · **全局帧基准** · 消歧那一格的结论）
         facing_overrides=tuple(facing_track.to_overrides()),
     )
+    # ⚠️ **先校验状态位可迁移 → 再落盘**（审计 **BV4** · **P3**）。
+    # → 旧写法「先落盘、后推进状态位」→ 状态位不可迁移时**包已经写好了**
+    # → **包被改写、状态未动、作业报失败**（三者各说各话）。
+    # → 现在**不可迁移 → 明确失败、且一个字节都不写**。
+    with db.session(context.db_path) as conn:
+        current_before = repository.get_material(conn, material_id)
+    if current_before is None:
+        raise StageInputMissingError(f"素材不存在：{material_id}")
+    current_status = str(current_before["status"])
+    if current_status != "reviewed":
+        assert_material_status_transition(current_status, "reviewed")
+
     result = assemble_package(spec, workspace=context.workspace)
     # ⚠️ **写入侧保证**（审计 BM1 / BM7 / BM8）：**经由**它落盘 → 不另写一份校验。
     assert_material_artifacts(context.workspace, material_id)
@@ -457,20 +462,33 @@ def _song_block(material: Mapping[str, Any]) -> dict[str, Any]:
 def _source_block(material: Mapping[str, Any]) -> dict[str, Any]:
     """素材包 `source` 块（**权属记录** · `AGENTS.md` §5 规则 4）。
 
-    ⚠️ **`source.kind`（editorial / ugc）是推导出来的**（`materials` 表**没有**这一列
-    —— 那一列的 `source_kind` 是来源**位置**类型：url / local，**不是**同一件事）
-    → 按 `version_type` 推导（`fancam` → `ugc`，其余 → `editorial`）
-    → **如实登记**（计划附录 B 的 T21-B1 条目里写着这条推导）。
+    ⚠️ **`source.kind`（editorial / ugc）是【登记真值】**（审计 **BV1** · **P2**）
+    → 取 `materials.content_kind`（**由人登记**）→ **原样使用**
+    → **缺真值 → 明确报错**（**不许推导** · **不许默认值** · **不许静默写 `editorial`**）
+    → 旧写法按 `version_type` 推导（`fancam` → `ugc`，其余 → `editorial`）
+    = **编造的权属记录**（`AGENTS.md` §5 规则 4「每条素材必须记录来源」）。
 
     ⚠️ **`reviewed_at` / `captured_at` 是日期**（schema 的 pattern 是 `YYYY-MM-DD`）
     → 素材行里存的是**时间戳** → 取**日期部分**（不合形状 → schema 校验当场拒）。
 
     :param material: 素材行
     :returns: `source` 块
+    :raises StageInputMissingError: 素材**没有登记**内容类型时（**不许推导**）
     """
-    version_type = str(material["version_type"])
+    content_kind = material.get("content_kind")
+    if not isinstance(content_kind, str) or content_kind == "":
+        raise StageInputMissingError(
+            "素材没有登记内容类型（`source.kind`）→ 无从组包"
+            "（审计 BV1：`source.kind` 是**登记真值**（`AGENTS.md` §5 规则 4）"
+            "→ 不许按 `version_type` 推导、不许写默认值）"
+        )
+    if content_kind not in CONTENT_KINDS:
+        raise StageInputMissingError(
+            f"素材登记的内容类型不合法：{content_kind!r}（取值机 = {CONTENT_KINDS}）"
+            "（审计 BV1：内容类型必须落在取值机里 → 不许推导、不许写默认值）"
+        )
     block: dict[str, Any] = {
-        "kind": "ugc" if version_type in _UGC_VERSION_TYPES else "editorial",
+        "kind": content_kind,
         "url": str(material["source_url"]),
         "license": str(material["license"]),
         "reviewer": str(material["reviewer"]),

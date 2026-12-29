@@ -27,6 +27,7 @@ from pipeline.beats import BeatCue, BeatGrid, EightCount
 from pipeline.joints import JOINT_NAMES
 from pipeline.store import Workspace
 from tool_api import db, repository
+from tool_api.stages import MaterialStatusTransitionError
 from tool_worker import handlers
 from tool_worker.contracts import StageInputMissingError
 from tool_worker.handlers import DEFAULT_MEMBER_ID, handle_assemble
@@ -127,23 +128,32 @@ def _beat_grid() -> BeatGrid:
     )
 
 
-def _seed_material(db_path: Path, material_id: str) -> None:
-    """建一条素材（状态位 = `draft`）。
+def _seed_material(
+    db_path: Path,
+    material_id: str,
+    *,
+    status: str = "draft",
+    content_kind: str | None = "editorial",
+) -> None:
+    """建一条素材（状态位默认 `draft`）。
 
     :param db_path: 库文件
     :param material_id: 素材 id
+    :param status: 状态位（**可注入** → 用来验「状态位不可迁移」那条）
+    :param content_kind: **素材内容类型**（**登记真值** · `None` = 没登记）
     """
     with db.session(db_path) as conn:
         conn.execute(
             "INSERT INTO materials (id, song, artist, version_type, status, path, source_url,"
             " license, license_evidence, reviewer, reviewed_at, source_captured_at,"
-            " stage_rotation, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?,"
-            " ?, ?, ?, ?, ?, ?)",
+            " content_kind, stage_rotation, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 material_id,
                 "cam_song",
                 "某组合",
                 "music_show",
+                status,
                 f"materials/{material_id}",
                 "https://example.com/source",
                 "owned",
@@ -151,6 +161,8 @@ def _seed_material(db_path: Path, material_id: str) -> None:
                 "tester",
                 "2026-12-27T12:00:00+00:00",
                 "2026-12-27T12:00:00+00:00",
+                # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：**登记真值**（组包时原样使用）。
+                content_kind,
                 0.0,
                 "2026-12-27T12:00:00+00:00",
                 "2026-12-27T12:00:00+00:00",
@@ -352,6 +364,90 @@ def test_the_assemble_handler_refuses_a_job_directory_of_another_material(
 
     material_root = workspace.root / "materials" / MATERIAL_ID
     assert not (material_root / PACKAGE_FILE_NAME).exists(), "作业目录串了 → 不许产出任何包"
+
+
+# ── 素材内容类型（登记真值 · 审计 BV1 · P2）──────────────────────────
+
+
+def test_the_assemble_handler_uses_the_registered_content_kind(
+    db_path: Path, workspace: Workspace
+) -> None:
+    """**组包用【登记的真值】**（审计 **BV1** · **P2**）。
+
+    ⚠️ **为什么承重**：旧写法按 `version_type` **推导**（`music_show` → `editorial`）
+    → 登记的是 `ugc`、包里的却是 `editorial` → **编造的权属记录**且**不报错**。
+
+    :param db_path: 库文件
+    :param workspace: 工作区
+    """
+    _seed_material(db_path, MATERIAL_ID, content_kind="ugc")
+    _write_job_products(workspace, "job_assemble", MATERIAL_ID)
+
+    handle_assemble(_context(db_path, workspace, "job_assemble", MATERIAL_ID))
+
+    package_path = workspace.root / "materials" / MATERIAL_ID / PACKAGE_FILE_NAME
+    package = json.loads(package_path.read_text(encoding="utf-8"))
+    assert package["source"]["kind"] == "ugc", (
+        "组包必须**原样用登记的真值**（旧写法按 version_type 推导 → 会得到 'editorial'）"
+    )
+
+
+def test_the_assemble_handler_refuses_a_material_without_a_registered_content_kind(
+    db_path: Path, workspace: Workspace
+) -> None:
+    """**没登记真值 → 明确报错**（**不许推导** · **不许默认值**）。
+
+    ⚠️ **反例**：把「缺真值 → 报错」改回「按 `version_type` 推导」
+    → 本用例**红**（包被写出来了）。
+
+    :param db_path: 库文件
+    :param workspace: 工作区
+    """
+    _seed_material(db_path, MATERIAL_ID, content_kind=None)
+    _write_job_products(workspace, "job_assemble", MATERIAL_ID)
+
+    with pytest.raises(StageInputMissingError):
+        handle_assemble(_context(db_path, workspace, "job_assemble", MATERIAL_ID))
+
+    material_root = workspace.root / "materials" / MATERIAL_ID
+    assert not (material_root / PACKAGE_FILE_NAME).exists(), (
+        "缺真值 → **一个字节都不许写**（不许编一个出来）"
+    )
+
+
+# ── 状态位：先校验 → 再落盘（审计 BV4 · P3）───────────────────────────
+
+
+def test_the_assemble_handler_writes_nothing_when_the_status_cannot_move(
+    db_path: Path, workspace: Workspace
+) -> None:
+    """**状态位不可迁移 → 明确失败、且一个字节都不写**（审计 **BV4** · **P3**）。
+
+    ⚠️ **病灶**：旧写法「先落盘、后推进状态位」→ 状态位不可迁移时
+    **包已经写好了** → **包被改写、状态未动、作业报失败**（三者各说各话）。
+
+    ⚠️ **反例**：把状态位校验挪回落盘之后 → 本用例**红**（包落盘了）。
+
+    :param db_path: 库文件
+    :param workspace: 工作区
+    """
+    # ⚠️ **`exported → reviewed` 是回退**（状态机不许）→ 不可迁移。
+    _seed_material(db_path, MATERIAL_ID, status="exported")
+    _write_job_products(workspace, "job_assemble", MATERIAL_ID)
+
+    with pytest.raises(MaterialStatusTransitionError):
+        handle_assemble(_context(db_path, workspace, "job_assemble", MATERIAL_ID))
+
+    material_root = workspace.root / "materials" / MATERIAL_ID
+    assert not (material_root / PACKAGE_FILE_NAME).exists(), (
+        "状态位不可迁移 → **一个字节都不许写**（审计 BV4）"
+    )
+    assert not (material_root / "motion").exists(), "轨迹也不许落盘"
+
+    with db.session(db_path) as conn:
+        material = repository.get_material(conn, MATERIAL_ID)
+    assert material is not None
+    assert material["status"] == "exported", "状态位不许变（失败时）"
 
 
 def test_the_assemble_handler_goes_through_the_shared_artifact_assertion(

@@ -54,6 +54,7 @@ from .stages import (
     CONFLICT_REASON_STATUS_CONFLICT,
     CONFLICT_REASON_STATUS_TRANSITION_INVALID,
     CONFLICT_REASON_WRITE_CONFLICT,
+    CONTENT_KINDS,
     EXPORTABLE_MATERIAL_STATUSES,
     JOB_LOG_LEVELS,
     JOB_STATUSES,
@@ -912,6 +913,7 @@ def register_material(
     source_captured_at: str,
     now: str,
     source_kind: str | None = None,
+    content_kind: str,
     stage_rotation: float = 0.0,
     artist: str = "",
 ) -> dict[str, Any]:
@@ -938,10 +940,13 @@ def register_material(
     :param source_captured_at: 来源**获取日期**（`AGENTS.md` §5 规则 4 → **必填** · 审计 **BA2**）
     :param now: 创建时间戳（**由调用方注入**）
     :param source_kind: 来源类型（`url` / `local` · **取值机 = `SOURCE_KINDS`**）
+    :param content_kind: **素材内容类型**（`editorial` / `ugc` · **取值机 = `CONTENT_KINDS`**
+      · 审计 **BV1** · **P2**）—— **登记真值**（组包时**原样使用**，**不许推导**）
     :param stage_rotation: 镜头相对舞台前方的方位角（弧度）
     :param artist: 艺人（素材包 `song.artist` · **可选**）
     :returns: 素材行
-    :raises ValueError: `source_kind` 不在取值机里时（审计 **BK1** · **P2**）
+    :raises ValueError: `source_kind` / `content_kind` 不在取值机里时
+      （审计 **BK1** · **P2** / **BV1** · **P2**）
     :raises InvalidIdentifierError: 素材 id 不合法时
     :raises ReviewFieldMissingError: 审核字段缺失 / 许可未知时
     :raises DuplicateMaterialError: 素材已存在时
@@ -953,6 +958,13 @@ def register_material(
         raise ValueError(
             f"source_kind 不合法：{source_kind!r}（取值机 = {SOURCE_KINDS}）"
             "（审计 BK1：来源类型必须受取值机约束 → 非法值当场拒，不许静默落库）"
+        )
+    # ⚠️ **素材内容类型也当场拒**（审计 **BV1** · **P2**）：它是**权属记录字段**
+    # → 非法值**不许**静默落库（否则组包时写出一个 schema 不认的值）。
+    if content_kind not in CONTENT_KINDS:
+        raise ValueError(
+            f"content_kind 不合法：{content_kind!r}（取值机 = {CONTENT_KINDS}）"
+            "（审计 BV1：素材内容类型必须受取值机约束 → 非法值当场拒，不许静默落库）"
         )
     review_values: dict[str, str] = {
         "source_url": source_url,
@@ -994,8 +1006,8 @@ def register_material(
     conn.execute(
         "INSERT INTO materials (id, song, artist, version_type, status, path, source_url,"
         " license, license_evidence, reviewer, reviewed_at, source_kind, source_captured_at,"
-        " stage_rotation, created_at, updated_at, published_at)"
-        " VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        " content_kind, stage_rotation, created_at, updated_at, published_at)"
+        " VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         (
             material_id,
             song,
@@ -1009,6 +1021,7 @@ def register_material(
             reviewed_at,
             source_kind,
             source_captured_at,
+            content_kind,
             stage_rotation,
             now,
             now,
@@ -1037,6 +1050,8 @@ class ImportMaterial:
     reviewer: str
     reviewed_at: str
     source_captured_at: str
+    # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：**登记真值**（不许推导）。
+    content_kind: str
     source_kind: str | None = None
     stage_rotation: float = 0.0
     artist: str = ""
@@ -1104,6 +1119,9 @@ def create_import(
             reviewer=material.reviewer,
             reviewed_at=material.reviewed_at,
             source_captured_at=material.source_captured_at,
+            # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：**登记真值**原样落库
+            # → 组包时**原样使用**（**不许推导**）。
+            content_kind=material.content_kind,
             # ⚠️ **两行落同一个值**（审计 **BK1** · **P2**）：传的是**已校验过**的那一份
             # → 不再是「素材那份 vs 请求级那份」各落各的。
             source_kind=source_kind,

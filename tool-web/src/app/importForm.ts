@@ -54,6 +54,8 @@ export interface ImportFormState {
   readonly values: Readonly<Record<string, string>>;
   /** 文件项的内容（base64 · 键 = 字段名）。 */
   readonly fileBase64: Readonly<Record<string, string>>;
+  /** **素材内容类型**（**后端给的取值机里的那一个** · 审计 **BV1** · **P2**）。 */
+  readonly contentKind: string;
   readonly stageRotation: number;
 }
 
@@ -227,6 +229,9 @@ export function buildImportPayload(
     id: state.materialId.trim(),
     song: state.song.trim(),
     artist: state.artist.trim(),
+    // ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：**登记真值**（包内 `source.kind`）
+    // → 前端**不许自带取值机**（那一份从后端取）→ 这里**原样带上**。
+    content_kind: state.contentKind,
     stage_rotation: state.stageRotation,
   };
   for (const field of fields) {

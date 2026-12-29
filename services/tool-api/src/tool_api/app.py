@@ -35,6 +35,7 @@ from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
     AnnotationPatchIn,
     BatchTakedown,
+    ContentKindOut,
     Health,
     ImportFieldOut,
     ImportRequest,
@@ -64,6 +65,8 @@ from .stages import (
     CONFLICT_REASON_INTEGRITY_CONFLICT,
     CONFLICT_REASON_LICENSE_UNKNOWN,
     CONFLICT_REASON_MATERIAL_STATE_CONFLICT,
+    CONTENT_KIND_LABELS,
+    CONTENT_KINDS,
     EXPORTABLE_MATERIAL_STATUSES,
     JOB_STATUS_CANCELLED,
     JOB_STATUSES,
@@ -384,6 +387,9 @@ def create_app(
                         reviewed_at=material.reviewed_at,
                         source_captured_at=material.source_captured_at,
                         # ⚠️ **与作业行同值**（审计 **BK1** · **P2**）→ 两行**不许各说各话**。
+                        # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：**登记真值**原样落库
+                        # → 组包时**原样使用**（**不许推导**）。
+                        content_kind=material.content_kind,
                         source_kind=resolved_source_kind,
                         stage_rotation=material.stage_rotation,
                     ),
@@ -458,6 +464,21 @@ def create_app(
         → 界面能选、后端不认（**不报错**）。
         """
         return list(annotation_write.section_labels())
+
+    @app.get("/api/content-kinds", response_model=list[ContentKindOut])
+    def list_content_kinds() -> list[dict[str, Any]]:
+        """**素材内容类型**的取值机（唯一真相源 = **schema 生成物** · 审计 **BV1** · **P2**）。
+
+        ⚠️ **前端不许自带一份**（自带 = **两处各说各话**）：schema 改了一个取值、
+        前端还在 → **界面能选、后端不认**（**不报错**）→ 现在**从这一端点取**。
+
+        ⚠️ **为什么它必须是「登记真值」而不是「推导值」**：`source.kind` 是
+        **权属记录字段**（`AGENTS.md` §5 规则 4）→ 旧写法按 `version_type` 推导
+        → **编造的权属记录** → 现在**由人选**（导入表单里选）。
+
+        :returns: 取值机的一项一项（**键 = 取值机里的那一个** · 标签 = 后端给的措辞）
+        """
+        return [{"key": key, "label": CONTENT_KIND_LABELS.get(key, key)} for key in CONTENT_KINDS]
 
     @app.get("/api/stage-rotation-presets", response_model=list[StageRotationPresetOut])
     def list_stage_rotation_presets() -> list[dict[str, Any]]:
@@ -592,6 +613,9 @@ def create_app(
                     now=_now(request),
                     source_kind=body.source_kind,
                     source_captured_at=body.source_captured_at,
+                    # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：**登记真值**
+                    # → 组包时**原样使用**（旧写法按 `version_type` **推导** = 编造权属记录）。
+                    content_kind=body.content_kind,
                     stage_rotation=body.stage_rotation,
                 )
         except Exception as exc:

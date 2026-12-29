@@ -44,6 +44,8 @@ export interface Material {
   readonly reviewed_at: string;
   readonly source_kind: string | null;
   readonly source_captured_at: string;
+  /** **素材内容类型**（包内 `source.kind` 的**登记真值** · 审计 **BV1**）。 */
+  readonly content_kind: string | null;
   readonly stage_rotation: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -63,6 +65,17 @@ export interface StageRotationPreset {
   readonly key: string;
   readonly label: string;
   readonly radians: number;
+}
+
+/**
+ * **素材内容类型**的一项（后端给的取值机 · 审计 **BV1** · **P2**）。
+ *
+ * ⚠️ **前端不许自带取值机**（自带 = 两处各说各话 → schema 改了一个取值、
+ *   前端还在 → **界面能选、后端不认**（不报错））。
+ */
+export interface ContentKind {
+  readonly key: string;
+  readonly label: string;
 }
 
 /** **导入**的结果（一条作业 + 一条素材）。 */
@@ -306,6 +319,18 @@ export function listImportFields(): Promise<ImportField[]> {
  */
 export function listStageRotationPresets(): Promise<StageRotationPreset[]> {
   return request<StageRotationPreset[]>('/api/stage-rotation-presets');
+}
+
+/**
+ * 取**素材内容类型**的取值机（唯一真相源 = 后端 · 由 schema 生成物推导）。
+ *
+ * ⚠️ **为什么前端不许自带一份**（审计 **BV1** · **P2**）：旧写法在组包那一步
+ *   按 `version_type` **推导** → **编造的权属记录** → 现在**由人登记**。
+ *
+ * @returns 取值机列表
+ */
+export function listContentKinds(): Promise<ContentKind[]> {
+  return request<ContentKind[]>('/api/content-kinds');
 }
 
 /**

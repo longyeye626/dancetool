@@ -47,6 +47,9 @@ def material_payload() -> dict[str, str]:
         "reviewer": "tester",
         "reviewed_at": "2026-12-27T11:00:00+00:00",
         "source_captured_at": "2026-12-27T10:00:00+00:00",
+        # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：**登记真值**（必填）
+        # → 旧写法按 `version_type` 推导 = **编造的权属记录**。
+        "content_kind": "ugc",
     }
 
 

@@ -11,6 +11,10 @@
  * · 「档位 → 弧度」= **许可型**（正控制）。
  */
 
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -147,6 +151,7 @@ describe('导入请求体（字段名逐项照后端）', () => {
       artist: ' NewJeans ',
       values: FILLED,
       fileBase64: { license_evidence: 'YXV0aA==' },
+      contentKind: 'ugc',
       stageRotation: Math.PI / 2,
     };
     const payload = buildImportPayload(state, FIELDS);
@@ -163,6 +168,7 @@ describe('导入请求体（字段名逐项照后端）', () => {
     expect(payload.material.reviewer).toBe('tester');
     expect(payload.material.reviewed_at).toBe('2026-12-27');
     expect(payload.material.source_captured_at).toBe('2026-12-27');
+    expect(payload.material.content_kind).toBe('ugc');
     expect(payload.material.stage_rotation).toBeCloseTo(Math.PI / 2, 9);
   });
 
@@ -176,6 +182,7 @@ describe('导入请求体（字段名逐项照后端）', () => {
         artist: '',
         values: {},
         fileBase64: {},
+        contentKind: 'ugc',
         stageRotation: 0,
       },
       FIELDS,
@@ -220,6 +227,7 @@ describe('请求体的字段集合**从清单派生**（审计 BI3）', () => {
     artist: 'NewJeans',
     values: FILLED,
     fileBase64: { license_evidence: 'YXV0aA==' },
+    contentKind: 'ugc',
     stageRotation: 0,
   };
 
@@ -275,5 +283,86 @@ describe('请求体的字段集合**从清单派生**（审计 BI3）', () => {
     expect(importFieldPayloadKeys({ name: 'reviewer', label: '审核人', kind: 'text', required: true })).toEqual([
       'reviewer',
     ]);
+  });
+});
+
+// ── 素材内容类型（登记真值 · 审计 BV1 · P2）────────────────────────────
+//
+// ⚠️ **病灶**：组包那一步按 `version_type` **推导** `source.kind`
+//   → **编造的权属记录**（`AGENTS.md` §5 规则 4「每条素材必须记录来源」）
+//   → **不报错**（包能过 schema 校验 → 没人看得出来它是编的）。
+// → 现在**由人登记**：取值机**只从后端取** → 前端**不许自带一份**。
+//
+// ⚠️ **判据分型**：本段是**拒绝型 + 公式型**断言：
+// · 「请求体带上选中的那一个」= **公式型**（表单状态 → 请求体）；
+// · 「前端源码里没有取值机字面量」= **拒绝型**（自带一份 → 变红）；
+// · 「弹窗从后端取」= **源码级守卫**（拒绝型）。
+
+/** 仓根（本文件在 `tool-web/test/` 下 → 上两层）。 */
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/** 前端源码目录（扫描范围 = **全部**前端源码）。 */
+const FRONTEND_SRC = resolve(REPO_ROOT, 'tool-web', 'src');
+
+/**
+ * 扫前端源码里的某个**字符串字面量**（**先剥注释** —— 说明文字里会提到取值本身）。
+ *
+ * @param needle 要找的字面量（**带引号**）
+ * @returns 命中位置列表（`相对路径:行号`）
+ */
+function frontendLiteralHits(needle: string): string[] {
+  const hits: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!/\.tsx?$/.test(entry.name)) {
+        continue;
+      }
+      const text = readFileSync(full, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '');
+      text.split(/\r?\n/).forEach((line, index) => {
+        if (line.includes(needle)) {
+          hits.push(`${relative(REPO_ROOT, full)}:${index + 1}`);
+        }
+      });
+    }
+  };
+  walk(FRONTEND_SRC);
+  return hits;
+}
+
+describe('素材内容类型（登记真值 · 审计 BV1）', () => {
+  it('请求体**带上**选中的那一个（原样带上 · 不许推导）', () => {
+    const payload = buildImportPayload(
+      {
+        sourceKind: 'url',
+        source: 'https://example.com/clip',
+        materialId: 'newjeans__fancam__edit01',
+        song: 'NewJeans',
+        artist: 'NewJeans',
+        values: FILLED,
+        fileBase64: { license_evidence: 'YXV0aA==' },
+        contentKind: 'editorial',
+        stageRotation: 0,
+      },
+      FIELDS,
+    );
+    expect(payload.material.content_kind).toBe('editorial');
+  });
+
+  it('前端源码里**没有**内容类型的取值机字面量（取值机只从后端取）', () => {
+    for (const needle of ["'editorial'", '"editorial"', "'ugc'", '"ugc"']) {
+      expect(frontendLiteralHits(needle)).toEqual([]);
+    }
+  });
+
+  it('导入弹窗从**后端**取取值机（不许前端自带一份）', () => {
+    const source = readFileSync(resolve(FRONTEND_SRC, 'app', 'ImportDialog.tsx'), 'utf8');
+    expect(source).toContain('listContentKinds');
   });
 });

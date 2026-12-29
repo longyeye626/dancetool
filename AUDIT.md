@@ -24378,3 +24378,100 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 - **最终工作树**：`git status --short --untracked-files=all` → **空**（实测）。
 - **只 commit、未 push**（推送由主会话做）。
 
+## 7BX 实施方**闭环台账**（第七十三轮整改批 · 编号段 `BV` · BV1 ~ BV6 · 2026-12-29）
+
+> 📌 **本段 = 实施方对第七十三轮实施审计新开的 `BV1 ~ BV6` 六条的**闭环登记**（**只追加** · **不改审计方原文**）。
+> 执行记录见 **附录 ZBD**；规格层登记见 `实施方案.md` **§13.24**；计划侧见 `后台工具实施计划.md` **§7.13**。
+> **数据契约零变化**（schema **未动** · 生成物**未重生成** · `schema_version` 仍为 **1** · **`AGENTS.md` 一字未动**）。
+
+| 编号 | 审计结论（**BV 段 · 摘要**） | 实施方的整改（**落点**） | **怎么验的**（可证伪） | 状态 |
+|---|---|---|---|---|
+| **BV1〔P2〕** | `source.kind` 由 `version_type` **推导** → **编造的权属记录字段**（真值无处可填 · **不报错**） | ① **新列** `materials.content_kind`（取值机 = `pipeline.content_kinds.CONTENT_KINDS` = **逐字取自 schema 生成物** · **库层 CHECK**）② 登记**必填**（`MaterialRegister.content_kind` · 缺失 / 非法 → **422**）③ 两条登记路径**都落库** ④ 组包**原样使用**、**缺真值即明确报错**（**推导逻辑已删**）⑤ 只读端点 `GET /api/content-kinds` → **前端不许自带一份** | `test_content_kind.py` **11 例**（取值机 = schema · **只有一处** · 每个取值有标签 · 端点 · 登记**拒绝型 × 2** · 两条路径落库 · 库层 CHECK · **旧库幂等加列** · 新库照常）· worker **3 例**（**登记真值原样使用**（登记 `ugc` → 包里就是 `ugc`；而 `version_type='music_show'` 的旧推导会得 `editorial`）· **缺真值即报错**（**一个字节都不写**）· 状态位不可迁移时不落盘）· 前端 **3 例**（请求体带上那一个 · **前端源码里没有取值机字面量** · 弹窗从后端取） | ✅ **已清** |
+| **BV2〔P2〕** | `实施方案.md` §5.4 **两处**陈述已过时 + 其中一处写着**错的产物落点**（`jobs/<job_id>/package.json`） | 按 `AGENTS.md` §11 **第 1 步**先改 `实施方案.md`：① 「组包**尚未接线**」→「**已接线**」；② 落点 → **`materials/<material_id>/package.json`**；③ **§13.24** 登记。**红线与 §3 零变化 → 第 2 步不触发 → `AGENTS.md` 一字未动** | **文档守门**（新增 `test_the_scheme_section_5_4_matches_the_wired_assembly_facts`：§5.4 不许再出现「尚未接线」/ `[ ] T21-B1` · 必须出现「已接线」与新落点 · 旧落点只许作为**订正说明**出现）· **变异实测**：改回旧措辞 → **红** | ✅ **已清** |
+| **BV3〔P3〕** | 该待办**未进机器可读「未关闭任务号」行** | **不开新任务号** —— BV2 **本批已当场改齐** → **无悬账** → 计划附录 B 顶部的**机器可读未关闭清单行不动**（`T21-B1` 已 `[x]` · **不是**未关闭项） | 既有守门 `test_the_machine_readable_unfinished_task_list_matches_the_appendix_b_marks`（清单 ↔ 实际标记**双向**核对）**仍绿** | ✅ **已清** |
+| **BV4〔P3〕** | 非 `draft` 状态位下「**包已写、作业报失败**」 | `handle_assemble` 把 `assert_material_status_transition(current, "reviewed")` **前移到落盘之前** → 不可迁移 → **明确失败且一个字节都不写** | worker 用例：状态位 `exported`（回退 · 不可迁移）→ **抛 `MaterialStatusTransitionError`** · **包与轨迹都不在盘上** · 状态位**不变** · **变异实测**：去掉前置校验 → **红** | ✅ **已清** |
+| **BV5〔P3〕** | 原子写 `unlink` **故障注入接缝半死**（`store.py` 的 `stage_bytes` 硬编码 `_unlink`） | `stage_bytes()` **接下** `unlink` 参数（`atomic_write_bytes` 透传）→「临时文件落盘就失败」这条**最常见**的故障**注入得进去**；**清理失败不许静默**（残留进 `AtomicWriteError.leftover`） | 管线用例 **4 例**（正常写成功 · 落盘失败可注入 · **删除接缝真的接上了**（残留**在盘上**且**在专用临时目录里**）· `stage_bytes` 直接接得上）· **变异实测**：去掉透传 → **红** | ✅ **已清** |
+| **BV6〔P3〕** | 附录 ZBB.4 的字节增量写 `+14543`、**实际 `+14568`**；口径未标注（库内 blob 纯 LF · CRLF 23818 是**工作树**口径） | **不改 ZBB 原文** → 订正写在**本段与附录 ZBD**（**订正行**见 **ZBD.4**） | 字节级实测（**追加前 / 追加后**逐项比对 · 见 **附录 ZBD.4**） | ✅ **已清（订正登记）** |
+
+⚠️ **本批的边界**：**只做 `BV1 ~ BV6` 六条** —— **不扩项**、**不改红线**、**不改数据契约**、**不发布**。
+
+---
+
+## 附录 ZBD：**实施方执行记录**（第七十三轮整改批 · BV1 ~ BV6 · 2026-12-29）
+
+### ZBD.1 改动清单（**逐条落点** · **只追加**）
+
+| 条 | 落点（`file:line` 级） | 做了什么 |
+|---|---|---|
+| **BV1** | `services/pipeline/src/pipeline/content_kinds.py`（**新**） | 取值机**逐字取自 schema 生成物**（`Source.model_fields["kind"].annotation`）+ 标签表 · **生产代码里那几个字只此一处** |
+| | `services/tool-api/src/tool_api/stages.py` | **re-export** `CONTENT_KINDS` / `CONTENT_KIND_LABELS`（**同一个对象** · 不许抄一份） |
+| | `services/tool-api/src/tool_api/db.py` | `materials.content_kind` **列 + CHECK** · `_EXPECTED_COLUMNS` 同步 · **幂等加列**（`ALTER TABLE … ADD COLUMN` · 旧库**不破坏**） |
+| | `services/tool-api/src/tool_api/models.py` | `MaterialRegister.content_kind`（**必填** · `Literal`）· `MaterialOut.content_kind` · `ContentKindOut` |
+| | `services/tool-api/src/tool_api/repository.py` | 两条登记路径**都落这一列** · 非法值**当场拒** |
+| | `services/tool-api/src/tool_api/app.py` | 只读端点 **`GET /api/content-kinds`**（范式 = `GET /api/section-labels`）· 两条路由**传下去** |
+| | `services/tool-worker/src/tool_worker/handlers.py` | `_source_block` **原样使用**登记值 · **缺真值即报错** · **推导表 `_UGC_VERSION_TYPES` 已删** |
+| | `tool-web/src/api/client.ts` · `app/importForm.ts` · `app/ImportDialog.tsx` | 取值机**从后端取**（`listContentKinds()`）· 表单里选 · 请求体**原样带上** |
+| **BV2** | `实施方案.md` §5.4（两处）+ **§13.24** | 「组包**尚未接线**」→「**已接线**」· 落点 → `materials/<material_id>/package.json` · 变更记录**同批登记** |
+| | `后台工具实施计划.md` §5.5 ⑫ | **同一处**的旧落点**一并订正**（同一份文档内不许自相矛盾） |
+| **BV3** | `后台工具实施计划.md` 附录 B 的 `[x] T21-B1` 条目 | **不开新任务号**的处置**登记在案** → 机器可读清单行**不动** |
+| **BV4** | `services/tool-worker/src/tool_worker/handlers.py` | 状态位可迁移性校验**前移到落盘之前** |
+| **BV5** | `services/pipeline/src/pipeline/store.py` | `stage_bytes()` **接下** `unlink` · `atomic_write_bytes()` **透传** · 清理失败**上报残留** |
+| **BV6** | 本文件 **§7BX** 与 **附录 ZBD.4** | 订正行（**不改 ZBB 原文**） |
+
+### ZBD.2 门禁与测试实测（**实施方亲自跑**）
+
+| 命令 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（门禁总数仍 **17 道**）· 跳过 ② = **产品端尚未实现**（`web/package.json` 不存在）· 跳过 ③ = **产品端未实现 + `CDN_BASE_URL` 未配置** |
+| `uv run --no-sync pytest -q` | **1003 passed / 5 skipped**（基线 **984 / 5** → **+19** · **未下降**） |
+| `uv run ruff format --check services scripts` | **全绿** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `pnpm -r typecheck` | **EXIT 0** |
+| `pnpm -r test` | `@material/material` **18 文件 / 335 例** · `tool-web` **18 文件 / 178 例**（基线 175 → **+3**） |
+| `git diff --name-status <基线> HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` | **空**（受保护路径**零改动** · 含 **`AGENTS.md`**） |
+
+### ZBD.3 变异实测（**4 处** · **备份式还原** + sha256 逐字节一致 · **绝不用** `git checkout -- .`）
+
+| 变异 | 预期 | 实测 | 还原校验 |
+|---|---|---|---|
+| **BV1**：把「缺真值 → 报错」改回**按 `version_type` 推导** | 用例红 | **1 failed / 1 passed** → **红** | sha256 **一致** |
+| **BV4**：去掉落盘**之前**的状态位校验 | 用例红 | **1 failed** → **红** | sha256 **一致** |
+| **BV5**：把 `stage_bytes()` 的 `unlink` 透传去掉（回到硬编码） | 用例红 | **1 failed / 3 passed** → **红** | sha256 **一致** |
+| **BV2**：把方案 §5.4 那句改回「组包**尚未接线**」 | 文档守门红 | **1 failed** → **红** | sha256 **一致** |
+
+### ZBD.4 `AUDIT.md` 字节级校验（**只追加**）与 **BV6 的订正行**
+
+| 项 | 实测 |
+|---|---|
+| 追加前（工作树） | **3039141** 字节 · CRLF **24380** · **孤立 LF 0** · 无 BOM |
+| 追加后 | 原字节**逐字节仍是新字节的前缀**（**只追加** · 不改任何既有段落）· 全 **CRLF** · **孤立 LF 0** · 无 BOM |
+| U+FFFD | 追加区 **0** 枚（全文仍 **2** 枚 · **基线既有** · 按口径**不修**） |
+| 段号占用 | `7BX` / `ZBD` **全仓唯一**（追加前各 **0** 次）→ 门禁 ⑳ **仍通过** |
+| 追加区字节数 | **11846** 字节（本段 + 附录 ZBD 的**全部**新增内容） |
+
+> 📌 **BV6 的订正行**（**不改附录 ZBB 原文** · 按审计要求订正写在**新增段**里）：
+> 附录 **ZBB.4** 写的「**+14543 字节**」**算错** —— **实际增量 = 14568 字节**
+> （2979862 − 2965294 = **14568**）；「**CRLF 23818 处 · 孤立 LF 0**」**未标口径** ——
+> **CRLF 23818 / 孤立 LF 0** 是**工作树**口径（`core.autocrlf=true` → 检出时才转 CRLF），
+> 而**库内 blob 是纯 LF**（CRLF **0** · LF **23818**）→ 两者**不是同一口径**，**不许混用**。
+> 📌 本条**只订正口径与数字**，**不改动** ZBB 的任何原文（审计方原文**逐字保留**）。
+
+### ZBD.5 未做 / 未验证（如实登记 · **不许**装作验过）
+
+- **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 本批的前端**只有** `vitest`（纯逻辑）+
+  `tsc --noEmit` 两项证据 → **不许**承诺截图 / 像素级验证；
+- **真实素材的手性仍未验**（门禁 ⑫ 层 2 未启用 · **MediaPipe 权重缺失**
+  → 姿态 / 候选两格**没有**用真实素材跑过 · 组包只用**合成关节**）；
+- **进程级并发未用真 worker 复验**；**组件本体无单测**（本仓无 jsdom）；
+- **多成员 / `start_index > 0` 的真实包未在前端跑过**；**并发丢更新（后写者胜）未修**；
+- **导出处理器未实现**（属 **T27**）→ **`published` 仍不可达**；**队形图真正绘制未做**（属 **T25**）；
+- **`job_files` 仍未建表**（属 **T20-B1**）；
+- ⚠️ **旧库的行没有 `content_kind` 真值** → 组包**明确报错**（**这是有意的**）
+  → **补真值的入口（改那一列）本批未实现**（本机没有正式库 → 没有这样的行）；
+- ⚠️ **本批没有改 `schema/material.schema.json`**（包内 `source.kind` 的**取值域一字未动**
+  → `schema_version` 仍为 **1** → 生成物**未重生成** → **受保护路径 diff 空**）。
+
+### ZBD.6 收尾
+
+- **只 commit、未 push**（推送由主会话做）。
+- **`AGENTS.md` 一字未动**（红线正文与 §3 数据契约**零变化** → `AGENTS.md` §11 **第 2 步不触发**）。

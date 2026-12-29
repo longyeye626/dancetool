@@ -155,3 +155,30 @@ def test_the_worker_never_claims_the_export_endpoint_is_unimplemented() -> None:
             f"worker/stages.py 第 {number} 行说导出端点「尚未实现」—— "
             "审计 BM3：端点**已实现**（T21），未实现的是**处理器**（T27）"
         )
+
+
+def test_the_scheme_section_5_4_matches_the_wired_assembly_facts() -> None:
+    """**方案 §5.4 不许再说「组包尚未接线」**（审计 **BV2** · **P2**）。
+
+    ⚠️ **为什么承重**：那句写的是**接线前**的事实 → 与**代码事实**（`T21-B1` 已落地）
+    **相反** → 照散文判断会以为「没有任何素材有 package」→ **状态标签与事实不符**且**不报错**。
+
+    ⚠️ **反例 ①**：把 §5.4 那两句改回旧措辞 → 本用例**红**。
+    ⚠️ **反例 ②**：把产物落点改回 `jobs/<job_id>/package.json`（当成事实）→ 本用例**红**。
+    """
+    scheme = _section(
+        (REPO_ROOT / "实施方案.md").read_text(encoding="utf-8"),
+        "### 5.4 SQLite 表",
+    )
+    assert "尚未接线" not in scheme, "方案 §5.4 不许再说「组包尚未接线」（审计 BV2）"
+    assert "[ ] T21-B1" not in scheme, "方案 §5.4 不许再指向 `[ ] T21-B1`（那条已关闭）"
+    assert "已接线" in scheme, "方案 §5.4 必须写明组包**已接线**（审计 BV2）"
+    assert "materials/<material_id>/package.json" in scheme, (
+        "方案 §5.4 的产物落点必须是 `materials/<material_id>/package.json`"
+        "（与代码事实、计划附录 B **三方一致** · 审计 BV2）"
+    )
+    if "jobs/<job_id>/package.json" in scheme:
+        assert "是错的" in scheme, (
+            "旧落点只许作为**订正说明**出现（不许当成事实）—— 审计 BV2："
+            "写成 `jobs/` 就是「两份包」= 两处各说各话 = 素材永远读不出来且不报错"
+        )

@@ -576,13 +576,19 @@ def atomic_write_bytes(
     :param fsync: 刷盘实现（**故障注入接缝**；缺省用真实实现）
     :param replace: 替换实现（**故障注入接缝**；缺省用真实实现）
     :param unlink: 删除实现（**故障注入接缝**；缺省用真实实现）
+      —— ⚠️ **它同时管两处清理**：第一阶段落盘失败时的清理 + 提交失败后的清理
+      （审计 **BV5** · **P3**：接缝**半死**时「临时文件落盘就失败」这条
+      **最常见**的故障**注入不进去**）。
     :raises AtomicWriteError: 写盘失败（**且**临时文件清理不掉）时
     :raises OSError: 写盘 / 刷盘 / 替换失败时
     """
     do_fsync = _fsync if fsync is None else fsync
     do_replace = _replace if replace is None else replace
     do_unlink = _unlink if unlink is None else unlink
-    staged = stage_bytes(target, payload, tmp_dir=tmp_dir, fsync=do_fsync)
+    # ⚠️ **删除接缝要透传给第一阶段**（审计 **BV5** · **P3**）：旧写法里
+    # `stage_bytes` **硬编码**了 `_unlink` → 「临时文件落盘就失败」这条
+    # **最常见**的故障**注入不进去**（接缝半死）→ 现在**真的接上了**。
+    staged = stage_bytes(target, payload, tmp_dir=tmp_dir, fsync=do_fsync, unlink=do_unlink)
     try:
         commit_staged_writes([staged], replace=do_replace)
     except BaseException as exc:
@@ -622,6 +628,7 @@ def stage_bytes(
     *,
     tmp_dir: Path,
     fsync: Callable[[int], None] | None = None,
+    unlink: Callable[[Path], None] | None = None,
 ) -> StagedWrite:
     """**第一阶段**：把内容落成临时文件（**还不替换**）。
 
@@ -636,10 +643,16 @@ def stage_bytes(
     :param payload: 要写的字节
     :param tmp_dir: 专用临时目录（**不在素材目录内** · 与目标同一文件系统）
     :param fsync: 刷盘实现（**故障注入接缝**；缺省用真实实现）
+    :param unlink: 删除实现（**故障注入接缝**；缺省用真实实现）
+      —— ⚠️ **这一条不许再硬编码**（审计 **BV5** · **P3**）：接缝**半死**时
+      「临时文件落盘就失败」这条**最常见**的故障**注入不进去**
+      → 清理路径**测不到** → 「清理失败不许静默」那条纪律**没有牙**。
     :returns: 已落盘的临时写（`StagedWrite`）
+    :raises AtomicWriteError: 落临时文件失败**且**临时文件清理不掉时
     :raises OSError: 落临时文件失败时（临时文件会被清掉）
     """
     do_fsync = _fsync if fsync is None else fsync
+    do_unlink = _unlink if unlink is None else unlink
     tmp_dir.mkdir(parents=True, exist_ok=True)
     try:
         original_mode = target.stat().st_mode & 0o777
@@ -656,8 +669,18 @@ def stage_bytes(
         if original_mode is not None:
             with contextlib.suppress(OSError):
                 os.chmod(temporary, original_mode)
-    except BaseException:
-        _remove_temporary(temporary, _unlink)
+    except BaseException as exc:
+        # ⚠️ **清理失败不许静默**（与 `atomic_write_bytes` 同款口径 · 审计 **BT2** · **P3**）：
+        # → 残留路径**写进异常正文**（否则「写盘失败」这条诊断里**看不到**残留
+        # → 清理责任**无人认领**）。
+        leftover = _remove_temporary(temporary, do_unlink)
+        if leftover is not None:
+            raise AtomicWriteError(
+                f"临时文件落盘失败：{exc}；**临时文件清理也失败** → 残留 {leftover}"
+                "（它在专用临时目录里，**不在素材目录内** → 不会让素材目录守卫判废；"
+                "但需要人工清理）",
+                leftover=leftover,
+            ) from exc
         raise
     previous = target.read_bytes() if target.is_file() else None
     return StagedWrite(target=target, temporary=temporary, previous=previous)

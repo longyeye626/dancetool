@@ -51,6 +51,7 @@ from typing import Any, Final
 #: → `tool-api` 三层**全放行**、导入层**仍只认两个取值** → **两层各说各话**。
 #: → 真相源**下沉**到 `pipeline.source_kinds`（`tool-api` **依赖** `pipeline`
 #: → 依赖方向成立；反向不成立）→ 本模块**只做 re-export**（**同一个对象**）。
+from pipeline.content_kinds import CONTENT_KIND_LABELS, CONTENT_KINDS
 from pipeline.source_kinds import SOURCE_KINDS
 
 __all__ = [
@@ -72,6 +73,8 @@ __all__ = [
     "CONFLICT_REASON_STATUS_CONFLICT",
     "CONFLICT_REASON_STATUS_TRANSITION_INVALID",
     "CONFLICT_REASON_WRITE_CONFLICT",
+    "CONTENT_KINDS",
+    "CONTENT_KIND_LABELS",
     "EXPORTABLE_MATERIAL_STATUSES",
     "JOB_LOG_LEVELS",
     "JOB_STATUSES",

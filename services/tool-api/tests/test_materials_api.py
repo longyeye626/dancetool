@@ -500,6 +500,9 @@ def test_the_repository_refuses_a_registration_without_the_capture_date(
             reviewed_at=material_payload["reviewed_at"],
             source_captured_at="",
             now="2026-12-27T12:00:00+00:00",
+            # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：登记真值（这里给**合法**的一份
+            # → 让本用例盯的仍然是「缺获取日期」那一条）。
+            content_kind="ugc",
         )
 
 
@@ -675,5 +678,8 @@ def test_the_repository_refuses_a_registration_without_the_version_type(
             reviewer=material_payload["reviewer"],
             reviewed_at=material_payload["reviewed_at"],
             source_captured_at=material_payload["source_captured_at"],
+            # ⚠️ **素材内容类型**（审计 **BV1** · **P2**）：登记真值（这里给**合法**的一份
+            # → 让本用例盯的仍然是「缺版本类型」那一条）。
+            content_kind="ugc",
             now="2026-12-27T12:00:00+00:00",
         )

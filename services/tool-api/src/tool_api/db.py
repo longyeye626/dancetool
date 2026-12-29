@@ -6,7 +6,10 @@
   created_at · updated_at · out_dir（+ §6.1 的 title / source_kind / material_id）
 * **`materials`**：id · song · version_type · status · path · source_url · license ·
   license_evidence · reviewer · reviewed_at · created_at · published_at
-  （+ §6.1 的 source_kind / source_captured_at / stage_rotation）
+  （+ §6.1 的 source_kind / source_captured_at / stage_rotation
+  + **BV1 的 content_kind**：素材内容类型 = 包内 `source.kind` 的**登记真值**
+  （取值机 = `stages.CONTENT_KINDS` = **schema 生成物**；**可空** → 旧库的行
+  没有真值 → 组包时**明确报错**，**不许推导**））
 * **`requests`**：song · requester · source_channel · status · material_id ·
   created_at · notified_at（+ §6.1 的自增 id）
 * **`settings`**：key · value
@@ -31,6 +34,10 @@
 ⚠️ **次序 tie-breaker = `rowid`**（审计 **BA8**）：`created_at` 只到**秒** → 同秒内的次序
 靠 SQLite 的**单调插入序** `rowid` → **不许**用 `id`（尾段是**短随机**）。
 ⚠️ **不用网络盘 / 同步盘**（实施计划 §6.6「坑」）。
+⚠️ **BV1 的幂等加列**（审计 **BV1** · **P2**）：`materials.content_kind` 是**本批新增**的列
+→ 旧库（先于这一列存在）**缺它** → 现在**幂等补上**（`ALTER TABLE … ADD COLUMN`）
+→ **不破坏已有库**（**不是**通用迁移机制：只有这一列走这条路）
+→ 其余缺列**照旧**按「库结构过旧 → 请重建」处理（审计 **BI6**）。
 """
 
 from __future__ import annotations
@@ -41,7 +48,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
-from .stages import SOURCE_KINDS
+from .stages import CONTENT_KINDS, SOURCE_KINDS
 
 __all__ = ["SCHEMA", "connect", "init_db", "session"]
 
@@ -93,6 +100,7 @@ _EXPECTED_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
         "reviewed_at",
         "source_kind",
         "source_captured_at",
+        "content_kind",
         "stage_rotation",
         "created_at",
         "updated_at",
@@ -146,6 +154,41 @@ def _in_clause(column: str, values: tuple[str, ...]) -> str:
     """
     joined = ", ".join(f"'{value}'" for value in values)
     return f"{column} IN ({joined})"
+
+
+#: **幂等加列**（**只针对登记在这里的列** · 审计 **BV1** · **P2**）。
+#:
+#: ⚠️ **为什么需要它**：`materials.content_kind` 是**新增**的列 → 旧库**没有它**
+#: → 而 `CREATE TABLE IF NOT EXISTS` 对**已存在的表**是**空操作** → 旧库**永远**缺它
+#: → 现在**幂等补上这一列** → **不破坏已有库**（已有素材**不必**重新登记）。
+#:
+#: ⚠️ **不是通用迁移机制**：**只有这里登记的列**走这条路
+#: → 其余缺列**照旧**按「库结构过旧 → 请重建」处理（审计 **BI6** 的失败形态不变）。
+_ADDED_COLUMNS: Final[tuple[tuple[str, str, str], ...]] = (
+    (
+        "materials",
+        "content_kind",
+        f"content_kind TEXT CHECK ({_in_clause('content_kind', CONTENT_KINDS)})",
+    ),
+)
+
+
+def _add_missing_columns(connection: sqlite3.Connection) -> None:
+    """**幂等补上**登记在 `_ADDED_COLUMNS` 里的列（**旧库不破坏**）。
+
+    ⚠️ **为什么补列要带 CHECK**：补出来的列**同样**受取值机约束
+    → 旧库里**不可能**落进一个非法值（不许「补列时放松约束」）。
+
+    :param connection: 数据库连接
+    """
+    for table, column, definition in _ADDED_COLUMNS:
+        rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+        if not rows:
+            # ⚠️ **表还不存在** → 建表脚本会把它建出来（**含这一列**）→ 这里不用管。
+            continue
+        if column in {str(row["name"]) for row in rows}:
+            continue
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
 
 
 #: **一整圈**（弧度）—— `materials.stage_rotation` 的取值域是 ±2π。
@@ -203,6 +246,7 @@ CREATE TABLE IF NOT EXISTS materials (
     reviewed_at TEXT NOT NULL,
     source_kind TEXT CHECK ({_in_clause("source_kind", SOURCE_KINDS)}),
     source_captured_at TEXT NOT NULL,
+    content_kind TEXT CHECK ({_in_clause("content_kind", CONTENT_KINDS)}),
     stage_rotation REAL NOT NULL DEFAULT 0 CHECK (
         stage_rotation >= -{_TWO_PI} AND stage_rotation <= {_TWO_PI}
     ),
@@ -299,6 +343,9 @@ def init_db(db_path: Path) -> None:
         # **先炸 sqlite 原文**（`no such column: status`）
         # → 那**不是** `OutdatedDatabaseError` → `run()` **接不住** → **裸 traceback**
         # （没有中文提示、没有出路）。
+        # ⚠️ **幂等加列**（审计 BV1）：**先**补上本批新增的列 → **再**做列核对
+        # → 旧库**只缺这一列**时**不必**重建（**不破坏已有库**）。
+        _add_missing_columns(connection)
         _assert_columns_are_current(connection, db_path)
         try:
             connection.executescript(SCHEMA)
