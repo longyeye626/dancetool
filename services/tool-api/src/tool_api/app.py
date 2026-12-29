@@ -24,7 +24,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pipeline.ingest import STAGE_ROTATION_PRESETS
@@ -173,6 +173,40 @@ def _write_error(exc: annotation_write.AnnotationWriteError) -> HTTPException:
     if exc.status_code == status.HTTP_404_NOT_FOUND:
         return NotFoundError(exc.detail, reason=exc.reason)
     return ReasonedError(exc.status_code, exc.detail, reason=exc.reason)
+
+
+async def _reject_unknown_candidate_fields(request: Request) -> None:
+    """**候选决策请求体里不许有不认识的键**（审计 **BZ1 · P2**）。
+
+    ⚠️ **为什么模型之外还要这一层**：模型 `extra="forbid"` → FastAPI 抛
+    `RequestValidationError` → 响应体是 pydantic 的**通用**形状（**没有拒因码**）
+    → 前端**分流不了**（本项目的口径：4xx 必须带**机器可读的拒因码**）
+    → 这一层是**依赖** → **先于**请求体校验跑 → **422 + `candidate_unknown_field`**。
+
+    ⚠️ **为什么必须当场拒**：拼错的字段名（`sart` 写成 `start`）被静默丢掉
+    → 服务端按**原值**写回并**返回成功** → 「人以为改了、其实没改」
+    → **且全程不报错**。
+
+    :param request: 请求
+    :raises ReasonedError: 请求体里有不认识的键时
+    """
+    raw = await request.body()
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        # ⚠️ **不是合法 JSON** → 交给 pydantic 报 422（**不重复诊断**）。
+        return
+    if not isinstance(parsed, dict):
+        return
+    unknown = sorted(set(parsed) - set(CandidateDecisionIn.model_fields))
+    if unknown:
+        raise ReasonedError(
+            # ⚠️ **422**（不是 409 族 · 那是「你写错了」）
+            422,
+            f"请求体里有不认识的键：{unknown}"
+            f"（允许的键：{sorted(CandidateDecisionIn.model_fields)}）",
+            reason=candidates.REASON_UNKNOWN_FIELD,
+        )
 
 
 def _settings(request: Request) -> Settings:
@@ -863,6 +897,9 @@ def create_app(
     @app.post(
         "/api/materials/{material_id}/candidates/{candidate_id}/decision",
         response_model=CandidateDecisionOut,
+        # ⚠️ **依赖先于请求体校验跑** → 不认识的键 → **422 + 拒因码**
+        #   （审计 **BZ1 · P2**；模型层 `extra="forbid"` 是**第二道**）。
+        dependencies=[Depends(_reject_unknown_candidate_fields)],
     )
     def decide_material_candidate(
         material_id: str, candidate_id: str, body: CandidateDecisionIn, request: Request

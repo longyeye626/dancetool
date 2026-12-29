@@ -39,7 +39,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -94,6 +95,22 @@ REASON_INVALID_PAYLOAD: Final[str] = "candidate_invalid_payload"
 REASON_WRITE_FAILED: Final[str] = "candidate_write_failed"
 #: **素材不存在**。
 REASON_MATERIAL_NOT_FOUND: Final[str] = "material_not_found"
+#: **请求体里有不认识的键**（拼错的字段名 → 静默丢掉 → **不报错**）。
+#:
+#: ⚠️ **审计 BZ1 · P2**：模型层 `extra="forbid"` → **422**；这一层再给一个
+#:   **机器可读的拒因码**（前端按码分流 · 不解析中文措辞）。
+REASON_UNKNOWN_FIELD: Final[str] = "candidate_unknown_field"
+#: **该落点不支持这个改稿键**（例：`cues` 没有 `end` 字段 → 改 `end` 无处安放）。
+#:
+#: ⚠️ **审计 BZ2 · P2**：改稿**不许**被静默丢掉 → 要么**采用**，要么**当场拒**。
+REASON_EDIT_NOT_SUPPORTED: Final[str] = "candidate_edit_not_supported"
+#: **8 拍组的时刻不落在拍网格上**（`start` / `end` 必须是某个 `beats[i]`）。
+#:
+#: ⚠️ **审计 BZ3 · P2**：组的时刻与拍序号**脱节** → schema 放行（**不报错**）
+#:   → 8 拍编号整体错位 → 所以**当场拒**，绝不写出脱节的组。
+REASON_EIGHT_COUNT_OFF_GRID: Final[str] = "candidate_eight_count_off_grid"
+#: **8 拍组的拍序号区间非法**（`beat_start > beat_end` / 越界）。
+REASON_EIGHT_COUNT_RANGE: Final[str] = "candidate_eight_count_range"
 
 
 class CandidateError(Exception):
@@ -320,24 +337,25 @@ def _number(value: Any, where: str) -> float:
 
 
 def _edits_payload(edits: Mapping[str, Any] | None) -> dict[str, Any]:
-    """**校一遍「改后接受」的改稿**（只认三个键 · 其余**当场拒**）。
+    """**校一遍「改后接受」的改稿**（**只管值**）。
 
-    ⚠️ **为什么不静默丢掉**：改错的键名 → 用户以为改了、其实没改 → **不报错**。
+    ⚠️ **这里为什么不再查「不认识的键」**（审计 **BZ1 · P2**）：
+    这一层收到的那份字典**只可能**是 `start` / `end` / `note` 三个具名字段
+    （HTTP 层已把请求体摊平）→ 「不认识的键」这条检查在这一层**够不着**
+    （**死代码**）→ 现在**由请求模型当场拒**（`extra="forbid"` → **422**
+    + 拒因码 `candidate_unknown_field`）→ 本层只管**值的合法性**。
+
+    ⚠️ **「这个落点支不支持这个键」**由 {@link _assert_edits_supported} 管
+    （审计 **BZ2 · P2**）。
 
     :param edits: 改稿（可空）
     :returns: 归一后的改稿
-    :raises CandidateError: 有不认识的键 / 值不合法时
+    :raises CandidateError: 值不合法时
     """
     if edits is None:
         return {}
     if not isinstance(edits, Mapping):
         raise _reject(REASON_INVALID_PAYLOAD, "改稿必须是 JSON 对象")
-    unknown = sorted(set(edits) - {"start", "end", "note"})
-    if unknown:
-        raise _reject(
-            REASON_INVALID_PAYLOAD,
-            f"改稿里有不认识的键：{unknown}（允许的键：['end', 'note', 'start']）",
-        )
     payload: dict[str, Any] = {}
     if "start" in edits:
         start = _number(edits["start"], "start")
@@ -362,22 +380,99 @@ def _edits_payload(edits: Mapping[str, Any] | None) -> dict[str, Any]:
     return payload
 
 
+#: **每个落点支持的改稿键**（**改错了当场拒** · 审计 **BZ2 · P2**）。
+#:
+#: ⚠️ **为什么不一刀切**：`cues` / `formation_events` **只有 `t`**（没有 `end`）
+#: → 改了 `end` **无处安放** → **当场拒**（带拒因码），而不是**默默丢掉**
+#: → 「用户以为改了、其实没改」是本项目最贵的那类洞（**且不报错**）。
+#: · `eight_count` 的组**有** `start` / `end` → 两者都支持（**写回用改稿后的值**）；
+#: · `low_confidence` **没有写回落点** → **不许**带改稿。
+_EDIT_KEYS_BY_KIND: Final[dict[str, frozenset[str]]] = {
+    CANDIDATE_FORMATION_CHANGE: frozenset({"start", "note"}),
+    CANDIDATE_FACING_BLOCK: frozenset({"start", "note"}),
+    CANDIDATE_EIGHT_COUNT: frozenset({"start", "end"}),
+    CANDIDATE_LOW_CONFIDENCE: frozenset(),
+}
+
+
+def _assert_edits_supported(kind: str, edits: Mapping[str, Any]) -> None:
+    """**这个落点支持这些改稿键吗**（不支持 → **当场拒** · 不许静默丢掉）。
+
+    ⚠️ **审计 BZ2 · P2**：`end` 改稿在 `cues` / `formation_events` 上**无处安放**
+    → 旧写法**默默丢掉**（用户以为改了、其实没改 · **不报错**）
+    → 现在**当场拒**（**422** + 拒因码 `candidate_edit_not_supported`）。
+
+    :param kind: 候选类别
+    :param edits: 归一后的改稿
+    :raises CandidateError: 有这个落点不支持的键时
+    """
+    supported = _EDIT_KEYS_BY_KIND.get(kind, frozenset())
+    unsupported = sorted(set(edits) - supported)
+    if unsupported:
+        raise _reject(
+            REASON_EDIT_NOT_SUPPORTED,
+            f"{kind} 这个落点不支持改稿键 {unsupported}（支持的键：{sorted(supported)}）",
+            status_code=422,
+        )
+
+
+def _beat_grid(package: Mapping[str, Any]) -> list[float]:
+    """**素材包里的拍网格**（`beats.beats[]`）。
+
+    ⚠️ **为什么必须读它**（审计 **BZ3 · P2**）：8 拍组的时刻与拍序号的关系
+    **由 `beats[]` 蕴含**（`start = beats[beat_start]` · `end = beats[beat_end + 1]`）
+    → 不读它就没法判断「改稿的时刻落在网格上吗」。
+
+    :param package: 当前素材包
+    :returns: 拍点时间（秒）
+    :raises CandidateError: 包里没有拍网格时
+    """
+    beats = package.get("beats")
+    raw = beats.get("beats") if isinstance(beats, Mapping) else None
+    if not isinstance(raw, list) or not raw:
+        raise _reject(
+            REASON_EIGHT_COUNT_OFF_GRID,
+            "素材包里没有 beats[]（8 拍组的时刻无从校准）",
+            status_code=422,
+        )
+    return [_number(item, "beats[]") for item in raw]
+
+
+def _beat_index_of(grid: list[float], moment: float) -> int | None:
+    """**某个时刻落在拍网格的哪一拍**（**落不上就返回 `None`**）。
+
+    ⚠️ **为什么用「精确命中」**：组的时刻**必须**是某个拍点（否则与拍序号脱节）
+    → 「差不多落在附近」= **脱节** → **不许**吸附（吸附 = 静默改写用户的意图）。
+
+    :param grid: 拍点时间（秒）
+    :param moment: 要找的时刻（秒）
+    :returns: 拍序号（**落不上就是 `None`**）
+    """
+    for index, value in enumerate(grid):
+        if value == moment:
+            return index
+    return None
+
+
 def _write_back(
     package: Mapping[str, Any],
     kind: str,
     record: Mapping[str, Any],
     edits: Mapping[str, Any],
-) -> tuple[dict[str, Any], str, bool]:
-    """**按类别**算出写回载荷（**patch 文档 · 说明 · 到底改没改**）。
+) -> tuple[dict[str, Any], str, bool, dict[str, float]]:
+    """**按类别**算出写回载荷（**patch 文档 · 说明 · 到底改没改 · 写进去的值**）。
 
     ⚠️ **不许一刀切**（见模块 docstring 的那张表）：每类的**写回落点不同**
     → 有的**没有**写回落点（`low_confidence`）→ 那就**只标记已处理**（**不写包**）。
+
+    ⚠️ **第四个返回值 = 实际写进包里的值**（审计 **BZ4 · P2**）
+    → 决策留痕必须记它 → 留痕与包**逐字一致**（事后查得出「到底写进去了什么」）。
 
     :param package: 当前素材包（**原样** · 用来读当前的数组）
     :param kind: 候选类别
     :param record: 候选记录
     :param edits: 归一后的改稿
-    :returns: （patch 文档 · 说明 · 包内容是否真的变了）
+    :returns: （patch 文档 · 说明 · 包内容是否真的变了 · 写进包里的值）
     """
     detail = record.get("detail")
     detail_map: Mapping[str, Any] = detail if isinstance(detail, Mapping) else {}
@@ -393,6 +488,7 @@ def _write_back(
             {"formation_events": [*events, event]},
             "写进 **choreo.formation_events[]**（包内唯一合法位置）",
             changed,
+            {"start": start},
         )
 
     if kind == CANDIDATE_FACING_BLOCK:
@@ -412,14 +508,20 @@ def _write_back(
             {"cues": [*cues, cue]},
             "写进 **annotations.cues[]**（⚠️ 不是 sections —— facing_block 只说 8 点方位）",
             changed,
+            {"start": start},
         )
 
     if kind == CANDIDATE_EIGHT_COUNT:
-        if "beats" not in annotation_write.ALLOWED_PATCH_FIELDS:
+        # ⚠️ **存在性守卫查的是「这一格真正用的那个键」**（`eight_counts`）
+        #   —— 审计 **BZ6 · P3**：原来查的是 `beats` → 而 `beats` 恒在允许集里
+        #   → 这条守卫**永远不会触发**（死代码）→「不含 → 只标记已处理、
+        #   **不写包**」这条规格**根本没有分支** → 行为与规格**分叉且不报错**。
+        if "eight_counts" not in annotation_write.ALLOWED_PATCH_FIELDS:
             return (
                 {},
-                "beats **不在**写回允许集里 → 只标记已处理（**不写包**）",
+                "eight_counts **不在**写回允许集里 → 只标记已处理（**不写包**）",
                 False,
+                {},
             )
         beats = package.get("beats")
         groups = list(beats.get("eight_counts", [])) if isinstance(beats, Mapping) else []
@@ -436,11 +538,68 @@ def _write_back(
                 {},
                 "候选里没有 8 拍组的序号信息 → 只标记已处理（**不写包**）",
                 False,
+                {},
+            )
+        # ⚠️ **时刻由拍网格说了算**（审计 **BZ3 · P2** · `实施方案.md` §3.2）：
+        #   `start = beats[beat_start]` · `end = beats[beat_end + 1]`
+        #   → 组的时刻与拍序号**不许脱节**（schema **不单独校验** → 脱节了**不报错**
+        #   → 8 拍编号整体错位）。
+        grid = _beat_grid(package)
+        if "start" in edits:
+            found = _beat_index_of(grid, float(edits["start"]))
+            if found is None:
+                raise _reject(
+                    REASON_EIGHT_COUNT_OFF_GRID,
+                    f"改稿的起始 {edits['start']} 不落在拍网格上"
+                    "（8 拍组的时刻必须是某个 beats[i] · 否则与拍序号脱节）",
+                    status_code=422,
+                )
+            beat_start = found
+        if "end" in edits:
+            found = _beat_index_of(grid, float(edits["end"]))
+            if found is None:
+                raise _reject(
+                    REASON_EIGHT_COUNT_OFF_GRID,
+                    f"改稿的结束 {edits['end']} 不落在拍网格上"
+                    "（8 拍组的时刻必须是某个 beats[i] · 否则与拍序号脱节）",
+                    status_code=422,
+                )
+            if found - 1 < beat_start:
+                raise _reject(
+                    REASON_EIGHT_COUNT_RANGE,
+                    f"改稿的结束 {edits['end']} 落在第 {found} 拍"
+                    f" → 拍的区间 [{beat_start}, {found - 1}] 是空的",
+                    status_code=422,
+                )
+            beat_end = found - 1
+        if beat_start < 0 or beat_end < beat_start or beat_start >= len(grid):
+            raise _reject(
+                REASON_EIGHT_COUNT_RANGE,
+                f"8 拍组的拍序号区间非法：[{beat_start}, {beat_end}]（拍点共 {len(grid)} 项）",
+                status_code=422,
+            )
+        start_value = grid[beat_start]
+        if beat_end + 1 < len(grid):
+            end_value = grid[beat_end + 1]
+        else:
+            # ⚠️ **网格末端**：下一拍不存在 → 用候选带来的组终点（**不推导**）。
+            if isinstance(group_end, bool) or not isinstance(group_end, (int, float)):
+                raise _reject(
+                    REASON_EIGHT_COUNT_RANGE,
+                    "8 拍组的结束时刻推不出来（网格末端没有下一拍 · 候选也没带组终点）",
+                    status_code=422,
+                )
+            end_value = float(group_end)
+        if end_value <= start_value:
+            raise _reject(
+                REASON_EIGHT_COUNT_RANGE,
+                f"8 拍组的区间非法：start={start_value} / end={end_value}（结束必须大于开始）",
+                status_code=422,
             )
         group: dict[str, Any] = {
             "index": index,
-            "start": start,
-            "end": group_end,
+            "start": start_value,
+            "end": end_value,
             "beat_start": beat_start,
             "beat_end": beat_end,
         }
@@ -456,6 +615,7 @@ def _write_back(
             {"eight_counts": replaced},
             "写进 **beats.eight_counts[]**（beats 块的写回通道）",
             changed,
+            {"start": start_value, "end": end_value},
         )
 
     if kind == CANDIDATE_LOW_CONFIDENCE:
@@ -463,12 +623,14 @@ def _write_back(
             {},
             "低置信度段 = 「去修」的提示 → **没有写回落点**（接受 = 标记已处理）",
             False,
+            {},
         )
 
     return (
         {},
         f"未知的候选类别 {kind!r} → 只标记已处理（**不写包**）",
         False,
+        {},
     )
 
 
@@ -492,6 +654,24 @@ def _write_store(workspace_root: Path, material_id: str, store: Mapping[str, Any
             f"候选记录写盘失败：{exc}",
             status_code=500,
         ) from exc
+
+
+#: **决策的串行化锁**（审计 **BZ5 · P2**）。
+#:
+#: ⚠️ **为什么需要它**：决策是「**读候选记录 → 改 → 写盘**」的**读-改-写**
+#: → 两步之间**没有锁** → 并发下**丢更新**（后写者覆盖先写者）
+#: → 「拒绝过的不许再冒出来」在并发下**不成立**（且**不报错**）
+#: → 另一条决策**整条消失**（连耗时与决策时刻都没了）。
+#: → 现在**整段读-改-写都在这把锁里** → 同时只有一条决策在改候选记录。
+#:
+#: ⚠️ **进程内**的锁（工具端是**单进程**服务 · `AGENTS.md` R16 不做多用户）。
+_DECISION_LOCK = threading.Lock()
+
+#: **并发判据的接缝**（**只在测试里被替换** · 默认 `None` = 不起作用）。
+#:
+#: ⚠️ **为什么需要它**：判据要能**确定性地**复现「读-改-写之间被插队」的丢更新
+#: → 靠运气（线程切换时机）→ 判据可能**假绿** → 接缝让测试**精确控制**插队时机。
+_READ_BEFORE_WRITE_HOOK: Callable[[], None] | None = None
 
 
 def decide_candidate(
@@ -547,78 +727,94 @@ def decide_candidate(
             "「接受」不许带改稿（要改就用「改后接受」）",
         )
 
-    store = read_store(workspace_root, material_id)
-    pending: list[dict[str, Any]] = list(store["candidates"])
-    index = next(
-        (position for position, item in enumerate(pending) if candidate_id(item) == target_id),
-        None,
-    )
-    if index is None:
-        raise _reject(
-            REASON_NOT_FOUND,
-            f"素材 {material_id} 没有这条候选：{target_id}（已处理过或不存在）",
-            status_code=404,
+    # ⚠️ **读-改-写必须串行化**（审计 **BZ5 · P2**）→ 整段都在锁里。
+    with _DECISION_LOCK:
+        store = read_store(workspace_root, material_id)
+        pending: list[dict[str, Any]] = list(store["candidates"])
+        index = next(
+            (position for position, item in enumerate(pending) if candidate_id(item) == target_id),
+            None,
         )
-    record = dict(pending.pop(index))
-    kind = str(record.get("kind", ""))
+        if index is None:
+            raise _reject(
+                REASON_NOT_FOUND,
+                f"素材 {material_id} 没有这条候选：{target_id}（已处理过或不存在）",
+                status_code=404,
+            )
+        record = dict(pending.pop(index))
+        kind = str(record.get("kind", ""))
+        # ⚠️ **这个落点支不支持这些改稿键**（审计 **BZ2 · P2**）→ 不支持**当场拒**
+        #   （**一个字节都不写**）→ 改稿**不许**被静默丢掉。
+        _assert_edits_supported(kind, payload_edits)
+        # ⚠️ **并发判据的接缝**（读完之后、写之前）—— 测试用它**精确**制造插队。
+        if _READ_BEFORE_WRITE_HOOK is not None:
+            _READ_BEFORE_WRITE_HOOK()
 
-    if decision == DECISION_REJECT:
+        if decision == DECISION_REJECT:
+            decided = {
+                **record,
+                "decision": DECISION_REJECT,
+                "decided_at": now,
+                "elapsed_ms": elapsed_ms,
+                "written": False,
+            }
+            store["candidates"] = pending
+            store["rejected"] = [*store["rejected"], decided]
+            store["count"] = len(pending)
+            _write_store(workspace_root, material_id, store)
+            return {
+                "candidate_id": target_id,
+                "kind": kind,
+                "decision": DECISION_REJECT,
+                "written": False,
+                "package_updated": False,
+                "decided_at": now,
+                "elapsed_ms": elapsed_ms,
+                "note": "拒绝 → 记进 rejected 列表（**不许**下次又冒出来）",
+            }
+
+        package = _package_bytes(workspace_root, material_id)
+        patch, note, changed, written = _write_back(package, kind, record, payload_edits)
+        package_updated = False
+        if patch and changed:
+            try:
+                annotation_write.write_annotations(workspace_root, material_id, patch)
+            except annotation_write.AnnotationWriteError as exc:
+                raise _reject(
+                    REASON_WRITE_FAILED,
+                    f"写回素材包失败（**没有落盘**）：{exc.detail}",
+                    status_code=exc.status_code,
+                ) from exc
+            package_updated = True
+        elif patch and not changed:
+            note = note + "（**包里已经是这个值** → 包未变）"
+
+        # ⚠️ **留痕记的是「实际写回的那份值」**（审计 **BZ4 · P2**）
+        #   → 留痕与包**逐字一致** → 事后查得出「这条到底写进去了什么」
+        #   → 「改前 / 改后」两份都留着（复核要看得见改了什么）。
         decided = {
             **record,
-            "decision": DECISION_REJECT,
+            "decision": decision,
             "decided_at": now,
             "elapsed_ms": elapsed_ms,
-            "written": False,
+            "written": package_updated,
+            "start": written.get("start", record.get("start")),
+            "end": written.get("end", record.get("end")),
+            "original_start": record.get("start"),
+            "original_end": record.get("end"),
+            "edits": dict(payload_edits),
         }
         store["candidates"] = pending
-        store["rejected"] = [*store["rejected"], decided]
+        store["accepted"] = [*store["accepted"], decided]
         store["count"] = len(pending)
         _write_store(workspace_root, material_id, store)
         return {
             "candidate_id": target_id,
             "kind": kind,
-            "decision": DECISION_REJECT,
-            "written": False,
-            "package_updated": False,
+            "decision": decision,
+            "written": package_updated,
+            "package_updated": package_updated,
             "decided_at": now,
             "elapsed_ms": elapsed_ms,
-            "note": "拒绝 → 记进 rejected 列表（**不许**下次又冒出来）",
+            "note": note,
         }
-
-    package = _package_bytes(workspace_root, material_id)
-    patch, note, changed = _write_back(package, kind, record, payload_edits)
-    package_updated = False
-    if patch and changed:
-        try:
-            annotation_write.write_annotations(workspace_root, material_id, patch)
-        except annotation_write.AnnotationWriteError as exc:
-            raise _reject(
-                REASON_WRITE_FAILED,
-                f"写回素材包失败（**没有落盘**）：{exc.detail}",
-                status_code=exc.status_code,
-            ) from exc
-        package_updated = True
-    elif patch and not changed:
-        note = note + "（**包里已经是这个值** → 包未变）"
-
-    decided = {
-        **record,
-        "decision": decision,
-        "decided_at": now,
-        "elapsed_ms": elapsed_ms,
-        "written": package_updated,
-    }
-    store["candidates"] = pending
-    store["accepted"] = [*store["accepted"], decided]
-    store["count"] = len(pending)
-    _write_store(workspace_root, material_id, store)
-    return {
-        "candidate_id": target_id,
-        "kind": kind,
-        "decision": decision,
-        "written": package_updated,
-        "package_updated": package_updated,
-        "decided_at": now,
-        "elapsed_ms": elapsed_ms,
-        "note": note,
-    }

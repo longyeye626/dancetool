@@ -159,7 +159,15 @@ class CandidateDecisionIn(BaseModel):
 
     ⚠️ **`elapsed_ms` 必填**：计划 §10.3 的验收指标是「**人工耗时**」
     → 每条决策都**必须**带耗时（不许「有时候记一下」）。
+
+    ⚠️ **`extra="forbid"`**（审计 **BZ1 · P2**）：请求体里**不认识的键当场拒**
+    （**422**）→ 拼错的字段名（`sart` 写成 `start`）**不许**被静默丢掉
+    → 旧写法（pydantic 缺省 `extra="ignore"`）→ 拼错的键**当场消失**
+    → 服务端按**原值**写回并**返回成功** → 「人以为改了、其实没改」
+    → **且全程不报错**（本项目最贵的那类洞）。
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     decision: CandidateDecisionName
     elapsed_ms: int = Field(ge=0)
