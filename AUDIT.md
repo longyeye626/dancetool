@@ -23931,3 +23931,450 @@ PASS  H1 包内容异常时，写回端点可覆盖素材目录内的**授权凭
 - **一次 `feat:` 提交**（提交信息**中文**）· **只 commit、未 push**（推送由主会话做）。
 - **绝不**用 `git checkout -- .`（本轮 **0** 次）· 变异一律**备份式还原** + **sha256 校验**。
 - **最终工作树**：`git status --short --untracked-files=all` → **空**（实测）。
+## §0.93：**本轮实施审计**（第七十三轮 · 2026-12-29 · 被审计批次 = 提交 `bdc6679`（+ 中断留存 `30ae327` · 同属本批）· 基线 `03f926e`）
+
+> 📌 **被审计对象**：**T21-B1 组包接线落地 + BU1 ~ BU5 清完**（提交 `bdc6679`；`30ae327` 是本批的**中断留存**提交，两者同属本批）。
+> 📌 **纪律**：**不采信实施方的自检结论**（它自称「6 处变异全部当场红、还原 sha256 一致、T21-B1 达标」）→ 本轮每条判定由审计方**自造 70 条探针**实测复现（后端 **28** 例 · 端到端 **42** 例）+ **字节级**核对（blob 前缀 / CRLF / U+FFFD / 段号占用）。
+> 📌 **注入纪律**：本轮**零**处注入（**不需要**变异实验即可判定）· **零**次 `git checkout -- .` · **零**行实现代码改动 · **零**受保护路径改动 · 唯一改动 = `AUDIT.md`（本段 + 台账 + 附录）。
+> ⚠️ **本轮新开缺陷编号段 = `BV`**（**全仓扫描确认未占用**：`BV` 在本轮之前 **0** 次出现；不复用 BM / BK / BL / BI / BG / BF / BN / BO / BP / BQ / BR / BS / BT / BU / AX / AW 旧号）。
+> 📌 **探针位置**：`workspace/audit_t21/`（**gitignore 内** → 不入库）—— `probe_a.py`（BU1 ~ BU4 · 28 例）· `probe_b.py`（BU5 + T21-B1 · 42 例）· `probe_c.py`（source.kind / 状态位边界）· `probe_bu1_p7.py`（回滚原子写复测）。
+
+### 0.93.1 结论摘要
+
+| # | 被审项 | 审计方实测（一句话） | 判定 |
+|---|---|---|---|
+| 1 | **BU1** 组包写盘失败 → 回滚 | 造「写 `package.json` 中途失败」→ 原 `package.json` **逐字节不变** · 两条轨**回到旧字节** · **被清理的陈旧 `.bin` 也恢复** · 首次组包失败 → 目录**完全干净**（无 `package.json` · 无 `.bin`）· 回滚**实测走 `atomic_write_bytes`**（临时文件落 `workspace/.tmp/` · **不在素材目录内**）· 异常附注写明「已回滚」 | ✅ **真闭环** |
+| 2 | **BU2** 批量写回原子性 | 造「第 2 个成员 replace 失败」→ 第 1 个成员**已回滚到旧字节** · 第 2 个**未被改** · `package.json` **未被碰** · 正文写明「**已回滚（没有任何成员被改动）**」 | ✅ **真闭环** |
+| 3 | **BU2** 登记整块替换（重做不重复登记） | 同一批登记**连做两次** → 包内 `annotations.facing_overrides` **条数 = 1**（**不翻倍**）· 内容正确 | ✅ **真闭环** |
+| 4 | **BU2** 前端如实汇报 | `describeMotionError`：后端正文**原样转述** → 无正文则用**拒因码** → 两者皆无则**兜底** → 非接口错误则**原样转述消息**；`client.ts:216-222` 的 `serverDetail` 取自响应体 `detail` 字段（**未加工**） | ✅ **真闭环** |
+| 5 | **BU3** 登记与写回合并成一个请求 | 登记不合法 → **二进制一个字节都不动** + `package.json` 也不动（拒因码 `motion_registration_rejected`）· `package.json` 写失败 → **二进制被回滚** + 正文写明「二进制已回滚」 | ✅ **真闭环** |
+| 6 | **BU4** 写回目标两道守卫 | 指向 `license/authorization.eml` → **400 + `motion_target_outside_motion_dir`** · **凭证一个字节都没动**；越出素材目录 → **`motion_path_escape`**（**另一道守卫**）；指向 `package.json` 也被拒 → **两道守卫都真在** | ✅ **真闭环**（按 P2 处理站得住） |
+| 7 | **BU5** 写回后刷 `materials.updated_at` | 步进时钟下：批量写回 → **刷新** · 单成员端点 → **刷新** · 标注 PATCH → **刷新**；**长度不符的失败写回 → 不刷新** | ✅ **真闭环** |
+| 8 | **T21-B1** 阶段机 | `candidates_done → reviewed` **能走**；跳级（→ `exported` / `imported → reviewed`）与回退（`reviewed → candidates_done`）**被状态机拒**；导出轨 `reviewed → exported` **不受影响**；素材状态机跳级 / 回退 / 复活（`draft → published` · `taken_down → reviewed` · `published → reviewed`）**全被拒** | ✅ **真闭环** |
+| 9 | **T21-B1** 产物落点与写入侧保证 | 产物落 `materials/<material_id>/package.json` + `motion/center.bin`；**探针证明**经由 `assert_material_artifacts`（**调用被记录到**（不是各写一份校验）· **包内 `id` == 素材 id**（篡改后**当场拒**）· **包过 schema 校验**（生成的 Pydantic 模型） | ✅ **真闭环** |
+| 10 | **T21-B1** 状态位 | 组包成功 → `draft → reviewed`；**组包失败 → 状态位不变**（`draft`）；作业目录属于别的素材 → **当场拒且不产出任何包** | ✅ **真闭环** |
+| 11 | **T21-B1** spec 的来源 | `pose.json` / `beats.json`（`read_beat_job` **读盘上的那一份**· 不重算）/ `materials` 行（`song` · `source.url` · `license` · `reviewer` · `reviewed_at` · `stage_rotation` **全部是真列**）→ **但 `source.kind` 是从 `version_type` 推导出来的 → 编造** | 🚧 **见 BV1〔P2〕** |
+| 12 | **T21-B1** 视频 / 凭证不进 `materials/` | 组包后 `materials/<id>/` 只有 `package.json` + `motion/center.bin`（**无任何音视频**）· `jobs/<job_id>/` 只有 `pose.json` / `beats.json` / `ingest.json`（**无 `package.json` · 无 `motion/*.bin`** → **不存在「两份包」**） | ✅ **真闭环** |
+| 13 | **附录 B** 落点订正 | 改前 `jobs/<job_id>/package.json` + `jobs/<job_id>/motion/*.bin` → 改后 `materials/<material_id>/…` —— **与代码事实一致**（`assemble_package()` 落 `material_dir`）· 与 **T22 / T23 读写端点**一致（都按 `materials/<id>/` 定位）· 机器可读未关闭清单行**已移除 `T21-B1`**，与 `[x] T21-B1` **双向一致** | ✅ **准确** |
+| 14 | **契约 / 受保护路径** | `git diff --name-status 03f926e bdc6679 -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md` → **空** · `schema_version` 仍为 **1** · **数据契约字段集零变化** | ✅ |
+| 15 | **门禁 / 回归面** | `node scripts/check.mjs` → **21 通过 / 2 跳过 / 0 失败**（**跳过项均打印原因** · 门禁总数仍 **17 道** · ⑬ 扫 30 + 39 个文件 · ⑭ 可达图 9 / 21 · ⑳ **363** 个带编号二级标题**无重名**）· `pytest -q` → **984 passed / 5 skipped**（**未降**）· `ruff format --check` → **100 files already formatted** · `ruff check` → **All checks passed!** · `pnpm -r typecheck` → **EXIT 0** · `pnpm -r test` → material **18 文件 / 335 例** · tool-web **18 文件 / 175 例**（与 `scripts/gate-baseline.json` **逐项相符**） | ✅ **全绿** |
+| 16 | **本轮新开缺陷** | **2 条 P2**（**BV1** `source.kind` 编造 · **BV2** `实施方案.md` §5.4 两处过时且含**错落点**）+ **4 条 P3**（**BV3** 待办未进机器可读清单行 · **BV4** 非 `draft` 状态位下「包已写、作业报失败」· **BV5** 原子写 `unlink` 接缝半死 · **BV6** 附录 ZBB.4 字节数增量算错 + 口径未标注） | 🚧 **2 条 P2 · 4 条 P3** |
+
+**总判定：🚧 有条件通过** —— **BU1 ~ BU5 五条整改真闭环**（28 + 42 条自造探针逐条实测）；**T21-B1 的接线部分达标**（阶段机 / 产物落点 / 写入侧保证 / 状态位 / 「一份包」四件事都实测过）；**但 spec 的来源里混进了一条**编造的权属记录字段**（**BV1〔P2〕**），且 `实施方案.md` §5.4 的**两处**陈述现在**与事实相反**、其中一处还写着**错的产物落点**（**BV2〔P2〕**）→ **这两条必须在下一次动组包 / 写回 / `实施方案.md` 之前清掉**。
+
+**如实说清**：本轮**没有**抓到 P0 / P1；抓到的两条 P2 **都是实测复现的**（不是读文档猜的）：**BV1** 由探针逐个 `version_type` 实测映射 + 全仓 `git grep` 证明「唯一生产者 + 无登记列 + 无接口字段」；**BV2** 由审计方**逐字读出** `实施方案.md:1880-1881` 与 `:2007-2014` 并与**代码事实**、**计划附录 B 刚订正的落点**三方对撞。
+
+### 0.93.2 BU1 —— 组包写盘失败 → 回滚（**真闭环**）
+
+- **判据**（§0.92.8 的 BU1）：组包写盘失败 → 目录**要么旧状态、要么完全干净**（**不许新旧混合**）· 原 `package.json` **逐字节不变** · **连被清理的陈旧 `.bin` 也恢复** · 回滚**本身**走原子写。
+- **审计方实测**（`workspace/audit_t21/probe_a.py` · 8 例 + `probe_bu1_p7.py` 1 例）：
+  - 注入点：`pipeline.assemble._write_bytes` 在目标名为 `package.json` 时抛 `OSError`（**只动被审代码的运行期行为，不改源码**）。
+  - 第一次组包成功 → 记录 `package.json` / 两条 `.bin` 的字节；**手工造一个陈旧 `motion/stale.bin`** → 第二次组包（数据不同）失败。
+  - 结果：`package.json` **逐字节不变**（identical）· `center.bin` / `left.root.bin` **回到旧字节** · `stale.bin` **存在且字节不变** · 异常附注含「**已回滚本次写过的文件**」。
+  - 首次组包失败（新工作区）→ **无 `package.json` · `motion/` 下零 `.bin`** → **完全干净**。
+  - **回滚走原子写**：把 `assemble.atomic_write_bytes` 换成探针 → 实测回滚时确实调用它，`tmp_dir` = `workspace/.tmp`（**不在素材目录内** → 残留不会被素材目录守卫判废）。
+- **判定**：✅ **真闭环** —— 旧 BU1 的「不一致目录」这条洞**实测不再存在**。
+
+### 0.93.3 BU2 —— 批量写回原子性 · 登记整块替换 · 前端如实汇报（**真闭环**）
+
+- **判据**：批量里第 k 个成员失败 → **前面已替换的都被回滚**（**一个都没留在新状态**）· 朝向覆盖**不重复登记** · 前端**如实汇报**。
+- **审计方实测**：
+  - 注入点：`pipeline.store._replace` 第 2 次调用抛 `OSError`（**第 1 次正常替换** → 第 1 个成员**真的落过盘**）。
+  - 结果：第 1 个成员**回到旧字节** · 第 2 个**未被改** · `package.json` **未被碰** · 拒因码 `motion_write_failed` · 正文含「**已回滚（没有任何成员被改动）**」。
+  - 登记整块替换：同一份登记**连发两次** → 包内 `facing_overrides` **条数 = 1**。
+  - 前端：`describeMotionError` 的取值顺序 = **后端正文 → 拒因码 → 兜底**；`request()` 把响应体 `detail` 存进 `serverDetail`（**原样**）→ 界面看到的是「已回滚 / 没有任何成员被改动」。
+- **判定**：✅ **真闭环**。
+
+### 0.93.4 BU3 —— 登记与写回合并成一个请求（**真闭环**）
+
+- **判据**：登记不合法 → **二进制一个字节都不动**；`package.json` 写失败 → **回滚二进制**。
+- **审计方实测**：登记指向不存在的成员 → 拒因码 `motion_registration_rejected` · **二进制与 `package.json` 均逐字节不变**；把 `tool_api.motion_write.atomic_write_bytes` 换成「目标是 `package.json` 就抛错」的探针 → 二进制**被回滚到旧字节** · `package.json` **保持旧内容** · 正文含「**二进制已回滚**」。
+- **判定**：✅ **真闭环** —— 数据与登记**不会分叉**这条**有实测背书**。
+
+### 0.93.5 BU4 —— 写回目标两道守卫（**真闭环** · 按 P2 处理站得住）
+
+- **判据**：写回目标指向 `license/authorization.eml` → **400 + 新拒因码**（**不许** 200 覆盖凭证）；**两道守卫都真的在**。
+- **审计方实测**：
+  - `license/authorization.eml` → **400** + `motion_target_outside_motion_dir` · **凭证字节不变**。
+  - `../escape/center.bin`（越出素材目录）→ **`motion_path_escape`** → **另一道守卫**（两个拒因码**互不相同** → 不是只有一道）。
+  - `package.json` 本身（素材目录内 · `motion/` 外）→ 也被拒。
+- **判定**：✅ **真闭环**。**定级复核**：旧 BU4 判 P2（**授权凭证被裸二进制覆盖 · 权属记录不可恢复 · 端点返回 200 不报错**）→ **本批的处理方式（越界即拒 + 新拒因码 + 前端按码分流）站得住**。
+
+### 0.93.6 BU5 —— 写回后刷 `materials.updated_at`（**真闭环**）
+
+- **判据**：写回成功 → **确实刷新**；**未发生写回**时**不刷新**。
+- **审计方实测**（**步进时钟** —— 固定时钟下「刷新」与「没刷新」观测不到，那条断言就是假的）：
+  - 批量端点 → `updated_at` **+1 秒**（响应体里也带 `updated_at`）；
+  - 单成员端点 → **刷新**；标注 PATCH → **刷新**；
+  - **长度不符的失败写回** → `updated_at` **一字未变**。
+- **判定**：✅ **真闭环**。
+
+### 0.93.7 T21-B1 —— 阶段机 · 产物落点 · 写入侧保证 · 状态位（**真闭环**）
+
+- **阶段机**：`candidates_done → reviewed` 能走；跳级 / 回退 / 复活被状态机拒；导出轨 `reviewed → exported` 不受影响（见 §0.93.1 第 8 行）。
+- **产物在位且合法**：落 `materials/<material_id>/package.json` + `motion/*.bin`；**探针证明**经由 `assert_material_artifacts`（把 `handlers.assert_material_artifacts` 换成探针 → **调用被记录到**，参数 = （工作区根 · 素材 id））→ **不是各写一份校验**；包内 `id` == 素材 id（**篡改后当场拒**）；包**过 schema 校验**。
+- **状态位**：成功 → `draft → reviewed`（走既有状态机）；**失败 → 状态位不变**（`draft`）。
+- **一份包**：`jobs/<job_id>/` 下**只有** `pose.json` / `beats.json` / `ingest.json`（**无 `package.json` · 无 `motion/*.bin`**）→ **不存在「两份包」**。
+- **许可红线**：组包后 `materials/<id>/` 下**只有** `package.json` + `motion/center.bin`（**无任何音视频**）；凭证实体**不进包**（包内只记相对路径 `license/authorization.eml`）。
+- **判定**：✅ **真闭环** —— 「素材登记 ≠ 已组包」那条缺口**在代码里真的关上了**。
+
+### 0.93.8 T21-B1 —— spec 的来源：**一条编造的字段**（**BV1〔P2〕**）
+
+- **判据**（本轮任务书第 9 条）：`PackageSpec` 的每一项都应来自**作业目录的中间产物**（`pose.json` / `beats.json` / `materials` 行）→ **不许编造数据 / 不许用默认值糊**；「若某字段是**编的**（例如用 `version_type` 冒充 `source.kind`）→ **判缺陷**」。
+- **审计方逐项核对**（`probe_c.py` C1 + `probe_b.py` B7/P7）：
+
+| 包内字段 | 实际来源 | 判定 |
+|---|---|---|
+| `beats` / `downbeats` / `eight_counts` / `cues` | `jobs/<id>/beats.json`（`read_beat_job` **读盘上那一份** · 不重算） | ✅ 真来源 |
+| `choreo.fps` / `frame_count` / 关节与朝向 | `pose.json` + 管线里已有的转换 / 朝向 / 走位 / 舞台对齐 | ✅ 真来源 |
+| `choreo.tracks[]` / `motion/*.bin` | `assemble_package()`（字节布局来自 `pipeline.joints.JOINT_NAMES`） | ✅ 真来源 |
+| `song.title` / `song.version_type` / `song.artist` | `materials` 行（真列） | ✅（`title` 落的是 **slug** · 见 §0.93.12 留白） |
+| `source.url` / `license` / `reviewer` / `license_evidence` | `materials` 行（真列 · `NOT NULL`） | ✅ 真来源 |
+| `source.reviewed_at` / `captured_at` | `materials` 行的时间戳**取日期部分**（schema 的 pattern = `YYYY-MM-DD`） | ✅ 真来源（时分秒丢失 → 留白） |
+| `stage_rotation` | `materials.stage_rotation`（runner 的 `_material_stage_rotation`） | ✅ 真来源 |
+| `source.kind` | **`version_type` 推导**（`fancam → ugc` · 其余 → `editorial`） | ❌ **编造 → BV1〔P2〕** |
+
+- **为什么这是缺陷**（不是「如实登记」）：
+  1. **两个不同的轴**：schema 的 `$defs/source` 写明 `source.kind` = 「**素材来源类型**」（枚举 `editorial` / `ugc`）· 而 `song.version_type` = 「**编排版本类型**」（枚举 `mv` / `music_show` / `live` / `fancam` / `official_dance` / `other`）→ **粉丝自拍的 `music_show` 版本会被写成 `editorial`（= 官方内容）**，官方的 `fancam` 会被写成 `ugc`。
+  2. **真值无处可填**：`materials` 表**没有**这一列（`materials.source_kind` 的取值域是 `url` / `local` = 来源**位置**类型 · `db.py:204`）· `MaterialRegister` / `ImportRequest` **都没有**这个字段 → 用户**无法**登记真值 → 写进包里的**永远是推导值**。
+  3. **不报错**：`editorial` / `ugc` 都在枚举内 → 包**合法** → 能过 `validate_package` → 能发布 → **权属记录里的来源类型可能是错的，且没有任何一处会响**。
+  4. **连「登记」都没有**：全仓 `git grep` `editorial` / `ugc` → 唯一生产者是 `handlers.py:72-77 / :473`；**计划附录 B 的 `[x] T21-B1` 条目里没有任何 `source.kind` 推导的登记** → **实施方台账 §7BV.3 那句「计划附录 B 的 T21-B1 条目里写着这条推导」与事实不符**（审计方逐字读过现行条目 · 见附录 ZBC.3）。
+- **判定**：🚧 **BV1〔P2〕** —— 详见 §0.93.9 与 §7BW.2。
+
+### 0.93.9 本轮**新开缺陷**（编号段 `BV` · **2 条 P2 + 4 条 P3**）
+
+| 编号 | 级别 | 一句话 | 落点 |
+|---|---|---|---|
+| **BV1** | **P2** | `source.kind` 由 `version_type` **推导** → **编造的权属记录字段**（真值无处可填 · 不报错） | `services/tool-worker/src/tool_worker/handlers.py` 的 `_source_block()` / `_UGC_VERSION_TYPES`（:72-77 · :473）· `services/tool-api/src/tool_api/db.py` 的 `SCHEMA` · `models.py` · `tool-web/src/app/importForm.ts` |
+| **BV2** | **P2** | `实施方案.md` §5.4 **两处**陈述已过时（仍写「组包尚未接线」· 仍指向 `[ ] T21-B1`）且其中一处写着**错的产物落点** `jobs/<job_id>/package.json` → 与**代码事实**、**计划附录 B 刚订正的落点**三方矛盾 | `实施方案.md` §5.4（:1880-1881 与 :2007-2014）· **须按 `AGENTS.md` §11 第 1 步改**（见 §7BW.2 的精确改法） |
+| **BV3** | **P3** | 「改 `实施方案.md` §5.4」这条待办**只以散文登记**（§7BV.4 · 附录 ZBB.5 · README）→ **未进机器可读「未关闭任务号」行** → 「登记了 ≠ 会被做」 | `后台工具实施计划.md` 的机器可读未关闭清单行（须**加一个任务号**）· 附录 B 增一条带号条目 |
+| **BV4** | **P3** | 素材状态位**非 `draft`**（`exported` / `published` / `taken_down`）时，组包**成功落盘**却抛 `MaterialStatusTransitionError` → **包已写、状态未动、作业被标成 failed**（对 `published` 素材 = **已发布素材的包被改写**） | `services/tool-worker/src/tool_worker/handlers.py` 的 `handle_assemble()`（**落盘前**判状态位 / 或把状态推进与落盘做成一致的一步） |
+| **BV5** | **P3** | `atomic_write_bytes(..., unlink=...)` 的**故障注入接缝半死**：`stage_bytes()` 的失败清理**硬编码** `_unlink`（`store.py:660`）→ 「临时文件落盘就失败」这条最常见故障上**注入不进去** | `services/pipeline/src/pipeline/store.py` 的 `stage_bytes()`（加 `unlink` 形参并透传 · **签名向后兼容**） |
+| **BV6** | **P3** | `AUDIT.md` 附录 **ZBB.4** 的字节数表：**增量算错**（写 `+14543` · 实际 **+14568**）+ **口径未标注**（「CRLF 23818 处」是**工作树**口径 · **库内 blob 是纯 LF**） | `AUDIT.md` 附录 ZBB.4（下一批改该文件时顺手订正 · 或本轮并列登记更正） |
+
+### 0.93.10 门禁 / 回归面 / 契约 / 文档核对（**审计方自己跑**）
+
+| 项 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败** · **跳过项均打印原因**（跨宿主 parity 依赖 `web/` 未实现 · 线上渲染器校验依赖 CDN 未配置）· 门禁总数仍 **17 道**（⑲ 实读计划 §12.1 · 常开 15 / 条件启用 2 / 待落地 0） |
+| 门禁 ⑬ / ⑭ / ⑳ | ⑬：API 禁止项扫 **30** 个文件（core + player + **tool**）· 色值 / 线宽扫 **30** 个 · 工具端 UI 扫 **39** 个文件 · **通过**；⑭：core/model 可达集 **9** 个模块**不含** `ajv` · player 扫 **21** 个文件 · **通过**；⑳：**363** 个带编号二级标题**无重名**（`7BV` / `ZBB` 与本轮新段 `0.93` / `7BW` / `ZBC` **不冲突**） |
+| `uv run --no-sync pytest -q` | **984 passed / 5 skipped**（基线 953 → **+31** · **未下降**） |
+| `uv run ruff format --check services scripts` | **100 files already formatted** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `pnpm -r typecheck` | **EXIT 0** |
+| `pnpm -r test` | material **18 文件 / 335 例** · tool-web **18 文件 / 175 例** → 与 `scripts/gate-baseline.json` **逐项相符** |
+| 受保护路径 diff | **空**（`schema/` · `packages/material/src/` · `packages/material/fixtures/` · `services/pipeline/src/pipeline/generated/` · `uv.lock` · `pnpm-lock.yaml` · `AGENTS.md` · `实施方案.md`） |
+| `schema_version` | 仍为 **1**（`schema/material.schema.json` 的 `"const": 1`）· **数据契约字段集零变化** |
+| 范围（本批**没做**的） | **T25**（`drawFormation`）· **T26**（候选抽屉）· **T27**（导出处理器 · `handle_export` 仍抛 `StageNotImplementedError`）· **T20-B1**（`job_files` 建表）· **T28** → 逐条核 diff：**均未混入**（`handle_export` / `candidates` / `drawFormation` / `job_files` 在 diff 里**只作为上下文行**出现） |
+| `git status --short --untracked-files=all` | **空**（探针全在 `workspace/audit_t21/` · **gitignore 内**） |
+
+### 0.93.11 判据核对表（**判据来源 → 是否真被强制执行 → 证据**）
+
+| 判据来源 | 是否真被强制执行 | 证据 |
+|---|---|---|
+| `AGENTS.md` §3.5 必填字段清单 | ✅ | 组出来的包**过生成的 Pydantic 模型**（`validate_package`）· `source.url` / `kind` / `license` / `beats` / `choreo.*` 齐全 |
+| `AGENTS.md` §3.3 轨长 = `frame_count − start_index` | ✅ | `_validate_spec` 逐条核（**不补帧、不兜底**）· 探针跑的包 `frame_count = 4` 与轨长一致 |
+| `AGENTS.md` §3.1 走位口径（root ≡ 髋部水平投影） | ✅ | 组包逐帧 `assert_root_projection` · 不成立即报错（`_assert_projection`） |
+| `AGENTS.md` §5 规则 2 / §6（视频与凭证**不进包**） | ✅ | `materials/<id>/` 实测只有 `package.json` + `motion/center.bin` · `jobs/<id>/` 只有三个中间产物 |
+| `AGENTS.md` §5 规则 4（**权属记录**必须准） | ❌ | **BV1**：`source.kind` 是推导值 → 权属记录里的来源类型**可能写错** · **不报错** |
+| `AGENTS.md` §3.4 规则 1 / 2（契约零变化） | ✅ | 受保护路径 diff **空** · `schema_version` = 1 |
+| `AGENTS.md` §11 规则 5（引用红线 / 契约的文档**同批同步**） | ❌ | **BV2**：`实施方案.md` §5.4 的两处陈述**未同批同步**（且含错落点） |
+| 计划附录 B 的 `[x] T21-B1` 条目 | ✅ | 落点表述**按代码事实订正**（实测相符）· 与机器可读未关闭清单行**双向一致** |
+| 计划 §12.1 门禁登记表（**17 道**） | ✅ | 门禁 ⑲ 实读 → **一致** · 跳过项打印原因 |
+| 上一轮 **BU1 ~ BU5** 五条判据 | ✅ | 逐条实测（§0.93.2 ~ §0.93.6） |
+
+### 0.93.12 未验证项与已知留白（**如实登记** —— 不许把没验的说成验过）
+
+- **前端界面未在浏览器人工看过**（本轮**同样未做** —— 浏览器 MCP 不可用）→ 拖拽手感 / 失败提示的呈现**没有人眼确认**。
+- **真实素材手性未验**（门禁 ⑫ 层 2 **未启用** · **MediaPipe 权重缺失**）→ **姿态 / 候选两格没有用真实素材跑过** → 本轮组包那一格**只用合成关节序列**跑过。
+- **进程级并发未用真 worker 复验**（审计方的探针是**单进程直调** `handle_assemble` / `write_motion_batch`）。
+- **组件本体无单测**（本仓**无 jsdom** 且不新增依赖）→ 可测的那一半抽成纯函数（`motion-batch.ts` / `motion-error.ts`）。
+- **多成员 / `start_index > 0` 的真实包未在前端跑过**（本轮后端探针用的是 **root 轨 3 stride + full 轨 77 stride** 的合成包）。
+- **长素材扫描耗时未实测**。
+- **门禁 ⑬ 不覆盖 `tool-web/*.html` 内联脚本**。
+- **并发丢更新（后写者胜）**：`write_motion_batch` 是「读包 → 校验 → 写盘」，**没有乐观锁** → 两个并发写回 → **后者覆盖前者**且**不报错**（**沿用上轮留白 · 本批未修**）。
+- **新增留白（BV1 的旁证）**：`song.title` 落的是**素材行里的 `song` 字段（slug**，如 `demo_song`）→ 不是人读标题（schema 只要求字符串 → 合规，但**未登记为口径**）。
+- **新增留白**：`source.reviewed_at` / `captured_at` 取时间戳的**日期部分** → 「审核时刻」这一事实**未保留**（schema 要求日期 → 合规）。
+- **新增留白**：`handle_assemble` 的 `member_id` **恒为 `center`**（v1 单成员）→ **多成员包仍无生产接线**。
+- **新增留白**：`setFacingOverrides`（`tool-web/src/editor/timeline-edit.ts:517`）在本批之后**全仓 0 处调用**（**死代码**）→ 撤销栈的 `facingOverrides` **只反映素材加载时的基线**；当前**不影响**落盘结果（写回成功 → `reload()` → 素材对象更换 → 撤销栈按新包重建），但这是一处**已失去调用方的导出**（**留白，非缺陷**）。
+
+### 0.93.13 `AUDIT.md` 字节级校验（**只追加**）
+
+| 项 | 实测 |
+|---|---|
+| 本轮**被审批次**的追加（`03f926e` → `bdc6679`） | 原 blob **逐字节是新 blob 的前缀** → **True**（只追加）· 工作树 **2979862** 字节 · CRLF **23933** · **孤立 LF 0** · 无 BOM · **U+FFFD 2** 枚（**基线既有** · 追加区 **0** 枚） |
+| `§0.84 ` ~ `§0.92` 九段 | **逐字节未改**（审计方以 `03f926e` 与 `bdc6679` 两版分别切段后**逐段比对** → 全部 **True**） |
+| 实施方 §7BV / 附录 ZBB | 段号 `7BV` / `ZBB` **唯一**（与审计方占用的 `§7BU` / `附录 ZBA` **不冲突**）· 门禁 ⑳ **仍通过** |
+| 本轮（审计方）追加 | **三段**：`§0.93` + `7BW` + `附录 ZBC`（**恰好三段**）· **只追加**（末尾追加 → 原 blob 仍是新 blob 的**前缀**）· CRLF 全量 · **孤立 LF 0** · **U+FFFD 2** 枚（追加区 **0** 枚）· 段号 `0.93` / `7BW` / `ZBC` **全仓唯一** |
+
+### 0.93.14 结论 · 下一棒任务书边界
+
+**逐条任务级结论**
+
+| 任务 / 整改 | 结论 | 条件 |
+|---|---|---|
+| **BU1** 组包回滚 | ✅ **通过** | —— |
+| **BU2** 批量写回原子 + 登记整块替换 + 前端如实汇报 | ✅ **通过** | —— |
+| **BU3** 登记与写回合并 | ✅ **通过** | —— |
+| **BU4** 写回目标两道守卫 | ✅ **通过** | —— |
+| **BU5** 刷 `updated_at` | ✅ **通过** | —— |
+| **T21-B1** 组包接线（阶段机 / 落点 / 写入侧保证 / 状态位 / 一份包） | ✅ **通过** | —— |
+| **T21-B1** spec 的来源 | 🚧 **有条件通过** | **BV1 必须先清**：`source.kind` 不得由 `version_type` 推导（见 §7BW.2 的两条可选落法） |
+
+**总判定：🚧 有条件通过**（**2 条 P2 + 4 条 P3**）—— 功能面（BU1 ~ BU5 + 组包接线）**实测达标**；两处**编造 / 过时**必须清掉才允许把「组包已完成」这句话当成终局事实。
+
+**下一棒任务书边界**
+
+- **T25（共享层 `drawFormation`）**：✅ **可开工** —— 与本批的缺陷**无耦合**（本批未动 `packages/material/src/`）· 本轮**不构成前置**。
+- **T26（候选抽屉）**：✅ **可开工** —— 同上（候选生成仍未实现 · `handle_candidates` 未改）。
+- **T20-B1（`job_files` 建表）**：✅ **可开工** —— 本批**未**碰库结构（`db.py` 未改）。
+- **T27（导出处理器）**：🚧 **前置未解除** —— `handle_export` 仍抛 `StageNotImplementedError` → 导出 / 发布一律 **409** → `published` **仍不可达**。**开 T27 前建议先清 BV1**（导出要读包 · 包里的 `source.kind` 就是发布出去的权属记录）。
+- **`实施方案.md` §5.4 那句要不要先改**：**要** —— 且**不必等下一个批次**：**本批就应当改**（§7BW.2 给了**精确改法**）。⚠️ 理由：① 它是**两份权威文档对同一落点各说各话**（`jobs/<job_id>/package.json` vs `materials/<material_id>/package.json`）→ 照它实现的人**永远找不到包**；② `AGENTS.md` §11 **第 1 步**只要求先改方案 → **红线与数据契约零变化** → **第 2 步不触发** → 「受保护路径 diff 必须空」是**本批的指令**、不是**红线**；③ **下一棒若要动 `实施方案.md`**（T25 / T26 可能要动 §8）→ 应当**同一次变更**改齐（§11 规则 5）。
+- **下一棒开工前必须先清的条件（按优先级）**：
+  1. **BV1〔P2〕** —— `source.kind` 不得编造（**动 `handlers.py` + `db.py` + `models.py` + 登记表单**；**不动 `schema/material.schema.json`** → 契约零变化）；
+  2. **BV2〔P2〕 + BV3〔P3〕** —— `实施方案.md` §5.4 两处改齐（**精确改法见 §7BW.2**）**且**在计划的**机器可读未关闭任务号行**里**加一个任务号**（否则「登记了 ≠ 会被做」）；
+  3. **BV4〔P3〕** —— 状态位非 `draft` 时的组包边界（**落盘前**拒 / 或让「落盘 + 状态推进」成为一致的一步）；
+  4. **BV5〔P3〕** —— `stage_bytes()` 的 `unlink` 接缝透传（守门接缝不许半死）；
+  5. **BV6〔P3〕** —— 附录 ZBB.4 的字节数增量与口径订正。
+
+## 7BW 本轮**未清项台账**（第七十三轮 · 编号段 `BV` · 2026-12-29）
+
+### 7BW.1 范围 · 纪律
+
+- **被审计批次**：**T21-B1 组包接线落地 + BU1 ~ BU5 清完**（提交 `bdc6679`；`30ae327` 为同批的中断留存提交）。
+- **上一轮（第七十二轮 · §0.92）** 开出的 **BU1 ~ BU5 五条 P3** → 本批是**它们的整改批** → 本轮是**复审**。
+- **本台账只登记「本轮新开的项」** → 与 §7BV（实施方的闭环台账）**不重复**；**§7BV 与附录 ZBB 的原文一字未改**（审计方不写实施方的账）。
+- **审计方不改实现代码**：本轮**零**行实现代码改动 · **零**受保护路径改动 · 唯一改动 = `AUDIT.md`（§0.93 + 本台账 + 附录 ZBC）。
+- **探针全在** `workspace/audit_t21/`（**gitignore 内**）→ **不入库**；**零**次 `git checkout -- .`。
+
+### 7BW.2 本轮新开的 6 条（**2 条 P2 + 4 条 P3** · 编号段 `BV`）
+
+| 编号 | 级别 | 触发条件 | 观察 / 推断的影响 | 证据 | 整改落点（改哪个文件 / 哪一节 / 为什么） |
+|---|---|---|---|---|---|
+| **BV1** | **P2** | 任何一条素材被组包（`handle_assemble`）→ `handlers._source_block()` 把 `version_type` 映射成 `source.kind`（`fancam → ugc` · 其余 → `editorial`） | `source` 块是**权属记录**（schema： 「权属记录。source 块是权属记录，今天不记两年后补不上」）· `source.kind` = **素材来源类型**（官方内容 / 用户创作）· `version_type` = **编排版本类型**（**另一个轴**）→ 粉丝自拍的 `music_show` 版本被写成 `editorial`（**= 官方内容**）· **真值无处可填**（`materials` 表无此列 · `source_kind` 的取值域是 `url`/`local` = 来源**位置**类型 · 登记 / 导入接口也无此字段）· **不报错**（枚举合法 → 包合法 → 能发布）→ **权属记录里的来源类型可能是错的** | 探针 `probe_c.py` C1：六个 `version_type` 的映射逐个实测（`fancam→ugc` · 其余 `→editorial`）· `git grep editorial/ugc`：唯一生产者是 `handlers.py:72-77 / :473` · `db.py:204` 的 `materials.source_kind` 取值域 = `url`/`local` · 计划附录 B 的 `[x] T21-B1` 条目**通篇无** `source.kind` 推导登记 → **实施方台账 §7BV.3 那句「计划附录 B 的 T21-B1 条目里写着这条推导」与事实不符** | **两条可选落法（实施方择一）**：<br>**①（推荐 · 真值可登记）**：`materials` 表**加一列** `source_kind`（取值 `editorial` / `ugc` · **与 `source_kind`（url/local）**改名避让**）→ `MaterialRegister` / `ImportRequest` 加字段 → 前端登记表单加一个下拉 → `_source_block()` **取那一列**（**没有就当场拒**，不许推导）。<br>**②（最低限度 · 口径写死）**：保留推导，但**必须**①把「`version_type` → `source.kind`」这条映射**登记进 `实施方案.md` §3.2 与计划附录 B**（**现在任何地方都没登记**）②在包里**明示这是推导值**（或提供人工覆写入口）③**加一条反例用例**锁住映射。<br>⚠️ **两种落法都**不得动 `schema/material.schema.json`（`source.kind` 的枚举**已经**是 `editorial`/`ugc`）→ **数据契约零变化** → `AGENTS.md` §11 **第 2 步不触发**。 |
+| **BV2** | **P2** | 任何人（或下一棒的实施方）照 `实施方案.md` §5.4 判断「组包有没有接线 / 包落在哪」 | §5.4 的**两处**陈述**与事实相反**：① 仍写「组包**尚未接线**（`T21-B1` `[ ]`）→ 没有任何素材有 package → 发布一律被拒」（**实**：已接线 · 素材**有** package）；② 仍写「`pipeline/assemble.py` **无生产调用方** → 产出物里没有 package」并把前向指针指向 **`[ ] T21-B1`（未关闭）**（**实**：`[x]` · 已关闭）。**更硬的是那段里的落点**：`jobs/<job_id>/package.json` + `jobs/<job_id>/motion/*.bin` —— 与**代码事实**（`materials/<material_id>/`）· 与**本批刚在计划附录 B 订正成** `materials/<material_id>/` 的那条**互相矛盾** → **同一件事、两份权威文档、两个落点** → 照 §5.4 去找包**永远找不到** → 「组包没接线」的误判 → **且不报错** | `实施方案.md:1880-1881` 与 `:2007-2014`（审计方**逐字读出** · 附录 ZBC.3）· `assemble_package()` → `material_dir(workspace.root, spec.material_id)` · 探针 `probe_b.py` B7/P2 · B7/P3（产物实测落 `materials/<id>/package.json` + `motion/center.bin`）· 计划附录 B `[x] T21-B1`（现行 · **已按代码事实订正**） | **精确改法**（**由实施方改** · 审计方本轮**只读不改** · 须按 `AGENTS.md` §11 **第 1 步**：先改 `实施方案.md` → 再看红线是否要动（本条**红线与数据契约零变化** → **第 2 步不触发**）→ 最后才动代码）：<br>**（甲）`实施方案.md:1880-1881`** —— 原文：「⚠️ **当前 `published` 不可达**：组包**尚未接线**（**`T21-B1`** `[ ]`）→ 没有任何素材有 package → **发布一律被拒** → 这是**诚实**的结果（发布能力要等 T21-B1 接线 + T27 导出落地），**不是**「可以发布但产物是空的」。」<br>→ 改为：「⚠️ **当前 `published` 仍不可达**：组包**已接线**（`T21-B1` 已关闭 · 产物落 `materials/<material_id>/`）→ 素材**有** package 了；但**导出处理器尚未实现**（`T27`）→ 状态链到不了 `exported` → **发布一律被拒** → 这是**诚实**的结果（发布能力等 `T27` · **不是**「可以发布但产物是空的」）。」<br>**（乙）`实施方案.md:2007-2014`**（整块）—— 原文从「⚠️ **「素材登记」≠「已组包」**（第六十一轮审计 `BI4` …」到「⚠️ **第六十二轮整改批只登记、不接线**（接线会把那一棒撑大 → 属 **`T21-B1`** 的活）。」<br>→ 改为（**保留历史 + 标注已关闭**）：「⚠️ **「素材登记」≠「已组包」—— 该缺口已关闭**（`T21-B1` · 2026-12-29 落地）：`pipeline/assemble.py` **已有生产调用方**（`tool_worker/handlers.py` 的 `handle_assemble`）→ 阶段计划里有**组包这一格**（`candidates_done → reviewed`）→ 导入 / 登记完成后的**产出物里**（**经组包那一格后**）**有 package** → 落点 = `materials/<material_id>/package.json` + `materials/<material_id>/motion/*.bin`（⚠️ **不是** `jobs/<job_id>/…`）。📌 **历史**：第六十一轮审计 `BI4` 登记此缺口 → 第六十二轮**只登记、不接线** → `T21-B1` 已于 2026-12-29 接线并落地（见 `后台工具实施计划.md` 附录 B 的 `[x] T21-B1`）。」<br>⚠️ **（乙）的后半句**「⚠️ 组包要读 `materials.artist`（进 `song.artist`）→ `BI1` 已清」**保留不动**（仍成立）。 |
+| **BV3** | **P3** | 下一棒按「机器可读未关闭任务号」排期 | 「改 `实施方案.md` §5.4」这条待办**只以散文登记**在**四处**（`AUDIT.md` §7BV.4 · 附录 ZBB.5 · 计划 §7.12 末句 · `README.md`）→ 计划的**机器可读未关闭清单行**（`<!-- 未关闭任务号（机器可读 · 守门实读 · 审计 BM5）：T18-B3, T20-B1, T25, T26, T27, T28, T29, T30 -->`）**不列**任何对应任务号 → **「登记了」≠「会被做」**（审计 `BM5` 同族：指针必须指向**还开着的任务**） | 计划的未关闭清单行（审计方**逐字读出** · 附录 ZBC.3）· `[x] T21-B1` 条目 · §7.12 末句 · `AUDIT.md` §7BV.4 / 附录 ZBB.5 · `README.md` | **计划附录 B 增一条带号条目**（如 `T21-B2`「订正 `实施方案.md` §5.4 的两处陈述（`BV2`）」）→ **并把该任务号加进机器可读未关闭清单行** → 门禁 ⑲ 实读该行 → 指针**可被机器看见**。 |
+| **BV4** | **P3** | 作业关联的素材状态位是 `exported` / `published` / `taken_down`（例如对已下架或已发布素材重跑推理轨） | `handle_assemble()` **先** `assemble_package()` **把包写完**，**再** `set_material_status(..., "reviewed")` → 状态机**拒**（`MATERIAL_STATUS_TRANSITIONS` 只许 `draft → reviewed`）→ 抛 `MaterialStatusTransitionError` → worker 把作业标成 **failed** → **产物已在盘上、状态位没动、作业却说失败**（**状态标签与事实不符**）· 对 `published` 素材更重：**已发布素材的包被改写**，而作业报失败 | 探针 `probe_c.py` C2 实测五行：`draft` → 无异常 · `reviewed` → 无异常 · `exported` / `published` / `taken_down` → **`MaterialStatusTransitionError`**，而 `package.json` **已生成**、状态位**未变** · `MATERIAL_STATUS_TRANSITIONS`（`stages.py`） | `services/tool-worker/src/tool_worker/handlers.py` 的 `handle_assemble()` → **在落盘之前**判状态位（非 `draft` / `reviewed` → **当场拒**并给明确文案「该素材已是 `published`，组包这一格不适用」），**或**把「落盘 + 状态推进」做成一致的一步（现状是**包已写、状态未动、作业报失败**）。 |
+| **BV5** | **P3** | 想在「**临时文件落盘就失败**」这一路径上注入「清理也失败」 | `atomic_write_bytes()` 把 `unlink` 接缝接到 `do_unlink`（`store.py:584`）但**只**用于「提交失败后的清理」（`store.py:589`）→ `stage_bytes()` 的失败清理路径**硬编码** `_unlink`（`store.py:660`）→ **注入在这一条路径上完全无效** → 审计 `BT2` 那条「清理失败必须**点名残留**」的守门，在**最常见**的故障上**注入不进去** → 将来有人以为「我注入过了」→ **守门被静默收窄**（审计 `BG2 / BG5` 同族）· 今天**没有**用例依赖它（`git grep "unlink=" services` → **0** 处）→ **当前不影响行为** | `store.py:584` · `store.py:589` · `store.py:660` · `git grep "unlink=" services` → **0** 处调用 · 上一轮 `§0.92.4` 的注入记录（`unlink` 失败 → `AtomicWriteError` 点名残留） | `services/pipeline/src/pipeline/store.py` 的 `stage_bytes()` → **加一个 `unlink` 形参**并从 `atomic_write_bytes()` 透传（**签名向后兼容** · 默认仍用 `_unlink`）→ 接缝**恢复完整**。 |
+| **BV6** | **P3** | 复核 `AUDIT.md` 附录 ZBB.4 的字节级表 | 表里的「追加前 **2965294** / 追加后 **2979862**」是**工作树**口径（审计方实测**相符** ✓）· 但「**+14543 字节**」**算错**：实际增量 = 2979862 − 2965294 = **14568**；且「**CRLF** 23818 处 · 孤立 LF **0**」**未标口径** —— **库内 blob 是纯 LF**（`git show 03f926e:AUDIT.md` → CRLF **0** / LF **23818** · `core.autocrlf=true` → 检出时才转 CRLF）→ 读者会以为「库里也是 CRLF」→ 将来做「库内逐字节」比对会**判错** | 审计方自测（附录 ZBC.5）：工作树 **2979862** / CRLF **23933** / 孤立 LF **0** / U+FFFD **2** · blob **2941476** → **2955929** / CRLF **0** · 前缀关系 **True** | `AUDIT.md` 附录 **ZBB.4**（**下一批**改该文件时顺手订正 · 或本轮以「审计方口径更正」并列登记）；**不改**实施方的**结论**（只追加 ⇒ 前缀关系仍成立）。 |
+
+### 7BW.3 上一轮（第七十二轮）的 BU1 ~ BU5 —— 逐条状态
+
+| 编号 | 级别 | 状态 | 审计方实测（详见 §0.93.2 ~ §0.93.6） |
+|---|---|---|---|
+| **BU1** | P3 | ✅ **已清** | 8 + 1 例：原 `package.json` 逐字节不变 · 轨文件回到旧状态 · **陈旧 `.bin` 也恢复** · 首次失败 → 目录**完全干净** · 回滚**实测走原子写**（临时文件落 `workspace/.tmp/`） |
+| **BU2** | P3 | ✅ **已清** | 第 2 个成员失败 → 第 1 个**已回滚** · 正文写明「已回滚 / 没有任何成员被改动」· 登记**重做不翻倍** · 前端**原样转述**后端正文 |
+| **BU3** | P3 | ✅ **已清** | 登记不合法 → 二进制**一个字节都不动** · `package.json` 写失败 → **二进制被回滚** |
+| **BU4** | P3（**按 P2 处理**） | ✅ **已清** | 指向 `license/` → **400 + `motion_target_outside_motion_dir`** · 凭证**零字节改动** · 越出素材目录 → **`motion_path_escape`**（**两道守卫都在**） |
+| **BU5** | P3 | ✅ **已清** | 步进时钟下三个写回端点**都刷新** `updated_at` · 失败写回**不刷新** |
+
+### 7BW.4 本轮判定**通过**（不需整改）的项
+
+- **T21-B1 的接线部分**：阶段机（跳级 / 回退 / 复活全被拒 · 导出轨不受影响）· 产物落点（**一份包** · `jobs/` 里无包）· 写入侧保证（**实测**经由 `assert_material_artifacts` · 包内 `id` 对得上 · 过 schema 校验）· 状态位（成功 → `draft → reviewed` · **失败 → 不变**）· 许可红线（**无音视频进 `materials/`**）。
+- **契约零变化**：受保护路径 diff **空** · `schema_version` = **1** · 数据契约字段集**零变化**。
+- **门禁与回归面同水位**：**21 通过 / 2 跳过 / 0 失败**（跳过项打印原因）· pytest **984 passed / 5 skipped**（未降）· ruff 两项全绿 · typecheck **EXIT 0** · vitest **18/335** + **18/175**（与基线**逐项相符**）。
+- **附录 B 的落点订正**：**准确**（与代码事实一致 · 与 T22 / T23 读写端点一致）· 机器可读未关闭清单行与 `[x] T21-B1` **双向一致**。
+- **范围纪律**：**T25 / T26 / T27 / T20-B1 / T28 均未混入**（逐条核 diff）。
+- **前端「如实汇报」这条判据**：从「源码级弱守卫」升级为**纯函数用例**（`motion-error.ts`）+ 后端 `detail` **原样**透传（`client.ts:216-222`）。
+
+### 7BW.5 未验证项与留白（承接 §0.93.12 · **不重复展开**）
+
+- 前端界面**未在浏览器人工看过** · 真实素材手性**未验**（MediaPipe 权重缺失）· 进程级并发**未用真 worker 复验** · 组件本体**无单测**（无 jsdom）· 多成员 / `start_index > 0` 的真实包**未在前端跑过** · 长素材扫描耗时**未实测** · 门禁 ⑬ **不覆盖** `tool-web/*.html` 内联脚本 · **并发丢更新（后写者胜）**未修。
+- 本轮**新增**留白：`song.title` 落的是 **slug** · `reviewed_at` / `captured_at` **只保留日期** · `member_id` **恒为 `center`**（多成员包仍无生产接线）· `setFacingOverrides` **已成死代码**（当前不影响落盘结果）。
+
+### 7BW.6 下一棒边界
+
+- **可开工**：**T25**（共享层 `drawFormation`）· **T26**（候选抽屉）· **T20-B1**（`job_files` 建表）—— 与本批的 6 条缺陷**均无耦合**。
+- **前置未解除**：**T27**（导出处理器）—— `handle_export` 仍抛 `StageNotImplementedError` → `published` 仍不可达；**开 T27 前建议先清 BV1**（导出读的就是要发布的包）。
+- **必须先清**：**BV1〔P2〕**（编造的权属记录字段）· **BV2〔P2〕 + BV3〔P3〕**（`实施方案.md` §5.4 改齐 + 补任务号）· **BV4〔P3〕**（非 `draft` 状态位的边界）· **BV5〔P3〕**（接缝）· **BV6〔P3〕**（数字口径）。
+- **`实施方案.md` §5.4 要不要先改**：**要** —— **本批就应当改**（§7BW.2 给了逐字改法）；**红线与数据契约零变化** → §11 **第 2 步不触发**。
+
+## 附录 ZBC：**本轮实施审计 · 取证记录**（第七十三轮 · 2026-12-29）
+
+### ZBC.1 探针清单（**全部自造** · 不复用实施方的用例与夹具）
+
+| 文件 | 覆盖 | 例数 |
+|---|---|---|
+| `workspace/audit_t21/probe_a.py` | **BU1**（组包回滚 · 8 例）· **BU2**（批量原子性 + 登记整块替换 · 7 例）· **BU3**（登记不合法 / 包写失败 · 7 例）· **BU4**（两道守卫 · 6 例） | **28** |
+| `workspace/audit_t21/probe_bu1_p7.py` | **BU1** 复测：回滚**确实走原子写** + 临时文件**不落素材目录** | 1 |
+| `workspace/audit_t21/probe_b.py` | **BU5**（步进时钟 · 10 例）· **T21-B1**（阶段机 8 + 端到端 24 例） | **42** |
+| `workspace/audit_t21/probe_c.py` | `source.kind` 的六个 `version_type` 映射 · 素材状态位 ≠ `draft` 的五行行为 | 11 |
+| `workspace/audit_t21/audit_bytes.py` · `wt_audit.py` · `schema_probe.py` · `schema_probe2.py` · `db_probe.py` · `plan_grep.py` · `t21.py` · `sec.py` | 字节级 / schema / 库表 / 文档逐字核对 | —— |
+
+⚠️ **零处源码注入**（本轮判定**不需要**变异实验）：所有「故障」都是**运行期替换函数**（探针）实现的，**被审源码一个字节都没改** → 无需备份式还原 · **零**次 `git checkout -- .`。
+
+### ZBC.2 探针原始输出（节选 · 逐字）
+
+**`probe_a.py`（28 例 · 27 直接过 + 1 条探针自身打错目标）**
+
+```text
+PASS BU1/P1 写盘失败必须抛错 :: OSError
+PASS BU1/P2 原 package.json 逐字节不变 :: identical
+PASS BU1/P3 轨文件回到旧状态 :: center=True left=True
+PASS BU1/P4 被清理的陈旧 .bin 也恢复 :: exists=True
+PASS BU1/P5 失败信息里写明「已回滚」 :: ['组包写盘失败 → **已回滚本次写过的文件**（目录回到失败前的状态：新旧混合的不一致目录**不会**留下 · 审计 BU1）']
+PASS BU1/P6 首次组包失败 → 目录完全干净（无 package.json / 无 .bin） :: pkg=False bins=[]
+FAIL BU1/P7 回滚走的是 atomic_write_bytes（临时文件不在素材目录内）      <- 探针打错了目标（打了 store.atomic_write_bytes，而 assemble 直接 import 了名字）-> 见 ZBC.2 复测
+PASS BU1/P8 回滚后 package.json 仍逐字节不变
+PASS BU2/P1 批量中途失败必须抛错 :: motion_write_failed
+PASS BU2/P2 前面已替换的成员被回滚（center 回到旧字节） :: identical
+PASS BU2/P3 没替换的成员也没被改（solo 旧字节）
+PASS BU2/P4 package.json 未被碰（本次不带登记）
+PASS BU2/P5 失败正文写明「已回滚 / 没有任何成员被改动」 :: 运动数据写盘失败，**已回滚（没有任何成员被改动）**：probe: 第 2 个成员替换失败（批量写回是原子的 · 审计 BU2）
+PASS BU2/P6 重做一次 → 登记条数不翻倍 :: records=1
+PASS BU2/P7 登记内容确实落进包 :: [{'member_id': 'center', 'start': 0.0, 'end': 1.0, 'reason': 'manual_flip'}]
+PASS BU3/P1 登记不合法必须被拒 :: motion_registration_rejected
+PASS BU3/P2 登记不合法 → 二进制一个字节都不动
+PASS BU3/P3 登记不合法 → package.json 也不动
+PASS BU3/P4 package.json 写失败必须抛错 :: motion_write_failed
+PASS BU3/P5 package.json 写失败 → 二进制被回滚
+PASS BU3/P6 package.json 写失败 → package.json 保持旧内容
+PASS BU3/P7 失败正文写明「二进制已回滚」 :: 素材包写盘失败，**二进制已回滚（没有任何成员被改动）**：probe: package.json 写失败（登记与写回是同一个请求 → 数据与登记**不会**分叉 · 审计 BU3）
+PASS BU4/P1 指向 license/ 的写回被拒 :: motion_target_outside_motion_dir
+PASS BU4/P2 拒因码 = motion_target_outside_motion_dir :: motion_target_outside_motion_dir
+PASS BU4/P3 状态码 = 400 :: 400
+PASS BU4/P4 授权凭证一个字节都没动
+PASS BU4/P5 越出素材目录 → 另一道守卫（motion_path_escape） :: motion_path_escape
+PASS BU4/P6 指向 package.json 的写回被拒 :: motion_target_outside_motion_dir
+
+==== 总结：28 条，失败 1 ====
+  FAILED: BU1/P7 回滚走的是 atomic_write_bytes（临时文件不在素材目录内）
+```
+
+**`probe_bu1_p7.py`（复测 · 打对目标）**
+
+```text
+raised: OSError
+tmp_root = ...\probe_bu1_p7_68_002sb\workspace\.tmp
+material_dir = ...\probe_bu1_p7_68_002sb\workspace\materials\demo_song__music_show__edit01
+spy calls = [('center.bin', '...\workspace\.tmp'), ('left.root.bin', '...\workspace\.tmp'),
+             ('left.root.bin', '...\workspace\.tmp'), ('center.bin', '...\workspace\.tmp')]
+ROLLBACK_USES_ATOMIC_WRITE: True
+TMP_OUTSIDE_MATERIAL_DIR: True
+PKG_UNCHANGED: True
+```
+
+⚠️ **如实登记**：**BU1/P7 的第一次失败是探针打错目标**（`store.atomic_write_bytes` 被 `assemble` 以名字直接 import → 替换无效），**不是被审代码的缺陷**；复测把探针打在 `assemble.atomic_write_bytes` 上 → **通过**。
+
+### ZBC.3 文档 / 台账 / 库表逐字核对（**BV1 / BV2 / BV3 / BV6 的取证**）
+
+**（甲）`实施方案.md` §5.4 的两处过时陈述（BV2 · 逐字）**
+
+```text
+（位置：## §5.4 SQLite 表 · L1880-1881）
+⚠️ **当前 published 不可达**：组包**尚未接线**（**T21-B1** [ ]）→ 没有任何素材有 package → **发布一律被拒**
+→ 这是**诚实**的结果（发布能力要等 T21-B1 接线 + T27 导出落地），**不是**「可以发布但产物是空的」。
+
+（位置：## §5.4 SQLite 表 · L2007-2014）
+- ⚠️ **「素材登记」≠「已组包」**（第六十一轮审计 **BI4** · P3 · **如实登记**）：
+  pipeline/assemble.py（**T18-A** 已落地 · 产物合法 · 能被共享层的解析器读）**无生产调用方**
+  → services/tool-worker/src/ 里**没有** assemble 的 import → 两条轨的阶段计划里
+  **都没有组包这一格** → 导入 / 登记完成后的**产出物里没有 package**
+  → 下游（导出轨 / **T27**）**没有 package 可渲染**（今天**不产出错误数据**：导出的作业
+  撞上未实现的处理器 → **明确失败并留痕** → 所以是 P3 而不是 P2）。
+  → **前向指针**：计划附录 B 的 **[ ] T21-B1**（**未关闭** · 落点写死在那一行：
+  阶段格 candidates_done → reviewed · 函数 INFERENCE_STEPS / HANDLERS /
+  assemble_package · 产物 jobs/<job_id>/package.json + jobs/<job_id>/motion/*.bin）。
+  ⚠️ **第六十二轮整改批只登记、不接线**（接线会把那一棒撑大 → 属 **T21-B1** 的活）。
+```
+
+**（乙）计划附录 B 的 `[x] T21-B1` 条目（现行 · 关键段逐字）—— 与上面的「落点写死在那一行」互相矛盾**
+
+```text
+[x] T21-B1  **组包接线**：把 pipeline/assemble.py 接进**生产路径**（素材登记 → 组包 → 产物落地）
+          ✅ **已落地**（2026-12-29 · 代码实施方）—— **阶段机**：INFERENCE_STEPS 追加
+          StageStep("candidates_done", "reviewed", "assemble")（推理轨的**最后一格**）·
+          **handler**：handlers.py 的 HANDLERS 注册 assemble → handle_assemble() →
+          调 pipeline.assemble.assemble_package(spec, workspace=...) →
+          **产物落点** = materials/<material_id>/（package.json + motion/*.bin）· …
+          ⚠️ **本条未做的事**（**不许**默认它做了）：**T27** 导出处理器 · **T20-B1** 的
+          job_files 建表 · **真实素材**跑通 · **队形图真正绘制**（**T25**）· …
+```
+
+**（丙）机器可读未关闭任务号行（BV3 · 逐字）—— 不列任何「改 `实施方案.md` §5.4」的任务号**
+
+```text
+<!-- 未关闭任务号（机器可读 · 守门实读 · 审计 BM5）：T18-B3, T20-B1, T25, T26, T27, T28, T29, T30 -->
+```
+
+**（丁）`materials` 表的列（BV1 · 逐字 · `db.py` 的 SCHEMA）—— 没有 `source.kind` 那一列**
+
+```text
+CREATE TABLE IF NOT EXISTS materials (
+    id TEXT PRIMARY KEY,
+    song TEXT NOT NULL,
+    artist TEXT,
+    version_type TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (...),
+    path TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    license TEXT NOT NULL,
+    license_evidence TEXT NOT NULL,
+    reviewer TEXT NOT NULL,
+    reviewed_at TEXT NOT NULL,
+    source_kind TEXT CHECK ('url' | 'local'),        <- 来源【位置】类型，不是 editorial/ugc
+    source_captured_at TEXT NOT NULL,
+    stage_rotation REAL NOT NULL DEFAULT 0 CHECK (...),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    published_at TEXT
+);
+```
+
+**（戊）全仓 `editorial` / `ugc` 的生产者（BV1 · `git grep`）—— 只有 `handlers.py`**
+
+```text
+services/tool-worker/src/tool_worker/handlers.py:72:#: **包内 source.kind 的推导表**（editorial / ugc）。
+services/tool-worker/src/tool_worker/handlers.py:77:#: （fancam → ugc，其余 → editorial）→ **如实登记**（不是登记值，是推导值）。
+services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if version_type in _UGC_VERSION_TYPES else "editorial",
+（其余命中全在 schema / fixtures / 生成物 / 测试里 —— 没有第二个生产者）
+```
+
+⚠️ **实施方台账与事实的出入（BV1）**：`AUDIT.md` §7BV.3 的「spec 的来源」行写着「**复核结论：无假数据**（`source.kind` 由 `version_type` **推导**并**如实登记**）」，§7BV.2 的落点列写着「（**如实登记**（计划附录 B 的 T21-B1 条目里写着这条推导））」—— 审计方**逐字读过**计划附录 B 的 `[x] T21-B1` 条目（见（乙））：**通篇没有** `source.kind` 推导的任何登记** → **该依据不存在** → 「如实登记」的自我判定**没有落点**。
+
+### ZBC.4 回归面与门禁原始输出（**本轮收尾 · 审计方自己跑**）
+
+| 命令 | 实际结果 |
+|---|---|
+| `node scripts/check.mjs` | **=== 汇总：21 通过 / 2 跳过 / 0 失败 ===** · 跳过项**均打印原因**（「依赖未就位」两条）· 门禁 ⑲ → **17 道**（常开 15 / 条件启用 2 / 待落地 0）· 门禁 ⑳ → **363** 个带编号二级标题**无重名** · ⑬ → API 禁止项扫 **30** 个文件（core + player + **tool**）+ 工具端 UI 扫 **39** 个文件 · ⑭ → core/model 可达集 **9** 个模块（**不含** `ajv`）+ player 扫 **21** 个文件 · ⑯ → 声明 **3** 个（`ajv` / `ajv-formats` / `three`）⊆ 登记集合 |
+| `uv run --no-sync pytest -q` | **984 passed, 5 skipped, 26 warnings in 45.92s** |
+| `uv run ruff format --check services scripts` | **100 files already formatted**（EXIT 0） |
+| `uv run ruff check services scripts` | **All checks passed!**（EXIT 0） |
+| `pnpm -r typecheck` | **EXIT 0** |
+| `pnpm -r test` | material **Test Files 18 passed (18)** / **Tests 335 passed (335)** · tool-web **Test Files 18 passed (18)** / **Tests 175 passed (175)** |
+| `git diff --name-status 03f926e bdc6679 -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md` | **空**（受保护路径**零改动**） |
+| `git status --short --untracked-files=all` | **空**（探针全在 `workspace/audit_t21/` · **gitignore 内**） |
+
+### ZBC.5 `AUDIT.md` 字节级校验（**只追加**）
+
+**（甲）被审批次的追加（`03f926e` → `bdc6679`）**
+
+| 项 | 实测 |
+|---|---|
+| 库内 blob | `03f926e` → **2941476** 字节 · `bdc6679` → **2955929** 字节 · **前缀关系 = True**（原 blob **逐字节**是新 blob 的前缀 → **只追加**） |
+| 行尾（**库内 blob**） | CRLF **0** · LF **23818** → **23818**（`core.autocrlf=true` → **检出时**才转 CRLF） |
+| 行尾（**工作树**） | **2979862** 字节 · CRLF **23933** · **孤立 LF 0** · 无 BOM |
+| U+FFFD | blob **2** 枚（**基线既有**）· 追加区 **0** 枚 · 工作树 **2** 枚 |
+| `§0.84` ~ `§0.92` 九段 | 逐段切分比对 → **全部 True**（**逐字节未改**） |
+| 段号 | `7BV` / `ZBB` **唯一**（追加前各 **0** 次）· 与 `§7BU` / `附录 ZBA` **不冲突** |
+
+⚠️ **BV6 的取证**：附录 **ZBB.4** 写「追加前 **2965294** / 追加后 **2979862**」= **工作树**口径（**相符** ✓）· 但「**+14543 字节**」**算错**（实际 **14568** = 2979862 − 2965294）· 且「CRLF **23818** 处 · 孤立 LF **0**」**未标口径** → 库内 blob 实为 **CRLF 0 / LF 23818**。
+
+**（乙）本轮（审计方）的追加**
+
+| 项 | 实测 |
+|---|---|
+| 追加段数 | **三段**：`§0.93` + `7BW` + `附录 ZBC`（**恰好三段** · 无第四段） |
+| 只追加 | **是**（末尾追加 → 原 blob 仍是新 blob 的**前缀**） |
+| 行尾 | 全 **CRLF** · **孤立 LF 0** · 无 BOM |
+| U+FFFD | 追加区 **0** 枚（全文仍 **2** 枚 · **基线既有** · **不修**） |
+| 段号占用 | `0.93` / `7BW` / `ZBC` **全仓唯一**（追加前各 **0** 次）→ 门禁 ⑳ **仍通过** |
+
+### ZBC.6 清理记录（**探针 / 临时文件 / 注入还原**）
+
+- 本轮在 `workspace/audit_t21/` 下生成审计工装（**9 个**探针 / 核对脚本 + 4 份 diff 快照 + 6 份分节草稿）→ `workspace/` **在 `.gitignore` 内**（`git check-ignore` 实测命中）→ **不入库**。
+- **零处源码注入** → **无需备份式还原** → **零**次 `git checkout -- .`（本轮 **0** 次）· 被审源码**一个字节都没改**。
+- 全部「故障注入」都是**运行期函数替换**（探针对象），**进程退出即消失**。
+- **最终工作树**：`git status --short --untracked-files=all` → **空**（实测）。
+- **只 commit、未 push**（推送由主会话做）。
+
