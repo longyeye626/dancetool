@@ -25469,3 +25469,120 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 | U6 | 门禁 ⑫ **层 2**（真实素材的手性） | MediaPipe 权重 + 真实源视频**本仓皆无** | 与本批无关；但**方向红线的最终确认**仍待那一层 |
 | U7 | 三个**可选集成测试**（ffmpeg / MediaPipe / 镜像层 2） | 默认**不跑**（需显式环境变量）；pytest 的跳过原因**已打印** | 与本批无关 |
 | U8 | 变异 **M7** 的探针**以异常终止**（而不是干净的断言失败） | 该变异让越界帧被放行 → 探针写越界 → 越界异常 | 判据**仍然变红**（退出码非零），但**不是**断言式失败 —— 记录在此以免被误读为「探针写得不好」 |
+## 7CD 实施方**闭环台账**（第七十七轮整改批 + **T26 落地** · 2026-12-30）
+
+### 7CD.1 范围 · 纪律
+
+- **范围**：① 清第七十六轮实施审计（`AUDIT.md` **§0.96 / §7CC / 附录 ZBI** · 编号段 `BY` · 提交 `9844bd4`）新开的 **BY1 ~ BY4**（**四条 P3**）；② **T26**（候选抽屉：接受 / 改后接受 / 拒绝 + 人工耗时统计）；
+- ⚠️ **契约零变化**：`schema/material.schema.json` **未动** · `packages/material/fixtures/**` **未动** · `services/pipeline/src/pipeline/generated/**` **未重生成** · `uv.lock` / `pnpm-lock.yaml` **未动** · `schema_version` 仍为 **1** · **未新增依赖** · 共享层 `packages/material/src/core/**` **一行未改** → **`AGENTS.md` 一字未动**；
+- ⚠️ **§11 第 1 步只在 BY1 触发**（`实施方案.md` §3.2 的 `facing_overrides` 区间措辞**闭区间 → 半开** → **红线与 §3 数据契约零变化** → 第 2 步**不触发**）；**T26 本体不改规格层**（写回落点**按 schema 现有位置**落地 → 不动契约）；
+- **变异实验**一律**备份式还原 + sha256 逐字节校验 + 清 `__pycache__`** → **全程未用** `git checkout -- .`。
+
+### 7CD.2 第七十六轮的 **BY1 ~ BY4** —— 逐条状态
+
+| 编号 | 级别 | 本棒的整改落点 | 状态 |
+|---|---|---|---|
+| **BY1** | P3 | `实施方案.md` §3.2 的 `facing_overrides` 字段说明**一处**改成「**半开**（`start` 闭 / `end` 开）· 覆盖帧区间 = `[start × fps, end × fps)`」+ **交叉引用** schema（`end` 描述 = 开区间）→ **schema 未动** | ✅ **已清** |
+| **BY2** | P3 | `tool-web/src/editor/formation-edit.ts` 的 `isFormationDragUnchanged` → 判「**值**」（预览扇区中心角 == 原朝向角）**不判档位**；TSDoc 改成**写死的口径** | ✅ **已清** |
+| **BY3** | P3 | `pipeline/assemble.py`：`pre_existing_files`（**路径集合**·**不动**）**另加** `pre_existing_digests`（路径 → **sha256**）→ `rollback_assembly_report` **逐文件比内容** + `RollbackReport.content_mismatch` + `is_clean` 含内容判定；worker 正文**点名**内容不一致的文件 | ✅ **已清** |
+| **BY4** | P3 | `packages/material/src/player/index.ts` 的 `./formation-view.js` 导出清单**补上** `isWithinStage` 与 `type FormationDrawReport`（**绘制口径未改**） | ✅ **已清** |
+
+### 7CD.3 **T26** —— 候选抽屉（后端 + worker + 前端）
+
+| # | 落点 | 做了什么 |
+|---|---|---|
+| 1 | `services/pipeline/src/pipeline/candidates.py` | 新增 `CANDIDATE_KINDS`（四类取值机）+ `CANDIDATE_KIND_LABELS`（**显示名也从这里派生** → 前端**不许**自己编） |
+| 2 | `services/tool-api/src/tool_api/candidates.py`（**新**） | 三个端点的实现 + **按类别分别写回** + **人工耗时** + **候选记录读写**（原子写） |
+| 3 | `services/tool-api/src/tool_api/models.py` · `app.py` | 请求 / 响应模型（`elapsed_ms` **必填** · `Field(ge=0)`）+ 三个路由 |
+| 4 | `services/tool-worker/src/tool_worker/handlers.py` | 组包**成功后**把 `jobs/<job_id>/candidates.json` **原子复制**到 `materials/<id>/candidates.json` → **进回滚账本**（CAS 失败**一并回滚**） |
+| 5 | `tool-web/src/editor/candidates.ts`（**新**） | **纯函数**：取值机收窄（**取值机外的类别如实报出**）+ 耗时计算（**倒退 / 非有限 → 0**）+ 决策载荷构造 |
+| 6 | `tool-web/src/panes/CandidateDrawer.tsx`（**重写**） | **三动作**（接受 / 改后接受 / 拒绝）+ 改稿输入 → 耗时**只用 rAF `timestamp` 与 DOM 事件 `timeStamp`** |
+| 7 | `tool-web/src/api/client.ts` · `views/EditorView.tsx` | 三个端点的客户端 + **接线**（拉候选 / 决策 / 写包后重读素材） |
+
+### 7CD.4 **写回落点**（**按类别分别对待** · 不许一刀切）
+
+| 候选类别 | 写回落点 | 依据 |
+|---|---|---|
+| `formation_change` | **`choreo.formation_events[]`** | ⚠️ **不是** `annotations.formation_events` —— schema 的 `annotations` 是 `additionalProperties: false` → 写那里**会被 schema 当场拒**（**变异实测：改回 `annotations` → 判据变红**） |
+| `facing_block` | **`annotations.cues[]`** | ⚠️ **不是** `annotations.sections[]`（AX1：「朝向分段」**≠**「歌曲段落」→ 写侧校验**必拒**） |
+| `eight_count` | **`beats.eight_counts[]`** | **先查** `annotation_write.ALLOWED_PATCH_FIELDS` 是否含 `beats` → 含 → 走 beats 块通道；不含 → **只标记已处理**（**不写包**）并**如实登记**原因 |
+| `low_confidence` | **没有写回落点** | 那只是「去修」的提示 → 接受 = **标记已处理**（**不写包**） |
+
+### 7CD.5 **人工耗时**的取数口径
+
+- **前端测**：`elapsed_ms` = **决策时刻 − 进入界面的时刻** → 两个时间戳**同一个 time origin**（rAF 回调的 `timestamp` + DOM 事件的 `timeStamp`）→ **不读** `Date.now()` / `performance.now()`（门禁 ⑬ 的「时钟」禁令已覆盖 `tool-web/src`）；
+- **后端盖章**：`decided_at` 由**注入的时钟**给（**不读系统时钟**）→ **前端测、后端盖章**（前端的时间戳**不可信** → 只用来做「差值」）；
+- **落点**：**该条候选的记录**上（`materials/<id>/candidates.json` 的 `accepted[]` / `rejected[]`）→ **不新建表**（`job_logs` 是**作业级**日志 · 候选确认**不隶属某个作业**）；
+- ⚠️ **任务书写「所有接受动作写入 `job_logs`」** → 本棒**未照做**（理由见本文件所属计划的 **§10.2 第 6 条订正**）→ **如实登记**。
+
+### 7CD.6 下一棒的**准入清单**
+
+- ✅ **可开工**：**BY 段已清零** · **T26 已落地**（候选抽屉 = **真数据 + 三动作 + 人工耗时**）；
+- ❌ **前置未解除**：**T27**（导出处理器未实现 → **`published` 仍不可达**）· **T28**（发布链路）；
+- ⚠️ **留给下一轮审计裁决的三处**：① **T26 的前端界面从未在浏览器人工看过**（浏览器 MCP 不可用 → 观感 / 可用性**无人确认**）② **组件本体无单测**（本仓无 jsdom → 只测了抽出来的纯函数）③ **真实素材上的接受率与耗时统计未跑**（本仓无真实素材包）。
+
+---
+## 附录 ZBJ：**实施方执行记录**（第七十七轮整改批 + **T26 落地** · 2026-12-30）
+
+> ⚠️ **本附录里的每一条证据都是实施方自己跑的** → **不采信**它作为审计结论（审计方**另开一轮**复审）；
+> **变异实验**一律**备份式还原 + sha256 逐字节校验 + 清 `__pycache__`** → **全程未用** `git checkout -- .`。
+
+### ZBJ.1 改动清单（**逐条落点**）
+
+| 批 | 落点 | 做了什么 |
+|---|---|---|
+| **BY1** | `实施方案.md` §3.2 | `facing_overrides` 的区间措辞**闭区间 → 半开**（`start` 闭 / `end` 开）+ 覆盖帧区间公式 `[start × fps, end × fps)` + **交叉引用** schema（`end` 描述 = 开区间）；**schema / 生成物 / `core/**` 未动** |
+| **BY2** | `tool-web/src/editor/formation-edit.ts` | `isFormationDragUnchanged` → 判「**值**」**不判档位**；TSDoc / 注释与实现**一致** |
+| **BY3** | `services/pipeline/src/pipeline/assemble.py` · `services/tool-worker/src/tool_worker/handlers.py` | 新增 `material_dir_digests()`（**sha256** · 标准库 `hashlib`）· `AssembleResult.pre_existing_digests` · `RollbackReport.content_mismatch` · `is_clean` 含内容判定 · `rollback_assembly_report(..., expected_digests=())` **逐文件比内容**；worker 正文**点名**内容不一致的文件 |
+| **BY4** | `packages/material/src/player/index.ts` | `./formation-view.js` 导出清单**补上** `isWithinStage` 与 `type FormationDrawReport` |
+| **T26** | `services/pipeline/src/pipeline/candidates.py` · `services/tool-api/src/tool_api/{candidates.py,models.py,app.py}` · `services/tool-worker/src/tool_worker/handlers.py` · `tool-web/src/{editor/candidates.ts,api/client.ts,panes/CandidateDrawer.tsx,views/EditorView.tsx}` | **候选抽屉**：三个端点 + **按类别分别写回** + **人工耗时** + 候选复制 + 前端三动作（详见 **§7CD.3 ~ §7CD.5**） |
+
+### ZBJ.2 判据（**新增用例** · 每条整改**至少一处**能触发它的反例）
+
+| 批 | 判据落点 | 判据分型 |
+|---|---|---|
+| **BY1** | `services/tool-api/tests/test_doc_consistency.py`（方案 §3.2 的窗口里**不许**出现「闭区间」· **必须**有「半开」· **必须**交叉引用 schema · **必须**有帧区间公式） | 公式型 + 拒绝型 |
+| **BY2** | `tool-web/test/editor-formation-edit.test.ts`（同扇区拖动 → **有**提交载荷 · 零位移 → **无** · 判定**不依赖**档位常量） | 许可型 + 拒绝型 |
+| **BY3** | `services/pipeline/tests/test_assemble_rollback.py`（**逐文件比内容** + 内容不一致进残留清单 + `is_clean` 为假） | 许可型 + 拒绝型 |
+| **BY4** | `packages/material/test/formation-view.test.ts`（**源码级守卫**：入口**导出** `isWithinStage` 与 `FormationDrawReport`） | 拒绝型 |
+| **T26** | `services/tool-api/tests/test_candidates_api.py`（**12 例**：取值机 = 管线那一份 · 真实候选 · **四类写回落点各一条** · 拒绝 → 不写包且不再冒出来 · **耗时必填** · 缺它 422 · 未知决策 422 · 未知候选 404 · 改后接受写**改过的值**）· `services/tool-worker/tests/test_worker_assemble.py`（候选**被复制** · **不进包** · 目录守卫）· `tool-web/test/editor-candidates.test.ts`（**13 例**：取值机 4 / 耗时 4 / 载荷 5）+ **源码级守卫**（前端**不许**读时钟 · 三动作都在 · 编辑台**真的接上**了） | 许可型 + 拒绝型 + 公式型 |
+
+### ZBJ.3 变异实测（**6 处 · T26** · **备份式还原** + sha256 逐字节校验 · 变异后清 `__pycache__`）
+
+| 变异 | 判据 | 实测 | 还原 |
+|---|---|---|---|
+| **M1** `formation_change` 的写回落点改成 `annotations.formation_events`（`annotation_write.py`） | T26 候选 API 用例 | **红**（schema 当场拒 → 写回失败） | sha256 **一致** |
+| **M2** `facing_block` 的写回落点改成 `sections`（不再是 `cues`） | T26 候选 API 用例 | **红** | sha256 **一致** |
+| **M3** 不再登记 `elapsed_ms`（人工耗时丢失） | T26 候选 API 用例 | **红** | sha256 **一致** |
+| **M4** worker 组包后**不再复制** `candidates.json`（抽屉恒空） | T26 worker 组包用例 | **红** | sha256 **一致** |
+| **M5** 前端 `accept` 允许带改稿（不再当场报错） | T26 前端载荷用例 | **红** | sha256 **一致** |
+| **M6** 前端耗时**倒退不再归零**（负值漏出） | T26 前端耗时用例 | **红** | sha256 **一致** |
+
+> ⚠️ **上一批（BY1 ~ BY4）的 4 处变异**同样**备份式还原 + sha256 逐字节一致** → 逐条见本文件 **§7CB** 的对应记录；
+> **本附录的 6 处**与上一批的 4 处**合计 10 处**，**每一处都真的把判据打红**（不是「以为会红」）。
+
+### ZBJ.4 验收实测（**实施方亲自跑** · 2026-12-30）
+
+| 项 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（跳过项**均打印原因**：跨宿主 parity 依赖产品端 · 线上渲染器校验依赖产品端与 `CDN_BASE_URL`） |
+| `uv run --no-sync pytest -q -rs` | **无失败**；跳过项**均打印原因** |
+| `pnpm -r typecheck` | **EXIT = 0** |
+| `pnpm -r test` | 两个包**全过** · **EXIT = 0** |
+| `uv run ruff format --check services scripts` | **EXIT = 0** |
+| `uv run ruff check services scripts` | **EXIT = 0** |
+| 受保护路径 diff（`schema/` · `fixtures/` · `core/**` · `generated/` · `uv.lock` · `pnpm-lock.yaml` · `AGENTS.md`） | **全空** |
+| `scripts/gate-baseline.json` 的用例计数 | 随新增用例**同步**（`@material/material` 374 → **377** · `tool-web` 205 → **221** 且 testFiles 20 → **21**）→ 门禁 ③ 的「基线过期」判据**不红** |
+
+### ZBJ.5 **未验证项**（如实登记 · 不许当成「已验」）
+
+| # | 未验证项 | 为什么没验 | 影响 |
+|---|---|---|---|
+| U1 | **T26 的前端界面**（观感 / 三按钮的可用性 / 改稿输入的交互） | 本仓**无 jsdom** 且**不新增依赖** → 组件本体渲染不出来；本环境**浏览器 MCP 不可用** | 界面**观感**与**可用性**未被任何一方确认（实施方在计划的 **§10.5** 登记了同一条） |
+| U2 | `CandidateDrawer` / `EditorView` 的**组件本体与接线** | 同 U1 | 审计方只测了**可测的那一半**（纯函数 + HTTP 端点）；组件内的 `useEffect` / `setState` 路径**未测** |
+| U3 | **真实素材**上的端到端（真实 `candidates.json` / 真实包 / 真实 `.bin`） | 本仓**无真实素材包**（v1 未发布） | T26 的判据用的是**自造候选**与**自造包**；真实素材上的表现**未验** |
+| U4 | **真实素材的接受率与人工耗时统计**（计划 §10.3 的验收指标） | 同 U3 | 「候选是不是白做」这个**量化结论**本棒**给不出** |
+| U5 | **并发 CAS 失败**的**真 worker** 端到端（候选复制件**一并回滚**） | 起真 worker 需要并发状态竞争 + 一条已组好的素材（依赖 U3） | 候选复制件的**回滚**在**单元层**实测；worker 正文的分支是**源码级核对**，**不是**端到端实测 |
+| U6 | **导出处理器**对候选确认结果的消费 | 那个消费者**还不存在**（**T27**） | 候选确认 → 导出产物的链路**未接** |
+| U7 | 门禁 ⑫ **层 2**（真实素材的手性） | MediaPipe 权重 + 真实源视频**本仓皆无** | 与本批无关；但**方向红线的最终确认**仍待那一层 |
+| U8 | 三个**可选集成测试**（ffmpeg / MediaPipe / 镜像层 2） | 默认**不跑**（需显式环境变量）；pytest 的跳过原因**已打印** | 与本批无关 |

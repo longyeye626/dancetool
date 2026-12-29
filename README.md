@@ -738,5 +738,20 @@ replace → 中途失败 → 回滚已替换的**）→ **要么全成、要么�
 **旧库的行没有 `content_kind` 真值 → 组包明确报错**（有意的）→ **补真值的入口本批未实现**。
 **下一棒**：**T27 前置未解除**（导出处理器未实现）· **T25 / T26 / T20-B1 可开工**。
 
+**第七十七轮整改批（BY1 ~ BY4）+ T26 候选抽屉落地（2026-12-30 · 实施方）**：**只 commit、未 push**
+（**数据契约零变化** · **门禁总数不变** · **共享层 `packages/material/src/core/**` 一行未改** · **受保护路径 diff 空**）——
+**① BY1〔P3〕`facing_overrides` 的区间口径**（`实施方案.md` §3.2）—— 原文写「**闭区间**」，而唯一真相源（schema 的 `end` 描述 = 开区间）与实现**都是半开** → 照方案理解会**多跳一帧**（不变式 ⑧ 覆盖率悄悄变低 · **不报错**）→ 改成「**半开**（`start` 闭 / `end` 开）· 覆盖帧区间 = `[start × fps, end × fps)`」+ **交叉引用** schema；
+⚠️ **上一批声称「schema 的 description 也这么写」实测为假** → 已在计划里**订正**（不采信实施方的自检结论）；**schema / 生成物 / `core/**` 一字未动**。
+**② BY2〔P3〕队形图拖拽判定** —— 原按「**档位**没变」判「什么都没改」→ **同扇区**内拖动时预览值其实变了 → 用户的编辑**静默消失**（不报错）→ 改成判「**值**」（预览扇区中心角 == 原朝向角）· TSDoc 与实现**一致**。
+**③ BY3〔P3〕回滚报告的比对粒度** —— `pre_existing_files`（路径集合）**保持不变**（不动既有探针契约）· **另加** `pre_existing_digests`（路径 → **sha256**）→ `rollback_assembly_report` **逐文件比内容** + 内容不一致的文件**点名** + `is_clean` 为假；worker 正文那句「已逐文件核对 = 失败前的状态」**不许降级**（它当时比实现强）。
+**④ BY4〔P3〕共享层入口的可达性** —— `isWithinStage` 与 `type FormationDrawReport` 原先**只在 `formation-view.ts` 里 export** → 包入口 `src/player/index.ts` **拿不到** → 消费方极可能**另写一份**边界判断（两份口径分叉）→ 入口**补导出**（**绘制口径未改**）。
+**⑤ T26 候选抽屉落地** —— **三个端点**（`GET /api/candidates/kinds` · `GET /api/materials/{id}/candidates` · `POST /api/materials/{id}/candidates/{candidate_id}/decision`）· **写回落点按类别分别对待**（`formation_change` → `choreo.formation_events[]` · `facing_block` → `annotations.cues[]` · `eight_count` → `beats.eight_counts[]` · `low_confidence` → **没有**写回落点 → 只标记已处理）· **人工耗时**（`elapsed_ms` 必填）与**决策时刻**落**该条候选的记录**上；
+**前端**：抽屉**取真实候选** + **接受 / 改后接受 / 拒绝** 三动作 + 改稿输入 → 耗时**只用 rAF `timestamp` 与 DOM 事件 `timeStamp`**（**不读** `Date.now` / `performance.now`）；**候选记录**落 `materials/<id>/candidates.json`（**不进包** · **不进 CDN** · **不含媒体**）→ **契约零变化**。
+⚠️ **与任务书的偏差（如实登记）**：任务书写「`formation_change` 落 `annotations.formation_events`」→ **那不合法**（schema 的 `annotations` 是 `additionalProperties: false` → **会被当场拒**）→ **落 `choreo.formation_events[]`**（包内唯一合法位置）。
+**自带反例**：后端 **12 例**（四类写回落点各一条 · 拒绝不写包且不再冒出来 · 耗时必填 / 缺它 422 · 未知决策 422 · 未知候选 404 · 改后接受写改过的值）+ worker **1 例**（候选复制 / 不进包 / 目录守卫）+ 前端 **13 例**（取值机 4 / 耗时 4 / 载荷 5）+ 前一批 **3 例**（BY1 文档口径 / BY2 拖拽判定 / BY4 入口导出）。
+**变异实测（本批 6 处 · 全部备份式还原 + sha256 逐字节一致 · **绝不用** `git checkout -- .`）**：
+写回落点改回 `annotations.formation_events` → **红** · `facing_block` 改写 `sections` → **红** · 去掉 `elapsed_ms` 登记 → **红** · worker 不复制候选 → **红** · 前端 `accept` 允许带改稿 → **红** · 前端耗时倒退不归零 → **红**。
+⚠️ **如实登记未做 / 未验**：**T26 的前端界面未在浏览器人工看过**（本机浏览器 MCP 不可用 → 观感 / 可用性**没人眼确认**）· **组件本体无单测**（本仓无 jsdom → 可测的那一半抽成了纯函数）· **真实素材上的接受率与人工耗时统计未跑**（本仓无真实素材包）· **并发未用真 worker 复验** · **导出处理器未实现**（**T27**）→ **`published` 仍不可达** · `job_files` 未建表（**T20-B1**）。
+**下一棒**：**T27 前置未解除**（导出处理器未实现）· **T20-B1 / T27 / T28 可开工**（**T26 已清**）。
 实施顺序见 `实施方案.md` §9，红线见 `AGENTS.md`。
 
