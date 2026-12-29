@@ -29,11 +29,16 @@ from tool_api import Settings, create_app, db, repository
 from tool_api.models import (
     AnnotationPatchIn,
     BatchTakedown,
+    FormationFacingPointIn,
+    FormationMemberEditIn,
+    FormationRootEditIn,
+    FormationRootPointIn,
     ImportRequest,
     JobClearErrorRequest,
     JobCreate,
     JobProgressUpdate,
     JobRetryRequest,
+    MaterialContentKindUpdate,
     MaterialRegister,
     MaterialStatusUpdate,
     MotionBatchIn,
@@ -65,6 +70,8 @@ FIELD_COVERAGE_CASES: tuple[tuple[str, type[Any], str, str | None], ...] = (
     ("retry_job", JobRetryRequest, "body", None),
     ("clear_job_error", JobClearErrorRequest, "body", None),
     ("set_material_status", MaterialStatusUpdate, "body", None),
+    # ⚠️ **补录内容类型**（审计 **BW3** · **P3**）：只改那一列 → 落点是 `repository`。
+    ("set_material_content_kind", MaterialContentKindUpdate, "body", None),
     ("create_request", RequestCreate, "body", None),
     ("update_request", RequestUpdate, "body", None),
     ("takedown_materials", BatchTakedown, "body", None),
@@ -74,6 +81,11 @@ FIELD_COVERAGE_CASES: tuple[tuple[str, type[Any], str, str | None], ...] = (
     # `motion_write.write_motion_batch`（写文件那一族 · 不是 `repository`）。
     ("put_material_motion_batch", MotionBatchIn, "body", None),
     ("put_material_motion_batch", MotionBatchMemberIn, "member", None),
+    # ⚠️ **队形编辑**（实施计划 **T25**）：落盘层 = `formation_write`（写 `motion/*.bin`）。
+    ("patch_material_member_root", FormationRootEditIn, "body", None),
+    ("patch_material_member_root", FormationRootPointIn, "point", None),
+    ("patch_material_member", FormationMemberEditIn, "body", None),
+    ("patch_material_member", FormationFacingPointIn, "point", None),
 )
 
 #: **不写库的路由**（写文件）用**另一族落盘层** —— 判据对两族**一视同仁**。
@@ -87,6 +99,9 @@ SINK_PREFIXES: dict[str, str] = {
     # ⚠️ **批量写回落盘层**（审计 **BU2 / BU3**）：它写的是 `motion/*.bin` + `package.json`
     # → 落点是 `motion_write`（**写文件那一族** · 不写库）。
     "put_material_motion_batch": "motion_write",
+    # ⚠️ **队形编辑写回**（T25）：它写的是 `motion/*.bin` → 落点是 `formation_write`。
+    "patch_material_member_root": "formation_write",
+    "patch_material_member": "formation_write",
 }
 
 

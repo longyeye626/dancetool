@@ -105,6 +105,29 @@ export {
   type RenderPlanInput,
 } from './render-plan.js';
 
+// ── 俯视队形图（T25 · **唯一的绘制实现** · 三个消费者共用）──
+export {
+  DEFAULT_FORMATION_STAGE_BOUNDS,
+  FORMATION_STAGE_X_RANGE_M,
+  FORMATION_STAGE_Z_RANGE_M,
+  drawFormation,
+  formationFacingDirection,
+  formationFacingLabel,
+  projectStageToFormation,
+  resolveFormationPresentation,
+  sampleFormationTrack,
+  type FormationCanvasContext,
+  type FormationEvent,
+  type FormationKeyPoint,
+  type FormationMember,
+  type FormationPresentation,
+  type FormationProjection,
+  type FormationRootTrack,
+  type FormationStageAxis,
+  type FormationStageBounds,
+  type FormationViewOptions,
+} from './formation-view.js';
+
 // ── Overlay（**只定义接口与挂载机制**；工具端专属实现属 T24）──
 export {
   createOverlayHost,

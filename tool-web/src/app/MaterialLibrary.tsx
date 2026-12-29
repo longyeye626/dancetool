@@ -6,16 +6,24 @@
 
 import { useMemo, useState } from 'react';
 
-import type { Material } from '../api/client';
+import type { ContentKind, Material } from '../api/client';
 import { canExport, filterMaterials, sortByUpdatedAt, type MaterialFilter } from './materialList';
 
 interface Props {
   readonly materials: readonly Material[];
   /** **后端给的**可导出状态集合（唯一真相源 = 后端 · 审计 **BI5**）。 */
   readonly exportableStatuses: readonly string[];
+  /**
+   * **素材内容类型的取值机**（**后端给的** · 审计 **BW3** · **P3**）。
+   *
+   * ⚠️ **前端不许自带一份枚举**（自带 = 两处各说各话 → 界面能选、后端不认）。
+   */
+  readonly contentKinds: readonly ContentKind[];
   /** 进**编辑台**（实施计划 **T22** · 只读骨架）。 */
   readonly onEdit: (material: Material) => void;
   readonly onExport: (material: Material) => void;
+  /** **补录内容类型**（审计 **BW3** · **P3** · **只改那一列**）。 */
+  readonly onSetContentKind: (material: Material, contentKind: string) => void;
 }
 
 /**
@@ -27,12 +35,16 @@ interface Props {
 export function MaterialLibrary({
   materials,
   exportableStatuses,
+  contentKinds,
   onEdit,
   onExport,
+  onSetContentKind,
 }: Props) {
   const [status, setStatus] = useState('');
   const [versionType, setVersionType] = useState('');
   const [query, setQuery] = useState('');
+  // ⚠️ **补录内容类型**：每条素材一个**待选值**（缺省 = 空 = 未选）。
+  const [pendingKind, setPendingKind] = useState<Readonly<Record<string, string>>>({});
 
   const rows = useMemo(
     () =>
@@ -112,6 +124,7 @@ export function MaterialLibrary({
               <th>歌曲</th>
               <th>版本</th>
               <th>状态</th>
+              <th>内容类型</th>
               <th>更新时间</th>
               <th />
             </tr>
@@ -128,6 +141,45 @@ export function MaterialLibrary({
                   </td>
                   <td>{row.version_type}</td>
                   <td>{row.status}</td>
+                  <td>
+                    {material === undefined || material === null || material.content_kind !== null ? (
+                      <span>{material?.content_kind ?? ''}</span>
+                    ) : (
+                      <span className="field__inline">
+                        <select
+                          className="field__input"
+                          value={pendingKind[row.id] ?? ''}
+                          onChange={(event) => {
+                            setPendingKind((current) => ({
+                              ...current,
+                              [row.id]: event.target.value,
+                            }));
+                          }}
+                        >
+                          <option value="">（未登记）</option>
+                          {contentKinds.map((kind) => (
+                            <option key={kind.key} value={kind.key}>
+                              {kind.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={(pendingKind[row.id] ?? '') === ''}
+                          // ⚠️ **只改那一列**（审计 **BW3** · **P3**）。
+                          onClick={() => {
+                            const chosen = pendingKind[row.id];
+                            if (material === undefined || material === null) return;
+                            if (chosen === undefined || chosen === '') return;
+                            onSetContentKind(material, chosen);
+                          }}
+                        >
+                          补录
+                        </button>
+                      </span>
+                    )}
+                  </td>
                   <td>{row.updated_at}</td>
                   <td>
                     <button
@@ -163,7 +215,7 @@ export function MaterialLibrary({
             })}
             {visible.length === 0 ? (
               <tr>
-                <td colSpan={6}>没有匹配的素材。</td>
+                <td colSpan={7}>没有匹配的素材。</td>
               </tr>
             ) : null}
           </tbody>

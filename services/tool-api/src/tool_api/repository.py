@@ -93,6 +93,7 @@ __all__ = [
     "ReviewFieldMissingError",
     "claim_next_job",
     "clear_job_error",
+    "compare_and_set_material_status",
     "create_export_job",
     "create_import",
     "create_job",
@@ -108,6 +109,7 @@ __all__ = [
     "recover_stale_jobs",
     "register_material",
     "requeue_job",
+    "set_material_content_kind",
     "set_material_status",
     "set_setting",
     "takedown_materials",
@@ -1326,6 +1328,90 @@ def touch_material(
     if get_material(conn, material_id) is None:
         raise MaterialNotFoundError(f"素材不存在：{material_id}")
     conn.execute("UPDATE materials SET updated_at = ? WHERE id = ?", (now, material_id))
+    updated = get_material(conn, material_id)
+    assert updated is not None
+    return updated
+
+
+def compare_and_set_material_status(
+    conn: sqlite3.Connection,
+    material_id: str,
+    *,
+    expected_status: str,
+    new_status: str,
+    now: str,
+) -> bool:
+    """**条件更新**素材的状态位（CAS · 审计 **BW4** · **P3**）。
+
+    ⚠️ **为什么必须是条件更新**：旧写法是「先读快照校验 → 落盘 → **再读一次**写状态」
+    → 两次读写之间**隔着整段落盘** → 并发窗口内状态被别人改掉（如
+    `PATCH /api/materials/{id}/status` → `taken_down`）
+    → **BV4 的原病灶仍可复现**（包已写 · 状态未动 · 作业报失败）。
+    → 现在写成**一条带条件的 UPDATE**：`WHERE id = ? AND status = <期望值>`
+    → **受影响行数为 0** = 状态**已被别人改过** → 调用方**明确失败**。
+
+    ⚠️ **不许**用「再读一次状态」来代替条件更新（那还是 TOCTOU）。
+
+    ⚠️ **范围**：这条只服务于「**推进到 `reviewed`**」这一条路（组包完成）。
+    发布 / 下架走 `set_material_status`（它管 `published_at` 与发布前置）。
+
+    :param conn: 数据库连接
+    :param material_id: 素材 id
+    :param expected_status: **期望的旧状态**（调用方读到的那个值）
+    :param new_status: 目标状态（**只许 `reviewed`**）
+    :param now: 时间戳（**由调用方注入** → 不引入第二个时间源）
+    :returns: 是否真的改到了（**`False`** = 状态已被别人改过 → 调用方必须明确失败）
+    :raises ValueError: 目标状态不是 `reviewed` 时
+    """
+    if new_status != "reviewed":
+        raise ValueError(
+            f"条件更新只用于推进到 'reviewed'（收到 {new_status!r}）"
+            " —— 发布 / 下架走 set_material_status"
+        )
+    cursor = conn.execute(
+        "UPDATE materials SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+        (new_status, now, material_id, expected_status),
+    )
+    return cursor.rowcount > 0
+
+
+def set_material_content_kind(
+    conn: sqlite3.Connection,
+    material_id: str,
+    content_kind: str,
+    now: str,
+) -> dict[str, Any]:
+    """**补录 / 改写素材的内容类型**（**只改这一列** · 审计 **BW3** · **P3**）。
+
+    ⚠️ **为什么要有这个入口**：旧库的行**没有** `content_kind` 真值 → 组包**明确报错**
+    （审计 **BV1**）→ 但**诚实报错 ≠ 可修复**（没有补录的路 → 旧素材的**权属记录**
+    永久补不回来 · `AGENTS.md` §5 规则 4「今天不记两年后补不上」）。
+
+    ⚠️ **只改这一列**（外加 `updated_at`）→ **不许**顺带改别的
+    （顺手改别的 = 一次请求改两件事 → 出问题时**说不清**是哪一件改坏的）。
+
+    ⚠️ **取值机 = `stages.CONTENT_KINDS`**（**逐字取自 schema 生成物** · 审计 **BV1**）
+    → 非法值**当场拒**（API 层还有 `Literal` 那道）。
+
+    :param conn: 数据库连接
+    :param material_id: 素材 id
+    :param content_kind: 内容类型（**必须在取值机内**）
+    :param now: 时间戳（**由调用方注入**）
+    :returns: 更新后的素材行
+    :raises MaterialNotFoundError: 素材不存在时
+    :raises ValueError: 内容类型不在取值机内时
+    """
+    if content_kind not in CONTENT_KINDS:
+        raise ValueError(
+            f"素材内容类型不合法：{content_kind!r}（取值机 = {CONTENT_KINDS}）"
+            "（审计 BV1：内容类型必须落在取值机里 → 不许推导、不许写默认值）"
+        )
+    if get_material(conn, material_id) is None:
+        raise MaterialNotFoundError(f"素材不存在：{material_id}")
+    conn.execute(
+        "UPDATE materials SET content_kind = ?, updated_at = ? WHERE id = ?",
+        (content_kind, now, material_id),
+    )
     updated = get_material(conn, material_id)
     assert updated is not None
     return updated

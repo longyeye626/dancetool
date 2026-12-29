@@ -94,6 +94,7 @@ __all__ = [
     "build_package_json",
     "pack_full_track",
     "pack_root_track",
+    "rollback_assembly",
     "skeleton_spec",
     "validate_package",
 ]
@@ -232,6 +233,14 @@ class AssembleResult:
     package_path: Path
     track_paths: tuple[Path, ...]
     warnings: tuple[str, ...] = ()
+    #: **回滚账本**（本次动过的每个文件 + 它**替换前**的字节）。
+    #:
+    #: ⚠️ **为什么把它交出去**（审计 **BW4** · **P3**）：组包与「状态位推进」是**两件事**
+    #:   → 状态位推进要用**条件更新**（CAS）→ CAS 失败 = 状态**已被别人改过**
+    #:   → 此时**必须回滚本次写过的文件**（否则目录里留下「新 .bin + 旧 package.json」
+    #:   → 按 §3.3 的**轨长校验**这条素材**读不出来**）。
+    #: → **复用这里的回滚机制**（`rollback_assembly`）→ **不另写一份**。
+    touched: tuple[tuple[Path, bytes | None], ...] = ()
 
 
 def skeleton_spec() -> dict[str, object]:
@@ -492,6 +501,7 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
         package_path=package_path,
         track_paths=tuple(track_paths),
         warnings=tuple(warnings),
+        touched=tuple(touched),
     )
 
 
@@ -623,6 +633,26 @@ def _rollback_written(
         except OSError as exc:
             problems.append(f"{path}：{exc}")
     return problems
+
+
+def rollback_assembly(
+    touched: Sequence[tuple[Path, bytes | None]],
+    *,
+    tmp_dir: Path,
+) -> list[str]:
+    """**回滚一次组包写盘**（**公开入口** · 审计 **BW4** · **P3**）。
+
+    ⚠️ **为什么要有它**：组包写盘与「状态位推进」是**两件事** → 状态位推进要用
+      **条件更新**（CAS）→ CAS 失败（状态**已被别人改过**）时，必须把**本次写过的文件**
+      恢复回去 → 否则目录里留下「新 .bin + 旧 package.json」→ 按 §3.3 的**轨长校验**
+      这条素材**读不出来**（一条本来可用的素材变成废品，且**不报错**）。
+    → 这里**复用** {@link _rollback_written}（**不另写一份回滚**）。
+
+    :param touched: （文件 · 替换前的字节；`None` = 原来没有这个文件）
+    :param tmp_dir: 专用临时目录（回滚的原子写也落这里）
+    :returns: 恢复失败的描述列表（**空列表 = 全部恢复成功**）
+    """
+    return _rollback_written(touched, tmp_dir=tmp_dir)
 
 
 def _finite(value: float) -> float:

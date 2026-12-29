@@ -21,6 +21,10 @@ __all__ = [
     "AnnotationPatchIn",
     "BatchTakedown",
     "ContentKindOut",
+    "FormationFacingPointIn",
+    "FormationMemberEditIn",
+    "FormationRootEditIn",
+    "FormationRootPointIn",
     "Health",
     "ImportFieldOut",
     "ImportRequest",
@@ -31,6 +35,7 @@ __all__ = [
     "JobProgressUpdate",
     "JobRetryRequest",
     "JobStatusRulesOut",
+    "MaterialContentKindUpdate",
     "MaterialOut",
     "MaterialRegister",
     "MaterialStatusUpdate",
@@ -322,6 +327,19 @@ class MaterialStatusUpdate(BaseModel):
     status: MaterialStatusName
 
 
+class MaterialContentKindUpdate(BaseModel):
+    """**补录素材内容类型**的请求体（审计 **BW3** · **P3**）。
+
+    ⚠️ **取值机用 `Literal` 表达** → **非法值当场 422**（进不来）
+    （它从 `stages.CONTENT_KINDS` 派生 → **逐字取自 schema 生成物** · 审计 **BV1**）。
+
+    ⚠️ **只带这一个字段**：这个端点**只改那一列**（外加 `updated_at`）
+    → **不许**顺带改别的（顺手改别的 = 一次请求改两件事 → 说不清是哪一件改坏的）。
+    """
+
+    content_kind: ContentKindName
+
+
 class AnnotationPatchIn(BaseModel):
     """**写回标注**的请求体（实施计划 **T23** · 标注台）。
 
@@ -376,6 +394,48 @@ class MotionBatchIn(BaseModel):
     # ⚠️ **不写 `min_length=1`**：空批次要**走到落盘层**去拿**机器可读的拒因码**
     # （`motion_batch_empty`）→ FastAPI 的 422 只会给一条**没有码**的校验错误。
     members: list[MotionBatchMemberIn] = Field(default_factory=list)
+    facing_overrides: list[dict[str, Any]] | None = None
+
+
+class FormationRootPointIn(BaseModel):
+    """**走位的一个帧**（队形图拖拽 → 落库）。
+
+    ⚠️ **帧号 = 全局帧号**（`AGENTS.md` §3.3）；越界 → 后端 **400 + 拒因码**。
+    """
+
+    frame: int = Field(ge=0)
+    x: float
+    z: float
+
+
+class FormationRootEditIn(BaseModel):
+    """**走位编辑**的请求体（实施计划 **T25** · 队形图拖拽）。
+
+    ⚠️ **逐帧的值由前端算好**（关键点之间的折线插值只有**一份实现**
+    —— 共享层的 `sampleFormationTrack`）→ 后端**只写**、**不另算一套**。
+    """
+
+    points: list[FormationRootPointIn] = Field(default_factory=list)
+
+
+class FormationFacingPointIn(BaseModel):
+    """**朝向的一个帧**（队形图拖箭头 → 落库）。
+
+    ⚠️ **朝向落成 8 点整数档**（计划 §9.4）→ 写进来的是**扇区中心角**。
+    """
+
+    frame: int = Field(ge=0)
+    facing: float
+
+
+class FormationMemberEditIn(BaseModel):
+    """**成员位置 / 朝向编辑**的请求体（实施计划 **T25**）。
+
+    ⚠️ **登记与数据同一个请求**（审计 **BU3**）→ `facing_overrides` 随请求一起落盘
+    → 数据改了、登记没改 → 不变式 ⑧ **假红** → 现在**不会分叉**。
+    """
+
+    facing: list[FormationFacingPointIn] = Field(default_factory=list)
     facing_overrides: list[dict[str, Any]] | None = None
 
 

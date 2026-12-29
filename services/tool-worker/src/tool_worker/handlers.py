@@ -32,6 +32,7 @@ from pipeline.assemble import (
     PackageSpec,
     assemble_package,
     assert_material_artifacts,
+    rollback_assembly,
 )
 from pipeline.audio import extract_audio
 from pipeline.beats import build_beat_grid, read_beat_job, write_beat_job
@@ -52,7 +53,13 @@ from pipeline.transform import compute_hip_height, compute_scale, to_world
 from tool_api import db, repository
 from tool_api.stages import CONTENT_KINDS, assert_material_status_transition
 
-from .contracts import JobContext, StageHandler, StageInputMissingError, StageNotImplementedError
+from .contracts import (
+    JobContext,
+    StageConflictError,
+    StageHandler,
+    StageInputMissingError,
+    StageNotImplementedError,
+)
 
 __all__ = [
     "DEFAULT_MEMBER_ID",
@@ -408,6 +415,9 @@ def handle_assemble(context: JobContext) -> None:
     # → 旧写法「先落盘、后推进状态位」→ 状态位不可迁移时**包已经写好了**
     # → **包被改写、状态未动、作业报失败**（三者各说各话）。
     # → 现在**不可迁移 → 明确失败、且一个字节都不写**。
+    #
+    # ⚠️ **这条校验只负责「给一句好懂的报错」**（审计 **BW4** · **P3**）：
+    #   **权威守卫是下面的条件更新（CAS）** → 「读完再写」中间隔着整段落盘 = **TOCTOU**。
     with db.session(context.db_path) as conn:
         current_before = repository.get_material(conn, material_id)
     if current_before is None:
@@ -431,16 +441,31 @@ def handle_assemble(context: JobContext) -> None:
                 message=warning,
                 now=context.now,
             )
-        current = repository.get_material(conn, material_id)
-        if current is not None and str(current["status"]) != "reviewed":
-            # ⚠️ **走既有状态机**（跳级 / 回退 / 复活**一律被拒** · 审计 BM1）。
-            repository.set_material_status(
-                conn,
-                material_id,
-                "reviewed",
-                context.now,
-                workspace=context.workspace,
-            )
+
+    # ⚠️ **状态推进 = 条件更新（CAS）**（审计 **BW4** · **P3**）：
+    # → 旧写法「落盘后**另读一次**状态再写」= **TOCTOU** → 并发窗口内状态被别人改掉
+    #   → **BV4 的原病灶仍可复现**（包已写 · 状态未动 · 作业报失败）。
+    # → 现在写成**一条带条件的 UPDATE**（`WHERE id = ? AND status = <期望值>`）
+    # → **受影响行数为 0** = 状态**已被别人改过** → **明确失败**
+    #   + **回滚本次写过的文件**（**复用组包那套回滚机制** → 不留新旧混合的目录）。
+    with db.session(context.db_path) as conn:
+        advanced = repository.compare_and_set_material_status(
+            conn,
+            material_id,
+            expected_status=current_status,
+            new_status="reviewed",
+            now=context.now,
+        )
+    if not advanced:
+        problems = rollback_assembly(result.touched, tmp_dir=context.workspace.tmp_root)
+        note = (
+            "组包写完，但**素材状态位已被别人改过**"
+            f"（期望 {current_status!r}）→ **已回滚本次写过的文件**"
+            "（目录回到失败前的状态：新旧混合的不一致目录**不会**留下 · 审计 BW4）"
+        )
+        if problems:
+            note += f"；⚠️ **回滚不完整** → {problems}（需要人工核对）"
+        raise StageConflictError(note)
 
 
 def _song_block(material: Mapping[str, Any]) -> dict[str, Any]:

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import sqlite3
 from datetime import UTC
@@ -29,13 +30,15 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pipeline.ingest import STAGE_ROTATION_PRESETS
 from pipeline.store import InvalidIdentifierError, NonAsciiFilenameError, Workspace
 
-from . import annotation_write, db, editor, motion_write, repository
+from . import annotation_write, db, editor, formation_write, motion_write, repository
 from .clock import Clock, SystemClock, iso_timestamp
 from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
     AnnotationPatchIn,
     BatchTakedown,
     ContentKindOut,
+    FormationMemberEditIn,
+    FormationRootEditIn,
     Health,
     ImportFieldOut,
     ImportRequest,
@@ -46,6 +49,7 @@ from .models import (
     JobProgressUpdate,
     JobRetryRequest,
     JobStatusRulesOut,
+    MaterialContentKindUpdate,
     MaterialOut,
     MaterialRegister,
     MaterialStatusUpdate,
@@ -81,10 +85,16 @@ from .stages import (
     resolve_source_kind,
 )
 
-__all__ = ["API_VERSION", "create_app", "run"]
+__all__ = ["API_VERSION", "CONTENT_KIND_INVALID_REASON", "create_app", "run"]
 
 #: **API 版本**（工具端自己的版本号；**与素材包的 `schema_version` 无关**）。
 API_VERSION: str = "0.1.0"
+
+#: **内容类型非法**的拒因码（**422** · 审计 **BW3** · **P3**）。
+#:
+#: ⚠️ **不是 409 族**：它是「**你写错了**」（取值机外）→ 走 **422**，
+#:   不进 `CONFLICT_REASON_CATEGORIES`（那一族全是 **409** 的冲突码）。
+CONTENT_KIND_INVALID_REASON: str = "material_content_kind_invalid"
 
 
 class ConflictError(HTTPException):
@@ -934,6 +944,164 @@ def create_app(
                 )
         except Exception as exc:
             raise _http_error(exc) from exc
+
+    @app.patch("/api/materials/{material_id}/content-kind", response_model=MaterialOut)
+    def set_material_content_kind(
+        material_id: str, body: MaterialContentKindUpdate, request: Request
+    ) -> dict[str, Any]:
+        """**补录素材内容类型**（**只改这一列** · 审计 **BW3** · **P3**）。
+
+        ⚠️ **为什么要有这个入口**：旧库的行**没有** `content_kind` 真值 → 组包**明确报错**
+        （审计 **BV1**）→ 但**诚实报错 ≠ 可修复**（没有补录的路 → 旧素材的**权属记录**
+        永久补不回来 · `AGENTS.md` §5 规则 4「今天不记两年后补不上」）。
+
+        ⚠️ **取值机逐字取自 schema 生成物**（`stages.CONTENT_KINDS` → `ContentKindName`）
+        → **非法值当场 422**（进不来）。
+
+        ⚠️ **只改这一列**（外加 `updated_at`）→ **不许**顺带改别的。
+
+        ⚠️ **包已组好且内容类型不同 → 409**：包里的 `source.kind` 是**已经落盘的权属记录**
+        → 改了库里的登记真值却不同步包 → **两处各说各话、且不报错**
+        → 现在**当场拒**（要改就**重新组包**）。
+
+        :param material_id: 素材 id
+        :param body: 请求体（**只有** `content_kind`）
+        :param request: 请求
+        :returns: 更新后的素材行
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=editor.READ_REASON_MATERIAL_NOT_FOUND,
+                )
+        # ⚠️ **包在位 → 核对包内的 `source.kind`**（不许让包与登记真值分叉）。
+        try:
+            raw = editor.read_package_bytes(current_settings.workspace_root, material_id)
+        except editor.EditorReadError:
+            raw = None
+        if raw is not None:
+            try:
+                package = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ReasonedError(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    f"素材 {material_id} 的素材包读不出：{exc}",
+                    reason=editor.READ_REASON_PACKAGE_INVALID,
+                ) from exc
+            source = package.get("source") if isinstance(package, dict) else None
+            current_kind = source.get("kind") if isinstance(source, dict) else None
+            if current_kind != body.content_kind:
+                raise ReasonedError(
+                    status.HTTP_409_CONFLICT,
+                    f"素材 {material_id} 已经组过包（包内 source.kind = {current_kind!r}）"
+                    f"→ 改成 {body.content_kind!r} 会让**包与登记真值分叉**"
+                    "（两处各说各话、且不报错）→ 请**重新组包**",
+                    reason=CONFLICT_REASON_MATERIAL_STATE_CONFLICT,
+                )
+        with db.session(current_settings.db_path) as conn:
+            try:
+                return repository.set_material_content_kind(
+                    conn, material_id, body.content_kind, _now(request)
+                )
+            except ValueError as exc:
+                raise ReasonedError(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    str(exc),
+                    reason=CONTENT_KIND_INVALID_REASON,
+                ) from exc
+
+    @app.patch("/api/materials/{material_id}/members/{member_id}/root")
+    def patch_material_member_root(
+        material_id: str, member_id: str, body: FormationRootEditIn, request: Request
+    ) -> dict[str, Any]:
+        """**写回某成员的走位**（实施计划 **T25** · 队形图拖拽的落库通道）。
+
+        ⚠️ **落盘复用 `motion_write` 那一条路径**（原子写 + 回滚 + 长度校验）。
+        ⚠️ **帧号 = 全局帧号**（`AGENTS.md` §3.3）→ 越界 **400 + 拒因码**。
+        ⚠️ **`kind == "full"` 的成员** → **平移该帧全部关节的水平分量**
+        （= 「`hips` 的水平投影」那一条路 → 不会出现「只有髋部被搬过去」）。
+
+        :param material_id: 素材 id
+        :param member_id: 成员 id
+        :param body: 请求体（逐帧的走位）
+        :param request: 请求
+        :returns: 写回结果
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=editor.READ_REASON_MATERIAL_NOT_FOUND,
+                )
+        frames = [{"frame": point.frame, "x": point.x, "z": point.z} for point in body.points]
+        try:
+            result = formation_write.write_member_root(
+                current_settings.workspace_root,
+                material_id,
+                member_id,
+                frames,
+            )
+        except motion_write.MotionWriteError as exc:
+            raise ReasonedError(exc.status_code, exc.detail, reason=exc.reason) from exc
+        # ⚠️ **刷新 `materials.updated_at`**（审计 **BU5 · P3**）：素材被编辑过。
+        with db.session(current_settings.db_path) as conn:
+            material = repository.touch_material(conn, material_id, _now(request))
+        return {
+            "member_id": result.member_id,
+            "data": result.data,
+            "bytes": result.bytes,
+            "frames": result.frames,
+            "updated_at": material["updated_at"],
+        }
+
+    @app.patch("/api/materials/{material_id}/members/{member_id}")
+    def patch_material_member(
+        material_id: str, member_id: str, body: FormationMemberEditIn, request: Request
+    ) -> dict[str, Any]:
+        """**写回某成员的朝向**（实施计划 **T25** · 拖朝向箭头 → 8 点整数档）。
+
+        ⚠️ **登记与数据同一个请求**（审计 **BU3**）→ `facing_overrides` 随请求落盘
+        → 数据改了、登记没改 → 不变式 ⑧ **假红** → 现在**不会分叉**。
+
+        :param material_id: 素材 id
+        :param member_id: 成员 id
+        :param body: 请求体（逐帧的朝向 + 可选的登记）
+        :param request: 请求
+        :returns: 写回结果
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=editor.READ_REASON_MATERIAL_NOT_FOUND,
+                )
+        frames = [{"frame": point.frame, "facing": point.facing} for point in body.facing]
+        try:
+            result = formation_write.write_member_facing(
+                current_settings.workspace_root,
+                material_id,
+                member_id,
+                frames,
+                facing_overrides=body.facing_overrides,
+            )
+        except motion_write.MotionWriteError as exc:
+            raise ReasonedError(exc.status_code, exc.detail, reason=exc.reason) from exc
+        # ⚠️ **刷新 `materials.updated_at`**（审计 **BU5 · P3**）。
+        with db.session(current_settings.db_path) as conn:
+            material = repository.touch_material(conn, material_id, _now(request))
+        return {
+            "member_id": result.member_id,
+            "data": result.data,
+            "bytes": result.bytes,
+            "frames": result.frames,
+            "facing_overrides": result.facing_overrides,
+            "package_updated": result.package_updated,
+            "updated_at": material["updated_at"],
+        }
 
     # ── 需求 ────────────────────────────────────────────────────────────
     @app.get("/api/requests", response_model=list[RequestOut])

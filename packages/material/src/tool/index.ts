@@ -8,10 +8,11 @@
  *   / 写死的色值与线宽。
  * ⚠️ **运行期依赖 ⊆ `{three, ajv, ajv-formats}`**（门禁 ⑯ 的可达图**含本目录**）。
  *
- * **本目录的三个模块**：
+ * **本目录的四个模块**：
  * · `buffer-track.ts` —— 缓冲支撑的轨道视图（让 core 的原语作用在**一份拷贝**上）；
  * · `motion-ops.ts` —— 左右对调 / 批量翻转 / 8 点覆盖 / 关节修正（**纯函数**）；
- * · `joint-handle.ts` —— 关节手柄 overlay（命中测试 / 拖拽回调）。
+ * · `joint-handle.ts` —— 关节手柄 overlay（命中测试 / 拖拽回调）；
+ * · `formation-edit.ts` —— **队形编辑**（T25：关键点模型 / 拖拽落库 / 8 点整数档）。
  */
 export {
   BufferFullTrack,
@@ -37,3 +38,13 @@ export {
   type JointHandleOverlayOptions,
   type JointHandleScreenPosition,
 } from './joint-handle.js';
+export {
+  FORMATION_KEY_POINT_FRAME_STEP,
+  applyFormationFacingEdit,
+  applyFormationRootEdit,
+  buildFormationRootTrack,
+  formationFacingPointAngle,
+  formationFacingPointIndex,
+  formationFramesFromKeyPoints,
+  upsertFormationKeyPoint,
+} from './formation-edit.js';

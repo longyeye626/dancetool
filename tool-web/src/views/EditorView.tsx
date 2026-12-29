@@ -11,10 +11,23 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Material, Vec3 } from '@material/material/core/model';
+import {
+  createViewState,
+  resolveFormationPresentation,
+  resolvePresentation,
+  type FormationKeyPoint,
+  type FormationMember,
+  type FormationRootTrack,
+} from '@material/material/player';
 
-import { ApiError } from '../api/client';
+import { ApiError, patchMaterialMemberFacing, patchMaterialMemberRoot } from '../api/client';
 import { collectCandidates } from '../editor/candidates';
-import { collectFormationPoints } from '../editor/formation-model';
+import {
+  applyFormationCommitToKeyPoints,
+  formationAffectedFrames,
+  formationFramesForCommit,
+  type FormationDragCommit,
+} from '../editor/formation-edit';
 import { frameRangeOfGroup, groupAt } from '../editor/motion-edit';
 import { buildEditorTimeline, loadEditorMaterial, readFormationEntries } from '../editor/material-source';
 import { resolveShortcut, type ShortcutAction } from '../editor/shortcuts';
@@ -130,12 +143,93 @@ export function EditorView({ materialId, onClose }: Props) {
     [material],
   );
 
-  const formation = useMemo(
-    () =>
-      material === null || session === null
-        ? []
-        : collectFormationPoints(readFormationEntries(material, currentFrame)),
-    [material, currentFrame],
+  // ⚠️ **队形图的关键点**（人工队形标注 = v1 的正式产能环节 · 计划 §9.4）：
+  //   每个成员一份**稀疏**的关键点列表 → 中间**线性插值**（折线，不是曲线）。
+  const [formationKeyPoints, setFormationKeyPoints] = useState<
+    Record<string, readonly FormationKeyPoint[]>
+  >({});
+
+  /** **队形图的呈现参数**（颜色 / 线宽 / 字号**全部**来自共享层的解析结果）。 */
+  const formationPresentation = useMemo(
+    () => resolveFormationPresentation(resolvePresentation(createViewState({}), 'high')),
+    [],
+  );
+
+  /** **队形图的成员**（身份来自包内 `choreo.tracks[]`）。 */
+  const formationMembers = useMemo<readonly FormationMember[]>(() => {
+    if (material === null) return [];
+    return material.tracks.map((track) => ({ memberId: track.memberId }));
+  }, [material]);
+
+  /** **队形图的走位轨**（有关键点用关键点；没有就用**当前帧**的走位）。 */
+  const formationRootTracks = useMemo<readonly FormationRootTrack[]>(() => {
+    if (material === null || session === null) return [];
+    const time = timeOfFrame(currentFrame, material.choreo.fps);
+    return formationMembers.map((member) => {
+      const points = formationKeyPoints[member.memberId];
+      if (points !== undefined && points.length > 0) {
+        return { memberId: member.memberId, points };
+      }
+      const entry = readFormationEntries(material, currentFrame).find(
+        (item) => item.memberId === member.memberId,
+      );
+      if (entry === undefined) return { memberId: member.memberId, points: [] };
+      return {
+        memberId: member.memberId,
+        points: [{ time, x: entry.x, z: entry.z, facing: 0 }],
+      };
+    });
+  }, [material, session, currentFrame, formationMembers, formationKeyPoints]);
+
+  /** **队形变化点**（包内 `annotations.formation_events`）。 */
+  const formationEvents = useMemo(() => {
+    if (material === null) return [];
+    return (material.choreo.formation_events ?? []).map((event) => ({
+      time: event.t,
+      ...(event.note === undefined ? {} : { note: event.note }),
+    }));
+  }, [material]);
+
+  /**
+   * **队形编辑提交**（**松手才走到这里** · 计划 §7.9）。
+   *
+   * ⚠️ **逐帧的值由前端算好**（折线插值只有**一份实现** —— 共享层）
+   *   → 后端**只写**、不另算一套。
+   */
+  const onFormationCommit = useCallback(
+    (commit: FormationDragCommit): void => {
+      if (material === null) return;
+      const fps = material.choreo.fps;
+      const frameCount = material.choreo.frame_count;
+      const points = applyFormationCommitToKeyPoints(
+        formationKeyPoints[commit.memberId] ?? [],
+        commit,
+      );
+      setFormationKeyPoints((current) => ({ ...current, [commit.memberId]: points }));
+      const range = formationAffectedFrames(points, commit.time, fps, frameCount);
+      const frames = formationFramesForCommit(points, range.startFrame, range.endFrame, fps);
+      void (async () => {
+        try {
+          if (commit.kind === 'position') {
+            await patchMaterialMemberRoot(
+              materialId,
+              commit.memberId,
+              frames.map((frame) => ({ frame: frame.frame, x: frame.x, z: frame.z })),
+            );
+          } else {
+            await patchMaterialMemberFacing(
+              materialId,
+              commit.memberId,
+              frames.map((frame) => ({ frame: frame.frame, facing: frame.facing })),
+            );
+          }
+          await reload();
+        } catch (cause) {
+          setError(describeEditorError(cause));
+        }
+      })();
+    },
+    [material, materialId, formationKeyPoints, reload],
   );
 
   const candidates = useMemo(() => collectCandidates(), []);
@@ -287,7 +381,14 @@ export function EditorView({ materialId, onClose }: Props) {
           <PlayerPane containerRef={containerRef} />
         </div>
         <div className="editor__slot editor__slot--formation">
-          <FormationPane points={formation} />
+          <FormationPane
+            members={formationMembers}
+            rootTracks={formationRootTracks}
+            formationEvents={formationEvents}
+            time={playheadTime}
+            presentation={formationPresentation}
+            onCommit={onFormationCommit}
+          />
         </div>
       </div>
       <CandidateDrawer

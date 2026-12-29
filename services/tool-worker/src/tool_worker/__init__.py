@@ -9,6 +9,7 @@ from __future__ import annotations
 from .contracts import (
     JobContext,
     JobOutcome,
+    StageConflictError,
     StageHandler,
     StageInputMissingError,
     StageNotImplementedError,
@@ -23,6 +24,7 @@ __all__ = [
     "QUEUE_STEPS",
     "JobContext",
     "JobOutcome",
+    "StageConflictError",
     "StageHandler",
     "StageInputMissingError",
     "StageNotImplementedError",

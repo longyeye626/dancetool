@@ -24668,3 +24668,119 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 - **工作树纪律**：变异实验**全部**备份式还原 + sha256 逐字节校验 · **全程未用** `git checkout -- .` · 变异后清 `__pycache__` · 收尾 `git status --short --untracked-files=all` → **空**；
 - **本轮**只写 `AUDIT.md`（三段 · **只追加**）与**计划头部的一行指针** · **只 commit、未 push**；
 - **未做**：未改任何实现代码 · 未改 `实施方案.md` · 未碰受保护路径 · 未发布。
+## 7BZ 实施方**闭环台账**（第七十五轮整改批 · 编号段 `BX` · BW1 ~ BW4 + T25 · 2026-12-29）
+
+### 7BZ.1 范围 · 纪律
+
+- **范围**：清第七十四轮实施审计（`AUDIT.md` **§0.94 / §7BY / 附录 ZBE** · 编号段 `BW`）新开的 **BW1 ~ BW4**（**四条 P3**）**外加 T25**（俯视队形图）；
+- ⚠️ **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/fixtures/**` **未动** · `services/pipeline/src/pipeline/generated/**` **未重生成** · `schema_version` 仍为 **1** · `uv.lock` / `pnpm-lock.yaml` **未动** · **未新增依赖** → **`AGENTS.md` 一字未动**（红线 R1 ~ R21 与 §3 数据契约零变化 → **§11 第 2 步不触发**）；
+- **§11 三步顺序**：**先 `实施方案.md`**（§5.4 的列清单 + §13.25 登记 · 第 1 步 ✓）**→ 再 `AGENTS.md`**（第 2 步 **不触发**）**→ 最后代码**（第 3 步 ✓）；
+- **本批只做**：BW1 ~ BW4 + T25 —— **不扩项** · **不改红线** · **不改数据契约** · **不发布**。
+
+### 7BZ.2 上一轮（第七十四轮）的 **BW1 ~ BW4** —— 逐条状态
+
+| 编号 | 级别 | 触发条件 | 本批的整改落点 | 状态 |
+|---|---|---|---|---|
+| **BW1** | P3 | 照附录 ZBB.4 的「行尾」行去核对 `AUDIT.md` 的行尾计数 | **订正行**（**只追加** · **不改 ZBB / ZBD 原文**）→ 见 **7BZ.4** 与 **ZBF.4** | ✅ **已清** |
+| **BW2** | P3 | 照 `实施方案.md` §5.4 的 `materials` 列清单理解表结构 | §5.4 的列清单**补上 `content_kind` 与 `stage_rotation`** → 并补一段**列定义与 CHECK 口径**（取值机 = schema 生成物 · **由人登记** · 不许推导） | ✅ **已清** |
+| **BW3** | P3 | 手上有**旧库**（缺 `content_kind` 的行） | 新增 `PATCH /api/materials/{id}/content-kind`（**只改那一列** · 取值机校验 · 刷新 `updated_at`）→ 前端**素材库**给出补录入口（取值机**从后端取**） | ✅ **已清** |
+| **BW4** | P3 | 组包期间**并发**改素材状态 | 落盘 + 状态推进做成**一致的一步**：**条件更新（CAS）** `UPDATE … WHERE id = ? AND status = <期望>` → **受影响行数 0** = 状态**已被别人改过** → **明确失败 + 回滚本次写过的文件**（**复用**组包那套回滚机制 → 不另写一份） | ✅ **已清** |
+
+### 7BZ.3 本批**新增**（T25 · 俯视队形图）
+
+| 位置 | 落点 | 关键口径 |
+|---|---|---|
+| 共享层 | `packages/material/src/player/formation-view.ts` | **唯一的 `drawFormation(ctx, { members, rootTracks, formationEvents, time, presentation })`**（R10 · 一份实现 · 三个消费者） |
+| 共享层 | 同上 · **方向钉死** | `+Z`（舞台前方）→ 图**下方** · `+X`（角色左手）→ 图**右侧** · **非镜像** → **1 点正下 / 3 点正左 / 5 点正上 / 7 点正右**；**y 轴翻转已施加**（像素 y 向下 vs 舞台 z 向前） |
+| 共享层 | 同上 · **8 点** | **只走 core 的原语**（`facingIndex` / `FACING_8_LABELS`）→ 本文件**不手抄角度表** |
+| 共享层 | `resolveFormationPresentation()` | 颜色 / 线宽 / 字号**全部来自 presentation** → 共享层**不写死** |
+| 编辑层 | `packages/material/src/tool/formation-edit.ts` | **关键点模型** + **折线**（线性插值）· 朝向**落 8 点整数档**（扇区中心角）· 复用 T24 的 `setRootInTrack` / `overrideFacingPointInTrack` |
+| 后端 | `services/tool-api/src/tool_api/formation_write.py` + 两个端点 | 落盘**复用 `motion_write.write_motion_batch`**（原子写 + 回滚 + 长度校验）· **登记与数据同一个请求** |
+| 前端 | `tool-web/src/panes/FormationPane.tsx` + `tool-web/src/editor/formation-edit.ts` | **松手才提交**（`mousemove` 一个请求都不许发）· 与 3D 视图**共用同一个 `t`** · 面板明写「**不标米数**」（v1 走位是相对量） |
+
+### 7BZ.4 **BW1 的订正行**（**只追加** · **不改 ZBB / ZBD 原文**）
+
+| 项 | 实施方实测 |
+|---|---|
+| 库内 blob（`git show <sha>:AUDIT.md`） | `03f926e` → **2941476** 字节 · **CRLF 0** · **LF 23818**；`bdc6679` → **2955929** 字节 · **CRLF 0** · **LF 23933**；`4d81923` → **3026510** 字节 · **CRLF 0** · **LF 24477** |
+| 工作树口径（`core.autocrlf=true`） | **检出后**才是 CRLF → 工作树的 **CRLF 数 = 该 blob 的 LF 数**（不是「同一个数」，是**同一个数的两种口径**） |
+| ⚠️ **ZBB.4 那一格错在哪** | ZBB.4 的「行尾」行「追加后」列写「**同口径**」→ 读成 **CRLF 23818**；**实际**追加后工作树 **CRLF 23933**（那一批追加了 **115** 行）→ 「同口径」= **同一条数**（**不是** 23818） |
+| ✅ **订正** | **库内 blob 永远是纯 LF**；做「库内逐字节」比对**只能用 blob 口径**；工作树口径 = CRLF 数 = 该 blob 的 LF 数；**ZBB / ZBD 原文不改** → 订正只写在本段与 **附录 ZBF** |
+
+---
+
+## 附录 ZBF：**实施方执行记录**（第七十五轮整改批 · BW1 ~ BW4 + T25 · 2026-12-29）
+
+### ZBF.1 改动清单（**逐条落点** · **只追加**）
+
+| 条 | 落点 | 做了什么 |
+|---|---|---|
+| **BW1** | `AUDIT.md` **§7BZ.4** + **ZBF.4** | **订正行**（**只追加**）→ ZBB.4「行尾」行的「追加后」列写作「同口径」= 23818 → **实际 23933**；并写死**库内 blob 纯 LF / 工作树 CRLF** 两个口径的用法 |
+| **BW2** | `实施方案.md` **§5.4** | `materials` 列清单**补上 `content_kind` 与 `stage_rotation`** + 补一段**列定义与 CHECK 口径**（取值机 = schema 生成物 · **由人登记** · 不许推导 · **可空** → 旧库的行没有真值 → 组包明确报错） |
+| **BW3** | `services/tool-api/src/tool_api/{app,models,repository}.py` + `tool-web/src/{api/client.ts,app/MaterialLibrary.tsx}` | 新增 `PATCH /api/materials/{id}/content-kind`（**只改那一列** + `updated_at`）→ **非法值 422** → **包已组好且内容类型不同 → 409**（不许包与登记真值分叉）→ 前端**素材库**给补录入口（取值机**从后端取** → 前端**不许自带一份枚举**） |
+| **BW4** | `services/pipeline/src/pipeline/assemble.py` + `services/tool-worker/src/tool_worker/{handlers,contracts}.py` | 状态推进改成**条件更新（CAS）**：`compare_and_set_material_status(conn, id, expected_status=…, new_status=…)` → **受影响行数 0** = 已被别人改过 → **抛 `StageConflictError`** + **回滚本次写过的文件**（`AssembleResult.touched` → `rollback_assembly()` → **复用** `_rollback_written`）→ 不留「新 .bin + 旧 package.json」的**废品目录** |
+| **T25 · 共享层** | `packages/material/src/player/formation-view.ts`（**新**） + `src/player/index.ts` | 唯一的 `drawFormation` + `projectStageToFormation` / `formationFacingDirection` / `formationFacingLabel` / `sampleFormationTrack` / `resolveFormationPresentation` |
+| **T25 · 编辑层** | `packages/material/src/tool/formation-edit.ts`（**新**） + `src/tool/index.ts` | 关键点模型 / 折线摊帧 / 8 点整数档 / 复用 T24 原语 |
+| **T25 · 后端** | `services/tool-api/src/tool_api/formation_write.py`（**新**） + `app.py` | `PATCH /api/materials/{id}/members/{member_id}/root` 与 `PATCH /api/materials/{id}/members/{member_id}`（**逐帧** · **全局帧号** · 越界 **400 + 拒因码**） |
+| **T25 · 前端** | `tool-web/src/{editor/formation-edit.ts,panes/FormationPane.tsx,views/EditorView.tsx,editor/formation-model.ts}` | 拖拽 + **松手才提交** + 面板 + 素材库补录入口 |
+| **文档** | `实施方案.md` **§5.4 / §13.25** · `后台工具实施计划.md` **§6.1 / §6.3 / §9.8 / 附录 B** | §11 第 1 步（红线零变化 → 第 2 步不触发）+ 规则 5 同批同步 |
+
+### ZBF.2 门禁与测试实测（**实施方亲自跑** · 2026-12-29）
+
+| 项 | 命令 | 实测 |
+|---|---|---|
+| **门禁** | `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（退出码 0）· 跳过项：跨宿主 parity（**产品端未实现**）· 线上渲染器校验（**产品端未实现 + CDN 未配置**）→ **跳过原因已打印** |
+| **后端** | `uv run --no-sync pytest -q -rs` | **1026 passed / 5 skipped**（基线 **1003 / 5** → **+23**，**未下降**） |
+| **后端格式** | `uv run ruff format --check services scripts` | **105 files already formatted** |
+| **后端 lint** | `uv run ruff check services scripts` | **All checks passed!** |
+| **TS 类型** | `pnpm -r typecheck` | 退出码 **0**（两个包） |
+| **TS 单测** | `pnpm -r test` | `@material/material` **20 文件 / 364 例**（基线 18 / 335 → **+29**）· `tool-web` **19 文件 / 194 例**（基线 18 / 178 → **+16**）· **0 失败** |
+| **门禁基线** | `scripts/gate-baseline.json` | 已同步为 **20/364** 与 **19/194**（门禁 ③ 逐条比对 → **红**=测试被删 · **红**=基线过期） |
+| **受保护路径** | `git diff --name-status <base> HEAD -- schema packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md` | **空**（本批**未改**其中任何一项） |
+| **共享层 core** | `packages/material/src/core/**` | **一行未改** |
+
+### ZBF.3 变异实测（**8 处** · **备份式还原** + sha256 逐字节校验 · **绝不用** `git checkout -- .`）
+
+| 变异 | 锚点命中 | 实测 | 还原 |
+|---|---|---|---|
+| **M1 · y 轴翻转去掉**（`+Z` 画在上方） | **1** 次 | `packages/material/test/formation-view.test.ts` **FAILED** —— 「+Z（舞台前方）→ 画在图的**下方**」/「**负 z** → 画在图的**上方**（y 轴翻转）」/「归一化坐标：+X → px 增大、+Z → py 增大」 | sha256 **一致**（`4198fd62…`） |
+| **M2 · 方向写反**（`+X` 画在左侧 = 镜像） | **1** 次 | 同上文件 **FAILED** —— 「+X（角色左手）→ 画在图的**右侧**（**非镜像**）」/「-X → 画在图的**左侧**」/「归一化坐标」 | sha256 **一致**（`4198fd62…`） |
+| **M3 · 8 点箭头映射错位**（`y` 取反） | **1** 次 | 同上文件 **FAILED** —— 「1 点 → 箭头指向**正下**」/「5 点 → 箭头指向**正上**」 | sha256 **一致**（`4198fd62…`） |
+| **M4 · 去掉「松手才提交」**（`mousemove` 也产出 commit） | **1** 次 | `tool-web/test/editor-formation-edit.test.ts` **FAILED** —— 「`mousemove` **反复移动** → **一个提交都不许有**」 | sha256 **一致**（`2623c056…`） |
+| **M5 · 门禁 ⑬ 注入 `fetch(`** | — | `node scripts/check.mjs` **退出码 1**（门禁 ⑬ **红** · 报 `file:line`） | sha256 **一致** |
+| **M6 · 门禁 ⑬ 注入 `localStorage`** | — | 同上 **退出码 1**（门禁 ⑬ **红**） | sha256 **一致** |
+| **M7 · 门禁 ⑬ 注入 `Math.random()`** | — | 同上 **退出码 1**（门禁 ⑬ **红**） | sha256 **一致** |
+| **M8 · 门禁 ⑬ 注入 `performance.now()`** | — | 同上 **退出码 1**（门禁 ⑬ **红**） | sha256 **一致** |
+
+> 📌 **M1 ~ M4 是主会话**在本批收尾时**独立复跑**的（**不采信实施棒的自报**）→ 四条**全部当场红**、且**红的正是目标判据**（不是别的用例连带变红）→ 计划 §9.8 的登记属实。
+> 📌 **M5 ~ M8 的注入体**：`node scripts/check.mjs` 对 `packages/material/src/player/formation-view.ts` **有牙**（四类红线禁止项**四次全红**并报出 `file:line`）→ 门禁 ⑬ **对新增的共享层文件同样生效**。
+
+### ZBF.4 `AUDIT.md` 字节级校验（**只追加**）
+
+| 项 | 实测 |
+|---|---|
+| 追加前工作树 | **0003084560** 字节 · **CRLF 00024786** · **孤立 LF 0** · 无 BOM · **U+FFFD 2** |
+| 本批追加区 | **000014414** 字节（**0003084560** → **003098974**） |
+| 前缀关系 | **追加前**的逐字节内容**仍是**追加后文件的**前缀** → **§0.84 ~ §0.94 / §7BX ~ §7BY / 附录 ZBB ~ ZBE 逐字节未改** |
+| 行尾 | 追加后**全 CRLF** · **孤立 LF 0** |
+| U+FFFD | **2** 枚（**基线既有** · 按口径**不修**）· **本批追加区 0** 枚 |
+| 段号占用 | `7BZ` / `ZBF` 各 **1** 处（追加前各 **0** 次）→ 门禁 ⑳ **通过** |
+
+### ZBF.5 未做 / 未验证（**如实登记** · **不许**装作验过）
+
+- **前端界面从未在浏览器人工看过**（**浏览器 MCP 不可用**）→ **队形图的实际观感无人眼确认**（方向靠**用例**钉死，**观感**没人看过）；
+- **组件本体无单测**（本仓**无 jsdom** 且**不新增依赖**）→ 可测的那一半已抽成纯函数，**渲染出来的组件**未测；
+- **`formation.png` 的真实导出未跑**（**导出处理器属 T27**）→ 「工具端与 `formation.png` **像素级一致**」目前**只到「同一函数、同一参数」这一层**；
+- **导出处理器未实现** → **`published` 仍不可达**；
+- **真实素材手性未验**（门禁 ⑫ **层 2** 未启用 · MediaPipe 权重缺失）→ 姿态 / 候选两格**没用真实素材跑过**；
+- **并发未用真 worker 复验**（BW4 的 CAS **有单测**，但**进程级并发**未压）；
+- **多成员 / `start_index > 0` 的真实包未在前端跑过**；
+- **「插关键点」按钮只落了数据模型**（`upsertFormationKeyPoint` + 折线摊帧）→ **界面上还没有那个按钮**（拖拽会**顺带**在当前时刻落一个关键点）；
+- **候选生成未做**（**T26**）· **`job_logs` / `job_files` 未建表**（**T20-B1**）· **长素材扫描耗时未实测**；
+- **门禁 ⑬ 不覆盖 `tool-web/*.html` 里的内联脚本**。
+
+### ZBF.6 收尾
+
+- **工作树纪律**：变异实验**全部**备份式还原 + **sha256 逐字节校验** · **全程未用** `git checkout -- .` · 收尾 `git status --short --untracked-files=all` → **空**（提交后）；
+- **本批**：`AUDIT.md`（**两段 · 只追加**）· `实施方案.md`（**§5.4 / §13.25**）· `后台工具实施计划.md`（**§6.1 / §6.3 / §9.8 / 附录 B**）· 代码（共享层 / 后端 / 前端）→ **一个提交**；
+- **未做**：未改任何**红线** · 未改**数据契约** · 未碰**受保护路径** · 未发布 · **本轮不调全局审计**。

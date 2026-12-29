@@ -11,11 +11,14 @@ import {
   cancelJob,
   createExportJob,
   listConflictReasons,
+  listContentKinds,
   listExportableMaterialStatuses,
   listJobStatuses,
   listJobs,
   listMaterials,
+  patchMaterialContentKind,
   retryJob,
+  type ContentKind,
   type Job,
   type JobStatusRules,
   type Material,
@@ -63,6 +66,9 @@ export function App() {
   });
   // ⚠️ **拒因码 → 类别 = 后端那一份**（审计 **BK3** · P3）：前端**不许**自带码表。
   const [conflictReasons, setConflictReasons] = useState<Readonly<Record<string, string>>>({});
+  // ⚠️ **素材内容类型的取值机 = 后端那一份**（审计 **BW3** · **P3**）
+  //   → 素材库里**补录入口**的下拉**从后端取** → 前端**不许自带一份枚举**。
+  const [contentKinds, setContentKinds] = useState<readonly ContentKind[]>([]);
   const [collapsed, setCollapsed] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,19 +78,21 @@ export function App() {
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
-      const [nextJobs, nextMaterials, nextExportable, nextRules, nextReasons] =
+      const [nextJobs, nextMaterials, nextExportable, nextRules, nextReasons, nextKinds] =
         await Promise.all([
           listJobs(),
           listMaterials(),
           listExportableMaterialStatuses(),
           listJobStatuses(),
           listConflictReasons(),
+          listContentKinds(),
         ]);
       setJobs(nextJobs);
       setMaterials(nextMaterials);
       setExportableStatuses(nextExportable);
       setJobStatusRules(nextRules);
       setConflictReasons(nextReasons);
+      setContentKinds(nextKinds);
     } catch (cause) {
       setError(messageOf(cause, conflictReasons));
     }
@@ -112,6 +120,21 @@ export function App() {
   const onCancel = async (job: Job): Promise<void> => {
     try {
       await cancelJob(job, jobStatusRules.cancelStatus);
+      await refresh();
+    } catch (cause) {
+      setError(messageOf(cause, conflictReasons));
+    }
+  };
+
+  /**
+   * **补录素材内容类型**（审计 **BW3** · **P3**）。
+   *
+   * ⚠️ **诚实报错 ≠ 可修复**：旧库的行**没有**真值 → 组包**明确报错**
+   *   → 现在素材库里**有一条补录的路**（**只改那一列**）。
+   */
+  const onSetContentKind = async (material: Material, contentKind: string): Promise<void> => {
+    try {
+      await patchMaterialContentKind(material.id, contentKind);
       await refresh();
     } catch (cause) {
       setError(messageOf(cause, conflictReasons));
@@ -165,6 +188,10 @@ export function App() {
       <MaterialLibrary
         materials={materials}
         exportableStatuses={exportableStatuses}
+        contentKinds={contentKinds}
+        onSetContentKind={(material, contentKind) => {
+          void onSetContentKind(material, contentKind);
+        }}
         onEdit={(material) => {
           setEditingMaterialId(material.id);
         }}

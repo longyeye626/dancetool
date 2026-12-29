@@ -93,6 +93,20 @@
   border-radius: 4px;
 }
 
+.formation__canvas {
+  display: block;
+  width: 320px;
+  height: 320px;
+  background: #000;
+  border-radius: 6px;
+  touch-action: none;
+}
+
+.field__inline {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
 .formation__members {
   list-style: none;
   margin: 0;

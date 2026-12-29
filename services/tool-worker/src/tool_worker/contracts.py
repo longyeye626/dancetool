@@ -19,6 +19,7 @@ from pipeline.store import Workspace
 __all__ = [
     "JobContext",
     "JobOutcome",
+    "StageConflictError",
     "StageHandler",
     "StageInputMissingError",
     "StageNotImplementedError",
@@ -36,6 +37,16 @@ class StageNotImplementedError(RuntimeError):
 
 class StageInputMissingError(RuntimeError):
     """**上一阶段的产物不在**（例如没跑过导入却要跑节拍）→ 明确失败。"""
+
+
+class StageConflictError(RuntimeError):
+    """**状态位已被别人改过**（并发写）→ **明确失败**（审计 **BW4** · **P3**）。
+
+    ⚠️ **为什么单独一个类型**：旧写法「先读快照校验 → 落盘 → 再读一次写状态」= **TOCTOU**
+    → 并发窗口内状态被别人改掉 → **原病灶仍可复现**（包已写 · 状态未动 · 作业报失败）。
+    → 现在状态推进是**条件更新**（CAS）→ **受影响行数为 0** = 状态**已被别人改过**
+    → 抛这一条 → 作业**明确失败** + **回滚本次写过的文件**（不留新旧混合的目录）。
+    """
 
 
 @dataclass(frozen=True)

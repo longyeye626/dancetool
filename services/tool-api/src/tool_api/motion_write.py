@@ -88,6 +88,8 @@ __all__ = [
     "MotionWriteResult",
     "decode_entry",
     "expected_motion_length",
+    "find_member_track",
+    "read_material_package",
     "write_motion_batch",
     "write_motion_bytes",
 ]
@@ -270,6 +272,28 @@ def _find_track(package: dict[str, Any], member_id: str) -> dict[str, Any]:
         f"素材包里没有成员 {member_id}（member_id 不存在）",
         status_code=404,
     )
+
+
+def read_material_package(workspace_root: Path, material_id: str) -> dict[str, Any]:
+    """读素材包并解成对象（**公开入口** · 队形编辑写回复用它）。
+
+    :param workspace_root: 工作区根目录
+    :param material_id: 素材 id
+    :returns: 包对象
+    :raises MotionWriteError: 素材 id 不合法 / 包不在位 / 包不是 JSON 对象时
+    """
+    return _read_package(workspace_root, material_id)
+
+
+def find_member_track(package: dict[str, Any], member_id: str) -> dict[str, Any]:
+    """从包里找出某成员的轨（**公开入口** · 队形编辑写回复用它）。
+
+    :param package: 包对象
+    :param member_id: 成员 id
+    :returns: 轨描述
+    :raises MotionWriteError: 包里没有这个成员 / 该轨没有 data 路径时
+    """
+    return _find_track(package, member_id)
 
 
 def _stride_of(track: dict[str, Any]) -> int:

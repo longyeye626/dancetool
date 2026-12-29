@@ -609,3 +609,118 @@ export function patchMaterialAnnotations(materialId: string, patch: unknown): Pr
 export function createExportJob(materialId: string): Promise<Job> {
   return request<Job>(`/api/materials/${materialId}/export`, { method: 'POST' });
 }
+
+/**
+ * **补录素材内容类型**（审计 **BW3** · **P3**）—— **只改那一列**。
+ *
+ * ⚠️ **为什么要有它**：旧库的行**没有** `content_kind` 真值 → 组包**明确报错**
+ *   （审计 **BV1**）→ 但**诚实报错 ≠ 可修复** → 现在**有一条补录的路**。
+ * ⚠️ **取值机从后端取**（`GET /api/content-kinds`）→ 前端**不许自带一份**。
+ *
+ * @param materialId 素材 id
+ * @param contentKind 内容类型（**必须在后端给的取值机里**）
+ * @returns 更新后的素材行
+ */
+export function patchMaterialContentKind(
+  materialId: string,
+  contentKind: string,
+): Promise<Material> {
+  return request<Material>(`/api/materials/${materialId}/content-kind`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content_kind: contentKind }),
+  });
+}
+
+/** **走位的一个帧**（队形图拖拽 → 落库）。 */
+export interface FormationRootPoint {
+  /** 全局帧号。 */
+  readonly frame: number;
+  /** 走位横坐标（**米**）。 */
+  readonly x: number;
+  /** 走位纵深坐标（**米**）。 */
+  readonly z: number;
+}
+
+/** **朝向的一个帧**（拖朝向箭头 → 8 点整数档）。 */
+export interface FormationFacingPoint {
+  /** 全局帧号。 */
+  readonly frame: number;
+  /** 朝向角（**弧度**）。 */
+  readonly facing: number;
+}
+
+/** **队形编辑写回**的结果（实施计划 **T25**）。 */
+export interface FormationMemberWriteResult {
+  /** 成员 id。 */
+  readonly member_id: string;
+  /** 写到的**包内相对路径**。 */
+  readonly data: string;
+  /** 落盘的字节数。 */
+  readonly bytes: number;
+  /** 实际写入的帧数。 */
+  readonly frames: number;
+  /** 落盘的朝向覆盖登记**条数**（带登记时才有）。 */
+  readonly facing_overrides?: number;
+  /** 这次是不是**改了 `package.json`**。 */
+  readonly package_updated?: boolean;
+  /** 素材的 `updated_at`（**写回会刷新它**）。 */
+  readonly updated_at: string;
+}
+
+/**
+ * **写回某成员的走位**（实施计划 **T25** · 队形图拖拽的落库通道）。
+ *
+ * ⚠️ **逐帧的值由前端算好**（关键点之间的**折线**只有一份实现 —— 共享层）
+ *   → 后端**只写**、**不另算一套**（两份算法迟早分叉 → 同一处拖拽做出两种结果）。
+ *
+ * @param materialId 素材 id
+ * @param memberId 成员 id
+ * @param points 逐帧的走位
+ * @returns 写回结果
+ */
+export function patchMaterialMemberRoot(
+  materialId: string,
+  memberId: string,
+  points: readonly FormationRootPoint[],
+): Promise<FormationMemberWriteResult> {
+  return request<FormationMemberWriteResult>(
+    `/api/materials/${materialId}/members/${encodeURIComponent(memberId)}/root`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ points }),
+    },
+  );
+}
+
+/**
+ * **写回某成员的朝向**（实施计划 **T25** · 拖朝向箭头）。
+ *
+ * ⚠️ **登记与数据同一个请求**（审计 **BU3**）→ `facingOverrides` 随请求提交
+ *   → 数据改了、登记没改 → 不变式 ⑧ **假红** → 现在**不会**分叉。
+ *
+ * @param materialId 素材 id
+ * @param memberId 成员 id
+ * @param facing 逐帧的朝向
+ * @param facingOverrides 新的**完整**朝向覆盖登记（不给 = 这次不登记）
+ * @returns 写回结果
+ */
+export function patchMaterialMemberFacing(
+  materialId: string,
+  memberId: string,
+  facing: readonly FormationFacingPoint[],
+  facingOverrides?: readonly FacingOverrideRecord[],
+): Promise<FormationMemberWriteResult> {
+  return request<FormationMemberWriteResult>(
+    `/api/materials/${materialId}/members/${encodeURIComponent(memberId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        facing,
+        ...(facingOverrides === undefined ? {} : { facing_overrides: facingOverrides }),
+      }),
+    },
+  );
+}
