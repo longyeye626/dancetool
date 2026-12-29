@@ -1,0 +1,8 @@
+{
+  "beats": [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4.2, 4.5],
+  "downbeats": [0, 2, 4.2],
+  "eight_counts": [
+    { "index": 1, "start": 0, "end": 4.2, "beat_start": 0, "beat_end": 7 },
+    { "index": 2, "start": 4.2, "end": 5, "beat_start": 8, "beat_end": 9 }
+  ]
+}

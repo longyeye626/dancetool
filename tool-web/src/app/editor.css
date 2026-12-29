@@ -152,6 +152,11 @@
   color: #a9c2ff;
 }
 
+/* ⚠️ **交替底色**（计划 §7.3：8 拍分组 = 交替底色 + 编号）—— 相邻两组底色相间 */
+.timeline__band--eight--alt {
+  background: #2d4062;
+}
+
 .timeline__band--section {
   background: #263a2c;
   color: #a6e0b4;
@@ -179,8 +184,15 @@
   background: #ffd79a;
 }
 
+/* ⚠️ **菱形标记**（计划 §7.3：队形变化点 = 菱形标记）—— 正方形 + 旋转 45° */
 .timeline__marker--formation {
   background: #d59bff;
+  width: 8px;
+  height: 8px;
+  top: 4px;
+  margin-left: -4px;
+  border-radius: 0;
+  transform: rotate(45deg);
 }
 
 .timeline__playhead {

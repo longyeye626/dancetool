@@ -21,9 +21,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from pipeline.assemble import validate_package
-from tool_api import Settings
+from tool_api import Settings, annotation_write
 
 #: 测试用的素材 id（**符合** id 的格式约束）。
 MATERIAL_ID = "sample_song__fancam__edit01"
@@ -428,3 +429,169 @@ def test_the_annotations_endpoint_stores_the_edited_beats_and_eight_counts(
     assert stored["beats"]["beats"] == [0.0, 0.55, 1.0, 1.5]
     assert stored["beats"]["eight_counts"][0]["end"] == 1.0
     validate_package(stored)
+
+
+#: **前端产物夹具**（**前端与后端共用同一份** → 端到端约束）。
+#: ⚠️ **谁产的**：工具端前端 `tool-web/src/editor/timeline-edit.ts` 的 `toPatch()`
+#:   （拖第 2 组首拍 = 第 8 拍 · 那一拍**是强拍**）→
+#:   `tool-web/test/editor-timeline-edit.test.ts` 断言前端产出与本文件**逐字一致**
+#:   → 本文件再把它**原样**打给真后端 → 两端被同一份钉住。
+FRONTEND_PATCH_FIXTURE: Path = Path(__file__).parent / "fixtures" / "frontend_beat_drag_patch.json"
+
+
+def _frontend_patch() -> dict[str, Any]:
+    """读**前端产物**夹具（拖拍点 → 写回后端的 patch 文档）。
+
+    :returns: patch 文档
+    """
+    return json.loads(FRONTEND_PATCH_FIXTURE.read_text(encoding="utf-8"))
+
+
+def _material_dir_entries(settings: Settings, material_id: str = MATERIAL_ID) -> list[str]:
+    """素材目录里的**文件**名清单（查临时文件有没有被清理干净）。
+
+    ⚠️ **只列文件**（不含目录）：素材登记会建一个 `license/` 目录
+    → 列目录的话断言就不该写死「只有一个文件」。
+
+    :param settings: 运行配置
+    :param material_id: 素材 id
+    :returns: 文件名清单（已排序）
+    """
+    return sorted(
+        item.name for item in _material_dir(settings, material_id).iterdir() if item.is_file()
+    )
+
+
+def test_the_annotations_endpoint_writes_the_package_atomically(
+    client: TestClient,
+    settings: Settings,
+    material_payload: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**替换那一步失败 → 原文件逐字节不变**（原子写 · 审计 **BS1 · P2**）。
+
+    ⚠️ **探针形态**：数据**已落临时文件**、**替换**这一步失败 →
+      ① 原文件**一个字节都没变**（不是半截）·
+      ② **临时文件被清理**（不许在素材目录里留半截文件）·
+      ③ 响应**带拒因码**（500 · `annotations_write_failed`）—— 不许再出现裸 500。
+
+    :param client: 测试客户端
+    :param settings: 运行配置
+    :param material_payload: 登记请求体
+    :param monkeypatch: 故障注入接缝
+    """
+    material_id = _register_material(client, material_payload)
+    path = _write_package(settings)
+    before = path.read_bytes()
+
+    def boom(source: Path, target: Path) -> None:
+        """替换失败（故障注入探针）。"""
+        raise OSError("替换失败（故障注入探针）")
+
+    monkeypatch.setattr(annotation_write, "_replace", boom)
+    response = client.patch(
+        f"/api/materials/{material_id}/annotations",
+        json={"cues": [{"t": 0.5, "type": "cue"}]},
+    )
+    assert response.status_code == 500
+    assert response.json()["reason"] == "annotations_write_failed"
+    assert path.read_bytes() == before
+    assert _material_dir_entries(settings, material_id) == ["package.json"]
+
+
+def test_the_annotations_endpoint_survives_a_half_written_package(
+    client: TestClient,
+    settings: Settings,
+    material_payload: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**写到一半失败 → 原文件逐字节不变**（审计 **BS1** 的**原探针形态**）。
+
+    ⚠️ **探针形态**：`Path.write_bytes` **写一半后抛 OSError**
+      （审计 §0.90.6 的原探针）→ 原文件**不得**被截断
+      （截断 = 该素材包**此后解析全废**）· 临时文件**必被清理** · 响应**带拒因码**。
+
+    :param client: 测试客户端
+    :param settings: 运行配置
+    :param material_payload: 登记请求体
+    :param monkeypatch: 故障注入接缝
+    """
+    material_id = _register_material(client, material_payload)
+    path = _write_package(settings)
+    before = path.read_bytes()
+
+    def boom(self: Path, data: bytes) -> int:
+        """写一半就失败（故障注入探针）。"""
+        with open(self, "wb") as handle:
+            handle.write(data[: len(data) // 2])
+        raise OSError("磁盘满了（故障注入探针）")
+
+    monkeypatch.setattr(Path, "write_bytes", boom)
+    response = client.patch(
+        f"/api/materials/{material_id}/annotations",
+        json={"cues": [{"t": 0.5, "type": "cue"}]},
+    )
+    assert response.status_code == 500
+    assert response.json()["reason"] == "annotations_write_failed"
+    assert path.read_bytes() == before
+    assert _material_dir_entries(settings, material_id) == ["package.json"]
+
+
+def test_the_annotations_endpoint_accepts_the_frontend_beat_drag_patch(
+    client: TestClient, settings: Settings, material_payload: dict[str, str]
+) -> None:
+    """**前端产物 → 真后端 200**（审计 **BS2 · P2** 的端到端）。
+
+    ⚠️ **夹具是前端产的**（前端用例断言 `toPatch()` 的输出与它**逐字一致**）
+      → 这里把它**原样**打给真后端 → 两端被同一份钉住。
+
+    :param client: 测试客户端
+    :param settings: 运行配置
+    :param material_payload: 登记请求体
+    """
+    material_id = _register_material(client, material_payload)
+    _write_package(settings)
+    response = client.patch(f"/api/materials/{material_id}/annotations", json=_frontend_patch())
+    assert response.status_code == 200, response.text
+    stored = _read_package(settings)
+    beats = stored["beats"]["beats"]
+    downbeats = stored["beats"]["downbeats"]
+    groups = stored["beats"]["eight_counts"]
+    # ⚠️ **强拍必须是拍点里的一项**（⑫ · 写入侧的 sanity check）→ 前端算对了。
+    assert all(moment in beats for moment in downbeats)
+    # ⚠️ **一组的 end = 末拍之后那一拍的时间**（schema 语义）→ 落盘的包**自洽**。
+    for group in groups:
+        boundary = group["beat_end"] + 1
+        expected = (
+            beats[boundary]
+            if boundary < len(beats)
+            else beats[group["beat_end"]] + 60 / stored["beats"]["bpm"]
+        )
+        assert group["end"] == expected
+    # ⚠️ **相邻两组的边界必须接上**（组1.end == 组2.start）→ 不许留陈旧值。
+    assert groups[0]["end"] == groups[1]["start"]
+    validate_package(stored)
+
+
+def test_the_annotations_endpoint_refuses_a_patch_whose_downbeats_drift_from_the_beats(
+    client: TestClient, settings: Settings, material_payload: dict[str, str]
+) -> None:
+    """**强拍没跟着拍点走** → 400 + 拒因码（**后端不许放松** · 审计 **BS2**）。
+
+    ⚠️ **这就是修好前端之前那一拖的产物** → 后端**当场拒**（原文件逐字节不变）
+      → 落盘的包**永远**自洽（⑫ 恒成立）。
+
+    :param client: 测试客户端
+    :param settings: 运行配置
+    :param material_payload: 登记请求体
+    """
+    material_id = _register_material(client, material_payload)
+    path = _write_package(settings)
+    before = path.read_bytes()
+    response = client.patch(
+        f"/api/materials/{material_id}/annotations",
+        json={"beats": [0.1, 0.5, 1.0, 1.5], "downbeats": [0.0, 1.0]},
+    )
+    assert response.status_code == 400
+    assert response.json()["reason"] == "annotations_inconsistent"
+    assert path.read_bytes() == before

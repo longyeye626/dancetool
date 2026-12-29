@@ -29,6 +29,7 @@ import {
   addFormationEvent,
   addSection,
   clearPointPart,
+  eightCountClassName,
   setBeatTime,
   setEightCountEdge,
   setFormationEventTime,
@@ -268,7 +269,9 @@ export function TimelinePane({
           {eightCounts.map((group, index) => (
             <span
               key={'eight-' + group.index}
-              className="timeline__band timeline__band--eight"
+              // ⚠️ **交替底色**（计划 §7.3：8 拍分组 = 交替底色 + 编号）——
+              //   相邻两组**底色相间** → 组的边界一眼可辨（审计 **BS5 · P3**）。
+              className={eightCountClassName(index)}
               style={{
                 left: percent(group.start) + '%',
                 width: Math.max(0, percent(group.end) - percent(group.start)) + '%',

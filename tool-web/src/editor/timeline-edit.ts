@@ -10,6 +10,12 @@
  * ⚠️ **改拍点时间的语义**（计划 §5.5.2 ⑥ · 附录 B **T23**）：
  *   **只改该拍时间**；所属 8 拍组的 start/end **由首末拍点时间重算**；
  *   **beat_start / beat_end 不变**（编号只增不减 · R11）。
+ * ⚠️ **强拍必须同步**（审计 **BS2 · P2**）：强拍时间 = **吸附后**的拍时间
+ *   （后端硬校验 ⑫：`downbeats ⊆ beats`）→ 拖了强拍却不同步 → 后端**必拒**
+ *   → 用户**这一拖白拖** → 所以移动拍点时**强拍一起动**。
+ * ⚠️ **相邻组也要重算**（审计 **BS3 · P2**）：一组的 `end` = `beats[beat_end + 1]`
+ *   = **下一组的首拍** → 拖下一组的首拍 → **上一组的 end 也变**
+ *   → 只重算「所属组」会留下一条**陈旧的 end** → 落盘的包**自相矛盾**且**不报错**。
  */
 import type { FacingOverrideReason, Material } from '@material/material/core/model';
 
@@ -225,6 +231,63 @@ export function recomputeEightCount(
 }
 
 /**
+ * **某一拍是否影响这个 8 拍组**（**重算范围** · 审计 **BS3 · P2**）。
+ *
+ * ⚠️ **两类**：
+ *   ① **所属组**（拍序号落在组内）—— 组首拍被拖 → 该组 `start` 变；
+ *   ② **相邻组**（`beat_end + 1 === index`）—— 它的 `end` = `beats[beat_end + 1]`
+ *      = **被拖的那一拍** → 不重算就留下一条**陈旧的 end**。
+ *
+ * @param group 组（草稿态）
+ * @param index 拍序号（= beats 的下标）
+ * @returns 受影响为 true
+ */
+export function isAffectedByBeat(group: EightCountDraft, index: number): boolean {
+  if (index >= group.beatStart && index <= group.beatEnd) return true;
+  return group.beatEnd + 1 === index;
+}
+
+/**
+ * 8 拍组的**类名**（**交替底色** · 计划 §7.3 · 审计 **BS5 · P3**）。
+ *
+ * ⚠️ **为什么抽成纯函数**：本仓**没有 jsdom** → 组件本体渲染不出来
+ *   → 「相邻两组底色相间」这条**只能**这样验（逻辑侧）
+ *   （样式本身另用**静态源码核对**）。
+ *
+ * @param index 组在草稿里的下标
+ * @returns 类名（**奇数下标**带交替底色）
+ */
+export function eightCountClassName(index: number): string {
+  return index % 2 === 1
+    ? 'timeline__band timeline__band--eight timeline__band--eight--alt'
+    : 'timeline__band timeline__band--eight';
+}
+
+/**
+ * 把被移动的拍点**同步**到强拍集合（**按拍序号**映射）。
+ *
+ * ⚠️ **为什么必须同步**（审计 **BS2 · P2**）：强拍时间 = **吸附后**的拍时间
+ *   （后端硬校验 ⑫：`downbeats ⊆ beats`）→ 拖了强拍却不同步 → 后端**必拒**
+ *   （400）→ 用户**这一拖白拖**。
+ * ⚠️ **按拍序号映射**（不是拿时间值去猜）：拍时间**唯一**（严格升序）→ 映射唯一。
+ * ⚠️ **数目守恒**：同步**只改时间**、**不增不减**强拍项。
+ *
+ * @param downbeats 强拍时间（秒）
+ * @param beats **拖之前**的拍点时间（秒）
+ * @param index 被移动的拍序号
+ * @param next 新时间（秒）
+ * @returns 同步后的强拍时间（秒）
+ */
+export function syncDownbeats(
+  downbeats: readonly number[],
+  beats: readonly number[],
+  index: number,
+  next: number,
+): number[] {
+  return downbeats.map((time) => (beats.indexOf(time) === index ? next : time));
+}
+
+/**
  * **改一拍的时间**（只改该拍 · 所属组由首末拍点时间重算 · 拍序号不变）。
  *
  * ⚠️ **拍点必须保持严格升序**（schema 契约）→ 新时间被**夹在相邻两拍之间**
@@ -252,12 +315,13 @@ export function setBeatTime(
   const next = clamp(time, Math.min(min, max), Math.max(min, max));
   if (next === current) return edits;
   beats[index] = next;
+  // ⚠️ **强拍同步**（审计 **BS2**）：被移动的那一拍**若是强拍** → 强拍时间跟着改。
+  const downbeats = syncDownbeats(edits.downbeats, edits.beats, index, next);
+  // ⚠️ **重算范围 = 所属组 ∪ 相邻组**（审计 **BS3**）：相邻组的 `end` 就是被拖的那一拍。
   const eightCounts = edits.eightCounts.map((group) =>
-    index >= group.beatStart && index <= group.beatEnd
-      ? recomputeEightCount(group, beats, edits.bpm)
-      : group,
+    isAffectedByBeat(group, index) ? recomputeEightCount(group, beats, edits.bpm) : group,
   );
-  return { ...edits, beats, eightCounts };
+  return { ...edits, beats, downbeats, eightCounts };
 }
 
 /**
@@ -518,6 +582,10 @@ export function toPatch(
       beat_start: group.beatStart,
       beat_end: group.beatEnd,
     }));
+  } else if (!sameNumbers(edits.downbeats, baseline.downbeats)) {
+    // ⚠️ **强拍单独变了也要带走**（审计 **BS2**）：否则「新增 / 删除强拍」这类改动
+    //   永远不会到达后端 → 落盘的包与界面**不是一回事**。
+    patch.downbeats = [...edits.downbeats];
   }
   if (
     !sameRecords(edits.sections, baseline.sections, (section) => [

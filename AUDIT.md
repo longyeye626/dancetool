@@ -22716,3 +22716,146 @@ Tests       2 failed | 13 passed (15)
 - 本轮在 `workspace/audit_t23/` 下生成 **11 个**后端探针文件 + **5 个**前端探针文件 + **1 个**门禁派生探针 + **若干**变异 / 校验脚本 —— 全部在 **`workspace/`（gitignore 内）** → **不入库**。
 - 前端探针每次跑完用 `Move-Item` **移出** `tool-web/test/`（**`Remove-Item` 被本地安全策略拦截**）→ 跑完后 `git status --short --untracked-files=all` → **空**。
 - **绝不用** `git checkout -- .`（每次变异后**二进制**还原 + sha256 **逐字节一致** · 实测）。
+## 7BR 实施方**闭环台账**（BS1 ~ BS6 整改批 · 2026-12-29）
+
+### 7BR.1 范围 · 纪律
+
+- **被审计对象**：审计方第七十轮结论（`AUDIT.md` **§0.90 / §7BQ / 附录 ZAW**）开出的 **BS1 ~ BS6** 六条。
+- **本批实施内容**：BS1（写盘原子化 + 拒因码）· BS2（前端同步 `downbeats`）· BS3（相邻组 `end` 重算）· BS4（计划 §7.4 段落标签枚举同步）· BS5（交替底色 + 菱形标记）· BS6（附录 B 的 `[x] T23` 复核）。
+- **只追加**：本轮对 `AUDIT.md` **只追加** `7BR` + `附录 ZAX` **两段** → `§0.90` / `7BQ` / `附录 ZAW` **及之前任何段落一字未改**（字节级校验见 **7BR.6**）。
+- **契约零变化**：`schema/material.schema.json` / `packages/material/src/**` / `packages/material/fixtures/**` / `services/pipeline/src/pipeline/generated/**` / `uv.lock` / `pnpm-lock.yaml` / `AGENTS.md` / `实施方案.md` → **受保护路径 diff 空**。
+- **红线未动** → **不需要**走 `AGENTS.md` §11 的三步（先方案 → 再红线 → 最后代码）。
+- **注入实验**：一律**备份式还原 + sha256 校验**；**绝不用** `git checkout -- .`（还原后 sha256 **逐字节一致** · 实测 · 7 条变异全部如此）。
+- **实施方不新开缺陷编号段**（BS1 ~ BS6 由审计方开出）→ 本轮**无新增缺陷编号**；`7BR` / `附录 ZAX` 是**段号占用**（全仓扫描确认空闲）。
+
+### 7BR.2 逐条闭环状态（**实施方自测** · 变异全部备份式还原）
+
+| 编号 | 审计方判定（§7BQ.2） | 实施方整改 | 实施方实测（变异） | 状态 |
+|---|---|---|---|---|
+| **BS1**〔P2〕 | 写盘**非原子**（`Path.write_bytes` 写一半 → 原 625 字节被截成 360 字节 → JSON 解析失败 → 裸 500 无拒因码） | `annotation_write.py` 改「**同目录临时文件 → `fsync` → `os.replace()`**」+ 新拒因码 `annotations_write_failed`（HTTP 500 · 结构化 `{detail, reason}`） | **m1** 去掉原子写 → **2 例红** · **m2** 去掉拒因码 → **2 例红** · **m3** 不清理临时文件 → **2 例红** | **已闭环** |
+| **BS2**〔P2〕 | 拖**强拍**必被后端 400 拒（`downbeats[0] = 0.0 不是 beats[] 中的一项`） | 前端 `setBeatTime()` **同步 `downbeats`**（**按拍序号**映射 · 数目守恒）· 后端 ⑫ **不放松** | **m4** 前端不同步强拍 → **3 例红** · 端到端实测：前端产物 → **真后端 200** + 落盘包**自洽** | **已闭环** |
+| **BS3**〔P2〕 | 8 拍组 `end` **漏重算** → 后端 200 **静默落盘自相矛盾的包** | 重算范围 = **所属组 ∪ 相邻组**（`beat_end + 1 === 被拖拍下标`） | **m5** 只重算所属组 → **2 例红** · **BS3 实际值**：拖**非强拍**（第 8 拍）→ **组1.end：4 → 4.2** | **已闭环** |
+| **BS4**〔P3〕 | 计划 §7.4 的段落标签枚举（`Verse / Pre-Chorus …`）与 schema（snake_case）不一致 | **只改计划 §7.4**（逐字一致）+ 写明「取值以 `GET /api/section-labels` 为准」· **schema / 后端未动** | 计划文本与 `material.schema.json` 的枚举**逐条比对一致** | **已闭环** |
+| **BS5**〔P3〕 | 「交替底色」「菱形标记」未实现 | `editor.css` + `TimelinePane.tsx`（交替由纯函数 `eightCountClassName()` 决定） | **m6** 去掉交替底色 → **1 例红** · **m7** 去掉菱形 → **1 例红** · 样式**未被人眼看过** | **已闭环（样式未被人眼看过）** |
+| **BS6**〔P3〕 | 附录 B `[x] T23` **勾选过早** | 复核：BS2 / BS3 真修好后**明文要求已全部达标** → **保留 `[x]`**（「未关闭任务号」行**不列 T23**）· 计划 §7.4 把**修后语义写死** | `test_plan_contract.py` 的**双向**核对（声明 == 实际未关闭集合）**通过** | **已闭环** |
+
+### 7BR.3 修后语义（**写死** · 计划 §7.4 与 §7.10 同款）
+
+- **改拍点** → **只改该拍时间**；**拍序号不变**（R11）。
+- **强拍同步**：被移动的那一拍**若是强拍** → `downbeats` 对应项**跟着改**（强拍时间 = 吸附后的拍时间 · 后端 ⑫ 恒成立）。
+- **8 拍组边界**：`start` = `beats[beat_start]` · `end` = `beats[beat_end + 1]`（网格末端 = `beats[beat_end] + 60 / bpm`）→ **所属组**与**相邻组****都重算** → 落盘的包**组1.end == 组2.start**。
+- **与 `实施方案.md` §5.5.2 ⑥ 的一处措辞差异（如实登记）**：该节末句写「下游只有这一个组受影响」，而**同一条的公式**必然牵动相邻组 → 本批按**公式**取口径；`实施方案.md` 属受保护路径 → **未改**（改动须走 `AGENTS.md` §11 三步）。
+
+### 7BR.4 测试增量（**自带反例**）
+
+| 包 | 改前 | 改后 | 新增内容 |
+|---|---|---|---|
+| 后端 `services/tool-api/tests/test_annotations_api.py` | 16 例 | **20 例** | 原子性 ×2（替换失败 / 写到一半失败）· 前端产物端到端 ×1 · 强拍漂移 400 ×1 |
+| 前端 `tool-web/test/editor-timeline-edit.test.ts` | 16 例 | **24 例** | 拖拍联动 8 例（强拍同步 / 非强拍不动 / **相邻组 `end` 重算** / 拍序号不变 / 未受影响组不动 / patch 自洽 / **前端产物 == 后端夹具** / 强拍单独变） |
+| 前端 `tool-web/test/editor-timeline-visuals.test.ts`（新） | —— | **5 例** | 交替底色（逻辑侧 + CSS 静态核对）· 菱形（`rotate(45deg)` + 正方形 + 无圆角）· 面板真的接线 |
+| 基线 `scripts/gate-baseline.json` | tool-web 15 / 138 | **tool-web 16 / 151** | material 保持 16 / 312 |
+
+- **端到端的那一钉**：前端产物与后端**共用同一份夹具** `services/tool-api/tests/fixtures/frontend_beat_drag_patch.json` → 前端用例断言 `toPatch()` 的输出与它**逐字一致** → 后端用例把它**原样**打给真端点 → 两端被同一份文件钉住。
+### 7BR.5 验收命令原始输出（**本批收尾**）
+
+```text
+[门禁] node scripts/check.mjs  ->  === 汇总：21 通过 / 2 跳过 / 0 失败 ===（门禁总数仍 17 道）
+        跳过的 2 道（原因已打印）：跨宿主 parity（产品端 web/ 未实现）/ 线上渲染器校验（web/ 未实现 + CDN_BASE_URL 未配置）
+        门禁 ⑬：宿主判定反例 23 条 · 共享层禁止项反例 31 条 · 工具端 UI 反例 34 条；门禁 ⑳ 段号占用无重名
+[pytest] uv run --no-sync pytest -q  ->  938 passed, 5 skipped, 26 warnings
+[ruff] uv run ruff format --check services scripts  ->  94 files already formatted
+[ruff] uv run ruff check services scripts  ->  All checks passed!
+[typecheck] pnpm -r typecheck  ->  tsc --noEmit -p tsconfig.json（两个包 · strict 通过）
+[vitest] pnpm -r test  ->  @material/material 16 文件 / 312 例 · tool-web 16 文件 / 151 例（全绿）
+[受保护路径] git diff --name-status <基线> HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md  ->  （空）
+[工作树] git status --short --untracked-files=all  ->  （空）
+```
+
+### 7BR.6 `AUDIT.md` 字节级校验（**只追加**）
+
+| 项 | 实测 |
+|---|---|
+| 追加前工作树 | **2829493 字节** · CRLF **22718** / 孤立 LF **0** / BOM **False** · U+FFFD **2** 枚 |
+| 追加后工作树 | **2844838 字节** · CRLF **22861** / 孤立 LF **0** / BOM **False** · U+FFFD **2** 枚 |
+| 只追加（归一化 CRLF 后前缀关系） | **True** |
+| 追加区二级标题 | **两段**：`7BR` + `附录 ZAX`（**恰好两段** · 无第三段） |
+| 段号占用 | 追加前 **351** 个带编号二级标题 · **无重名** → 追加后门禁 ⑳ **实测通过** |
+| 坏字符自查 | 追加区 U+FFFD **0** 枚 · U+26A0 **0** 枚 · U+FE0F **0** 枚（追加内容**不含**这三者 → **不引入**畸形变体选择符）· 全文件 U+FFFD 仍 **2** 枚（基线既有 · **未被修掉**、**未被新增**） |
+
+### 7BR.7 未验证项与已知留白（**如实登记** —— 不许把没验的说成验过）
+
+- **前端界面未在浏览器人工看过**（本机浏览器 MCP 不可用）→ 本批**有界面改动**（交替底色 + 菱形标记）→ 这两个效果**没人眼确认**。
+- **组件本体无单测**（本仓**无 jsdom**、**不新增依赖**）→ 可测的那一半已抽成纯函数。
+- **BS5 的判定基于 CSS 静态阅读 + 逻辑侧纯函数** → 只登记「**规则在位**」，**不声称**「界面上一定好看 / 一定对」。
+- **候选生成未实现**（属 **T26**）· **共享层 `drawFormation` 未做**（属 **T25**）· **`job_logs` 未实现**（属 **T20-B1**）· **`src/tool` 仍是空壳**（属 **T24**）。
+- **多成员 / `start_index > 0` 的真实包**未在工具端前端跑过 · **真实素材的手性**仍未验证（门禁 ⑫ **层 2 未启用**）。
+## 附录 ZAX：**实施方执行记录**（BS1 ~ BS6 整改批 · 2026-12-29）
+
+### ZAX.1 落点清单（文件 · 内容）
+
+| 文件 | 改动 |
+|---|---|
+| `services/tool-api/src/tool_api/annotation_write.py` | ① 新增拒因码 `WRITE_REASON_WRITE_FAILED`（`annotations_write_failed`）· ② 新增 `_atomic_write_bytes()`（**同目录临时文件 → 写 → `fsync` → `os.replace`** · `finally` 清理临时文件 · 目录项 best-effort 刷盘 · 权限位沿用原文件）· ③ 新增两个**故障注入接缝** `_fsync()` / `_replace()` · ④ `write_annotations()` 改走原子写 + 失败抛**带拒因码**的 `AnnotationWriteError`（HTTP 500） |
+| `tool-web/src/editor/timeline-edit.ts` | ① 新增 `syncDownbeats()`（按**拍序号**映射 · 数目守恒）· ② 新增 `isAffectedByBeat()`（**所属组 ∪ 相邻组**）· ③ 新增 `eightCountClassName()`（**交替底色** · 纯函数）· ④ `setBeatTime()` 同步 `downbeats` + 扩大重算范围 · ⑤ `toPatch()` 强拍单独变时**带走 `downbeats`** |
+| `tool-web/src/panes/TimelinePane.tsx` | 8 拍组的 className 改走 `eightCountClassName(index)`（**交替底色**） |
+| `tool-web/src/app/editor.css` | ① 新增 `.timeline__band--eight--alt`（**交替底色**）· ② `.timeline__marker--formation` 改**菱形**（正方形 + `transform: rotate(45deg)` + 无圆角） |
+| `services/tool-api/tests/test_annotations_api.py` | **16 → 20 例**（原子性 ×2 / 前端产物端到端 / 强拍漂移 400） |
+| `services/tool-api/tests/fixtures/frontend_beat_drag_patch.json`（新） | **前端产物夹具**（与前端用例共用 · 端到端的那一钉） |
+| `tool-web/test/editor-timeline-edit.test.ts` | **16 → 24 例**（拖拍联动 8 例） |
+| `tool-web/test/editor-timeline-visuals.test.ts`（新） | **5 例**（视觉规格 · 静态源码核对 + 逻辑侧） |
+| `scripts/gate-baseline.json` | tool-web `testFiles` **15 → 16** · `testCases` **138 → 151**（material 保持 16 / 312） |
+| `后台工具实施计划.md` | §7.3 视觉规格实测登记 · §7.4 段落标签枚举同步 + **BS1 / BS2 / BS3 修后语义写死** · §7.10 同款语义 · 附录 B 的 `[x] T23` 返修登记 · 头部指针行 |
+| `README.md` | 追加本批指针块（BS1 ~ BS6 处置结果 + 变异实测 + 端到端实测 + 未做项） |
+| `AUDIT.md` | **只追加** `7BR` + `附录 ZAX`（本段） |
+
+### ZAX.2 变异实测原始记录（**备份式还原 + sha256 逐字节一致**）
+
+| 编号 | 变异 | 目标 | 实测 | 还原校验 |
+|---|---|---|---|---|
+| **m1** | BS1：去掉原子写（改回直接写目标文件） | 后端原子性 | **RED**（`test_annotations_api.py` **2 failed**） | sha256 **一致** |
+| **m2** | BS1：写盘失败不带拒因码（裸异常） | 后端拒因码 | **RED**（**2 failed**） | sha256 **一致** |
+| **m3** | BS1：临时文件不清理 | 后端清理 | **RED**（**2 failed**） | sha256 **一致** |
+| **m4** | BS2：前端拖强拍不同步 `downbeats` | 前端联动 | **RED**（tool-web **3 failed**） | sha256 **一致** |
+| **m5** | BS3：只重算所属组（相邻组漏重算） | 前端联动 | **RED**（tool-web **2 failed**） | sha256 **一致** |
+| **m6** | BS5：去掉 8 拍组交替底色 | 前端视觉 | **RED**（tool-web **1 failed**） | sha256 **一致** |
+| **m7** | BS5：去掉队形点菱形（`rotate(45deg)`） | 前端视觉 | **RED**（tool-web **1 failed**） | sha256 **一致** |
+| 对照 | 未变异 | 全量 | **绿**（门禁 **21 通过 / 2 跳过 / 0 失败** · pytest **938 passed / 5 skipped** · tool-web **16 文件 / 151 例**） | —— |
+
+### ZAX.3 端到端 / 实际值实测（**原始输出**）
+
+```text
+[前端 · BS3 实际值 · 拖**非强拍**（第 8 拍 · 4.0 秒 · 不在 downbeats 里）到 4.2 秒]
+  拖前 组1.end = 4
+  拖后 组1.end = 4.2
+  拖后 组2.start = 4.2
+  拖后 downbeats = [0, 2, 4.5]      （该拍不是强拍 → 强拍一项都不动 · 数目守恒）
+
+[端到端 · 前端产物 → 真后端]
+  请求体（前端产物）: {"beats": [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4.2, 4.5], "downbeats": [0, 2, 4.2], "eight_counts": [{"index": 1, "start": 0, "end": 4.2, "beat_start": 0, "beat_end": 7}, {"index": 2, "start": 4.2, "end": 5, "beat_start": 8, "beat_end": 9}]}
+  HTTP 状态: 200
+  落盘 beats     : [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.2, 4.5]
+  落盘 downbeats : [0.0, 2.0, 4.2]
+  落盘 eight_counts: [{"index": 1, "start": 0.0, "end": 4.2, "beat_start": 0, "beat_end": 7}, {"index": 2, "start": 4.2, "end": 5.0, "beat_start": 8, "beat_end": 9}]
+  自洽检查 ① 每一项强拍都在拍点里 : True
+  自洽检查 ② 组1.end == 组2.start  : True
+  自洽检查 ③ 组1.end == beats[组1.beat_end+1] : True
+```
+
+### ZAX.4 验收命令原始输出（**本批收尾**）
+
+```text
+[门禁] node scripts/check.mjs  ->  === 汇总：21 通过 / 2 跳过 / 0 失败 ===（门禁总数仍 17 道）
+[pytest] uv run --no-sync pytest -q  ->  938 passed, 5 skipped
+[ruff] uv run ruff format --check services scripts  ->  94 files already formatted
+[ruff] uv run ruff check services scripts  ->  All checks passed!
+[typecheck] pnpm -r typecheck  ->  两包通过（strict）
+[vitest] pnpm -r test  ->  @material/material 16 文件 / 312 例 · tool-web 16 文件 / 151 例（全绿）
+[受保护路径] git diff --name-status <基线> HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md  ->  （空）
+[工作树] git status --short --untracked-files=all  ->  （空）
+```
+
+### ZAX.5 探针与临时文件清理记录
+
+- 本批在 `workspace/` 下生成过 **9 个**工装（门禁基线补丁脚本 ×1 · 变异脚本 ×1 + 变异清单 ×1 + 端到端探针 ×1 + 探针输出 ×1 + `AUDIT.md` 追加脚本 ×1 + 追加文本 ×3）—— `workspace/` **在 `.gitignore` 内** → **不入库**；另留 `workspace/probe_backup/` 下 **3 份**变异前备份。
+- 前端临时探针文件 `tool-web/test/zz-probe-bs3.test.ts` **跑完即删**（实测删除后 `git status --short --untracked-files=all` → **空**）。
+- **绝不用** `git checkout -- .`（每次变异后**二进制**还原 + sha256 **逐字节一致** · 实测 7/7）。

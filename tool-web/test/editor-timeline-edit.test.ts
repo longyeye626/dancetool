@@ -6,6 +6,10 @@
  * · 「写回只带改动过的块」= **许可型**；
  * · 「拖到相邻拍点之外 → 被夹住（不制造后端一定拒的包）」= **降级型**。
  */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -140,5 +144,108 @@ describe('写回的 patch（许可型 · 只带改动过的块）', () => {
     const patch = toPatch(addCue(DRAFT, 1.5), DRAFT);
     expect(Object.keys(patch)).toEqual(['cues']);
     expect(patch.cues?.[0]?.t).toBe(1.5);
+  });
+});
+
+/**
+ * **拖拍点的联动草稿**（10 拍 · 两个 8 拍组 · 第 8 拍 = 第 2 组的首拍）。
+ *
+ * ⚠️ **为什么单独造一份**：上面的 DRAFT 里第 2 组的拍序号（8 ~ 15）**超出**拍点长度
+ *   → 讲不了「相邻组」这条语义（BS3）→ 这里造一份**每拍都在**的。
+ */
+const DRAG_DRAFT: TimelineEdits = {
+  bpm: 120,
+  duration: 10,
+  fps: 30,
+  beats: [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5],
+  downbeats: [0, 2, 4],
+  eightCounts: [
+    { index: 1, start: 0, end: 4, beatStart: 0, beatEnd: 7 },
+    { index: 2, start: 4, end: 5, beatStart: 8, beatEnd: 9 },
+  ],
+  sections: [],
+  pointPart: null,
+  cues: [],
+  formationEvents: [],
+  facingOverrides: [],
+};
+
+/**
+ * **前端产物夹具**（**与后端共用同一份** · `services/tool-api/tests/fixtures/`）。
+ *
+ * ⚠️ **为什么共用一份**：后端用例把它**原样**打给真端点（端到端）
+ *   → 前端产出与后端契约被**同一份文件**钉住 → 两边不许各写一份。
+ */
+const FRONTEND_PATCH_FIXTURE: unknown = JSON.parse(
+  readFileSync(
+    resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '..',
+      'services',
+      'tool-api',
+      'tests',
+      'fixtures',
+      'frontend_beat_drag_patch.json',
+    ),
+    'utf8',
+  ),
+);
+
+describe('拖拍点的联动（公式型 · 审计 BS2 / BS3）', () => {
+  it('拖**强拍** → **强拍时间跟着改**（否则后端 ⑫ 必拒 · BS2）', () => {
+    const next = setBeatTime(DRAG_DRAFT, 8, 4.2);
+    expect(next.beats[8]).toBe(4.2);
+    expect(next.downbeats).toEqual([0, 2, 4.2]);
+  });
+
+  it('拖**非强拍** → **强拍一项都不动**（数目守恒 · 不许增删强拍）', () => {
+    const base: TimelineEdits = { ...DRAG_DRAFT, downbeats: [0, 2, 4.5] };
+    const next = setBeatTime(base, 8, 4.2);
+    expect(next.beats[8]).toBe(4.2);
+    expect(next.downbeats).toEqual([0, 2, 4.5]);
+    expect(next.downbeats).toHaveLength(base.downbeats.length);
+  });
+
+  it('拖**下一组的首拍** → **上一组的 end 也重算**（BS3 的反例 · 拖的是非强拍）', () => {
+    const base: TimelineEdits = { ...DRAG_DRAFT, downbeats: [0, 2, 4.5] };
+    const next = setBeatTime(base, 8, 4.2);
+    // ⚠️ **上一组的 end = 末拍之后那一拍** → 被拖的那一拍就是它的边界 → 必须跟着变。
+    expect(next.eightCounts[0]?.end).toBe(4.2);
+    expect(next.eightCounts[1]?.start).toBe(4.2);
+    // ⚠️ **不许留下陈旧的 end**（组1.end 必须等于组2.start）。
+    expect(next.eightCounts[0]?.end).toBe(next.eightCounts[1]?.start);
+  });
+
+  it('**拍序号不变**（R11 · 编号只增不减、不重排）', () => {
+    const next = setBeatTime(DRAG_DRAFT, 8, 4.2);
+    expect(next.eightCounts[0]?.beatStart).toBe(0);
+    expect(next.eightCounts[0]?.beatEnd).toBe(7);
+    expect(next.eightCounts[1]?.beatStart).toBe(8);
+    expect(next.eightCounts[1]?.beatEnd).toBe(9);
+  });
+
+  it('**没被拖到的组**一项都不动', () => {
+    const next = setBeatTime(DRAFT, 1, 0.55);
+    expect(next.eightCounts[1]).toEqual(DRAFT.eightCounts[1]);
+  });
+
+  it('写回的 patch 里 **每一项强拍都是拍点里的一项**（⑫ 恒成立）', () => {
+    const patch = toPatch(setBeatTime(DRAG_DRAFT, 8, 4.2), DRAG_DRAFT);
+    const beats = patch.beats ?? [];
+    const downbeats = patch.downbeats ?? [];
+    expect(downbeats.length).toBeGreaterThan(0);
+    expect(downbeats.every((moment) => beats.includes(moment))).toBe(true);
+  });
+
+  it('前端产物 == **后端夹具**（端到端的那一钉）', () => {
+    const patch = toPatch(setBeatTime(DRAG_DRAFT, 8, 4.2), DRAG_DRAFT);
+    expect(patch).toEqual(FRONTEND_PATCH_FIXTURE);
+  });
+
+  it('**强拍单独变了** → patch **带走 downbeats**（不许静默丢掉）', () => {
+    const patch = toPatch({ ...DRAFT, downbeats: [0, 2.5, 4] }, DRAFT);
+    expect(Object.keys(patch)).toEqual(['downbeats']);
+    expect(patch.downbeats).toEqual([0, 2.5, 4]);
   });
 });

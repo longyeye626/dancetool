@@ -25,9 +25,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import math
+import os
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, get_args
@@ -44,6 +47,7 @@ __all__ = [
     "WRITE_REASON_PACKAGE_MISSING",
     "WRITE_REASON_PACKAGE_REJECTED",
     "WRITE_REASON_UNKNOWN_FIELD",
+    "WRITE_REASON_WRITE_FAILED",
     "AnnotationWriteError",
     "merge_annotations",
     "section_labels",
@@ -62,6 +66,10 @@ WRITE_REASON_INVALID_PAYLOAD: Final[str] = "annotations_invalid_payload"
 WRITE_REASON_INCONSISTENT: Final[str] = "annotations_inconsistent"
 #: **合并后的包不满足 schema 契约** → **不落盘**。
 WRITE_REASON_PACKAGE_REJECTED: Final[str] = "annotations_package_rejected"
+#: **写盘失败**（IO 故障 / 权限 / 磁盘满）→ **原文件保持原样**（原子写）。
+#: ⚠️ **为什么要有这一条**：以前写盘失败是**裸 500**（无拒因码）→ 前端**分流不了**
+#:   （审计 **BS1 · P2**：「500 无拒因码」→ 用户只看到一句「Internal Server Error」）。
+WRITE_REASON_WRITE_FAILED: Final[str] = "annotations_write_failed"
 
 #: **patch 文档允许的键**（**多一个就拒** —— 拼错的字段名不许被静默丢掉）。
 ALLOWED_PATCH_FIELDS: Final[frozenset[str]] = frozenset(
@@ -76,6 +84,96 @@ ALLOWED_PATCH_FIELDS: Final[frozenset[str]] = frozenset(
         "formation_events",
     }
 )
+
+
+def _fsync(handle: int) -> None:
+    """把一个文件描述符的内容**刷到盘**。
+
+    ⚠️ **为什么单列一个函数**：它是**故障注入的接缝** —— 测试要能模拟
+    「写了一半刷盘失败」这一真实故障（审计 **BS1** 的探针形态）。
+
+    :param handle 文件描述符
+    :raises OSError: 刷盘失败时
+    """
+    os.fsync(handle)
+
+
+def _replace(source: Path, target: Path) -> None:
+    """**原子替换**一个文件（同文件系统内）。
+
+    ⚠️ **为什么单列一个函数**：它是**故障注入的接缝** —— 测试要能模拟
+    「数据已落临时文件、替换这一步失败」（审计 **BS1** 的探针形态）。
+
+    :param source 源文件（临时文件）
+    :param target 目标文件（被替换的那个）
+    :raises OSError: 替换失败时
+    """
+    os.replace(source, target)
+
+
+def _fsync_directory(directory: Path) -> None:
+    """把**目录项**刷到盘（POSIX 才有意义 · Windows 上失败就忽略）。
+
+    ⚠️ **为什么**：文件内容刷了盘、但**目录项**没刷 → 断电后**重命名可能丢失**
+    → 「原子替换」的**持久性**那一半。
+
+    :param directory 目录
+    """
+    try:
+        handle = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(handle)
+    except OSError:
+        return
+    finally:
+        os.close(handle)
+
+
+def _atomic_write_bytes(path: Path, payload: bytes) -> None:
+    """**原子**地写一个文件（同目录临时文件 → fsync → 原子替换）。
+
+    ⚠️ **为什么不用** path.write_bytes()：**直接写会截断原文件** ——
+      写到一半失败 → 原文件变成**半截** → 该素材包**此后解析全废**
+      （且报错**无拒因码**）→ 审计 **BS1 · P2**。
+
+    ⚠️ **三条纪律**：
+      ① **临时文件必须在同目录** → 才在**同一文件系统**上 → os.replace 才是原子的；
+      ② **先 fsync 再替换** → 替换前内容已落盘；
+      ③ **临时文件必清理**（成功时它已被替换掉 · 失败时在 finally 里删掉）
+      → 不许在素材目录里留半截文件。
+
+    :param path 目标文件
+    :param payload 要写的字节
+    :raises OSError: 写盘 / 刷盘 / 替换失败时
+    """
+    directory = path.parent
+    try:
+        original_mode = path.stat().st_mode & 0o777
+    except OSError:
+        original_mode = None
+    handle, temporary_name = tempfile.mkstemp(dir=directory, prefix=path.name + ".", suffix=".tmp")
+    os.close(handle)
+    temporary: Path | None = Path(temporary_name)
+    try:
+        # ⚠️ **临时文件也走 Path.write_bytes**（不是 os.write）：
+        #   故障注入的探针打在这个调用面上（审计 **BS1** 的原探针形态）
+        #   → 换成别的写法就「测不到真正的故障点」了。
+        temporary.write_bytes(payload)
+        with temporary.open("r+b") as stream:
+            stream.flush()
+            _fsync(stream.fileno())
+        if original_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(temporary, original_mode)
+        _replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+    _fsync_directory(directory)
 
 
 def section_labels() -> tuple[str, ...]:
@@ -622,5 +720,16 @@ def write_annotations(
             f"合并后的素材包不满足 schema 契约，**没有落盘**：{exc}",
             status_code=422,
         ) from exc
-    package_path.write_bytes(package_bytes(merged))
+    payload = package_bytes(merged)
+    try:
+        _atomic_write_bytes(package_path, payload)
+    except Exception as exc:
+        # ⚠️ **写盘失败必须带拒因码**（审计 **BS1 · P2**）：以前这里是裸 500
+        #   （无拒因码）→ 前端分流不了 → 且原文件已被截断。
+        #   现在：**原文件保持原样**（原子写）→ 素材包**没有**被写坏。
+        raise _reject(
+            WRITE_REASON_WRITE_FAILED,
+            f"素材 {material_id} 的素材包写盘失败，**原文件保持原样**：{exc}",
+            status_code=500,
+        ) from exc
     return merged
