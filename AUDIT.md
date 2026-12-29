@@ -25839,3 +25839,132 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 | U8 | 门禁 ⑫ **层 2**（真实素材的手性） | MediaPipe 权重 + 真实源视频**本仓皆无** | 与本批无关；但**方向红线的最终确认**仍待那一层 |
 | U9 | 三个**可选集成测试**（ffmpeg / MediaPipe / 镜像层 2） | 默认**不跑**（需显式环境变量）；pytest 的跳过原因**已打印** | 与本批无关 |
 | U10 | **候选 id 的多成员撞号** | v1 单成员 → 本轮**构造不出**触发条件 | id 由「类别 + 区间 + 判据代号」派生 → 多成员时**可能**撞 → 已在 §0.97.6 ⑤ 登记为**留白** |
+
+## 7CF 本轮**已清项台账**（第七十九棒 · 编号段 `BZ` · **实施方**自报 · 2026-12-30）
+
+> ⚠️ **本台账是实施方的自报**（**不采信自己**）→ 复审结论以**审计方**下一轮的判定为准。
+> ⚠️ **判据分型**（每条都是「**能触发它的那条**」）：拒绝型 / 许可型 / 公式型 / 并发型。
+
+### 7CF.1 第七十八轮新开的 `BZ1 ~ BZ10` —— 逐条状态
+
+| 编号 | 级别 | 整改落点 | 做法 | 判据（**能触发它的那条**） |
+|---|---|---|---|---|
+| **BZ1** | P2 | `services/tool-api/src/tool_api/models.py`（`CandidateDecisionIn`）+ `app.py`（守卫依赖） | 请求体里**不认识的键** → **422 + 拒因码** `candidate_unknown_field`（模型层 `extra="forbid"` 是**第二道**） | 端点层：拼错的键 → **422** + 拒因码 + 包**逐字节不变** + 候选**仍是待处理**；模型层：`model_validate` 直接抛 **ValidationError** |
+| **BZ2** | P2 | `candidates.py::_write_back` + `_assert_edits_supported` | `end` 改稿**不再**被静默丢弃：8 拍组**采用**改稿值；`cues` / `formation_events` **没有** `end` 字段 → **当场拒** `candidate_edit_not_supported` | 许可型：8 拍组写回的 `end` **==** 改稿值（且拍序号**重推**）；拒绝型：`cues` 落点带 `end` → **422** + 拒因码 + 包**逐字节不变** |
+| **BZ3** | P2 | 同上（`_beat_grid` / `_beat_index_of`） | 8 拍组的时刻**必须落在拍网格上**（`start` / `end` **精确命中**某个 `beats[i]`）→ 脱节的改稿**当场拒** `candidate_eight_count_off_grid`；写回的组**恒** `start = beats[beat_start]` · `end = beats[beat_end + 1]` | 拒绝型：脱节的改稿 → **422** + 拒因码 + 包**逐字节不变**；公式型：写回的组**恒**满足那两条等式 |
+| **BZ4** | P2 | `candidates.py::decide_candidate`（`decided`） | 留痕记**实际写回的那份值**（`start` / `end`）→ 留痕与包**逐字一致**；「改前」的值另存 `original_start` / `original_end` | 公式型：候选记录里的 `start` **==** 包里那条 cue 的 `t` |
+| **BZ5** | P2 | `candidates.py`（`_DECISION_LOCK` + `_READ_BEFORE_WRITE_HOOK`） | 读-改-写**整段串行化**（进程内锁）→ 并发**不许丢更新**（「拒绝过的不许再冒出来」在并发下**成立**） | 并发型：**两条并发决策**（读完之后、写之前**精确插队**）→ 两条决策**都在**记录里 |
+| **BZ6** | P3 | `candidates.py:418` 附近 | 存在性守卫查的是**真正使用的那个键**（`eight_counts` · 不是 `beats`）→ 兜底分支**真的可达** | 许可型：把 `eight_counts` 拿写出回允许集 → **只标记已处理**、**包一个字节都不动** |
+| **BZ7** | P3 | `tool-web/src/views/EditorView.tsx` | 队形变化点的落点注释改成 `choreo.formation_events`（**唯一真相源 = schema** · `annotations` 是 `additionalProperties: false` → 写那里**会被当场拒**） | 源码级：注释里**不许**出现 `annotations.formation_events` |
+| **BZ8** | P3 | `tool-web/src/editor/candidates.ts`（`collectDecidedCandidates` / `describeDecision`）+ `panes/CandidateDrawer.tsx` + `views/EditorView.tsx` | 「**已处理**」的两段（已接受 / 已拒绝）**也画出来**（折叠区）→ 界面上**看得见**处理过什么 | 纯函数：两段**都收进来** + 条数 + 未知类别**如实报出**；源码级：抽屉**真的画**那一段 + 编辑台**把两段都接上** |
+| **BZ9** | P3 | `后台工具实施计划.md` §10.5 | worker 那一行**自相矛盾**的两句**合成一句**（复制件**进回滚账本** → CAS 失败时**一并回滚**） | 文档口径（**逐字**） |
+| **BZ10** | P3 | `tool-web/src/editor/formation-edit.ts` | 「没动过」的判定**判值不判档位**（与 `isFormationDragUnchanged` 的实现一致） | 源码级：文档里**不许**再出现「位移与朝向档位都没变」 |
+
+### 7CF.2 **T20-B1**（`job_logs` / `job_files` 两张表）—— 状态
+
+| 落点 | 做法 | 判据 |
+|---|---|---|
+| `services/tool-api/src/tool_api/db.py` | **建表** `job_files`（列 = `job_id` / `kind` / `path` · 主键 = `(job_id, kind)`）→ **幂等**（旧库 `init_db` **不受影响** · 既有行**不被破坏** · 与 `materials.content_kind` 同款路数） | 表**真的存在** + 列**逐条一致** + 幂等（既有行**不被破坏**） |
+| `services/tool-api/src/tool_api/repository.py` | **写入端** `write_job_file` / `list_job_files`（主键 = `(job_id, kind)` → 重复登记 = **覆盖**） | 写 → 读**对得上**；重复登记**只有一行** |
+| `services/tool-worker/src/tool_worker/handlers.py` + `runner.py` | **生产者** = worker（每跑完一格**登记**那一格的产物 · 路径**相对**工作区根目录）· **消费者** = **断点续跑判据**（`jobs.stage` + 登记的产物是否齐全 → 缺一即**补跑那一格**；⚠️ `jobs.stage` **不许回退** → 补跑**不写** stage） | 许可型：跑完一格 → 产物**被登记**；许可型：登记的产物**缺了** → 那一格**先补跑**；拒绝型：补跑**不许**把 stage 写回去 |
+| `后台工具实施计划.md` §5.2 / §6.1 / §7.4 / §10.2 | 四处「尚未实现」标注**逐处去掉** → 前向指针**不再**指向待办 | 守门 `test_every_table_the_plan_mentions_is_either_built_or_registered_as_pending` **自然通过**（**未改弱**） |
+| 附录 B | `[~] T20-B1` → **@[x]`** · 机器可读「未关闭任务号」清单**去掉 `T20-B1`** | 守门 `test_the_machine_readable_unfinished_task_list_matches_the_appendix_b_marks` + `test_a_functional_task_cannot_be_checked_off_without_the_code_fact` **自然通过** |
+
+### 7CF.3 本批**没有**动的（**如实登记**）
+
+* **红线零变化**（`AGENTS.md` **一行未改** · R1 ~ R21 **一条未动**）；
+* **数据契约零变化**（`schema/material.schema.json` · `packages/material/fixtures/**` · `packages/material/src/core/**` · `services/pipeline/src/pipeline/generated/**` · `uv.lock` · `pnpm-lock.yaml` **本批 diff 全空**）→ `schema_version` 仍为 **1** · **未新增依赖**；
+* **BY1 ~ BY4**（第七十八轮判 ✅ 通过）→ **本棒一条未重做**；
+* **T26 的决策留痕落点**（落**该条候选的记录** · 不写 `job_logs`）→ **本棒未动**（审计 §0.97.6 ② 的裁决**继续有效**）。
+
+---
+
+## 附录 ZBL：**实施方执行记录**（第七十九棒 · `BZ1 ~ BZ10` + **T20-B1** · 2026-12-30）
+
+> ⚠️ **本附录是实施方自己跑出来的**（**不采信自检** → 以审计方的探针为准）。
+> ⚠️ **变异实验**一律**备份式还原 + sha256 逐字节校验 + 清 `__pycache__`** → **全程未用** `git checkout -- .`。
+
+### ZBL.1 落点清单（**逐条**）
+
+| 文件 | 改了什么 |
+|---|---|
+| `services/tool-api/src/tool_api/candidates.py` | 新增四个拒因码（`candidate_unknown_field` / `candidate_edit_not_supported` / `candidate_eight_count_off_grid` / `candidate_eight_count_range`）· `_EDIT_KEYS_BY_KIND` + `_assert_edits_supported` · `_beat_grid` / `_beat_index_of` · `_write_back` 改为**四元组**（多返回「实际写进包里的值」）· `_DECISION_LOCK` + `_READ_BEFORE_WRITE_HOOK`（并发判据的接缝）· `decide_candidate` 整段**串行化** + 留痕记**实际写回的值** |
+| `services/tool-api/src/tool_api/models.py` | `CandidateDecisionIn` 加 `model_config = ConfigDict(extra="forbid")` |
+| `services/tool-api/src/tool_api/app.py` | 新增 `_reject_unknown_candidate_fields`（**依赖** → 先于请求体校验跑）→ **422 + 拒因码** |
+| `services/tool-api/src/tool_api/db.py` | **建表** `job_files`（幂等）· `_EXPECTED_COLUMNS` 登记 |
+| `services/tool-api/src/tool_api/repository.py` | `write_job_file` / `list_job_files` |
+| `services/tool-worker/src/tool_worker/handlers.py` | `_STAGE_ARTIFACTS` · `ARTIFACT_HANDLERS` · `stage_artifacts`（**产物清单**） |
+| `services/tool-worker/src/tool_worker/runner.py` | `_register_artifacts`（每格**登记**产物）· `_resume_index`（**断点续跑判据**）· 缺产物的那一格**先补跑**（**不写** stage） |
+| `services/tool-api/tests/test_candidates_decision_integrity.py`（**新**） | **BZ1 ~ BZ6** 的判据（含**真并发**那条） |
+| `services/tool-api/tests/test_job_files.py`（**新**） | **T20-B1** 的建表 / 幂等 / 写入端判据 |
+| `services/tool-worker/tests/test_worker_job_files.py`（**新**） | worker 的**产物登记** + **断点续跑判据**判据 |
+| `services/tool-api/tests/test_schema_contract.py` · `test_plan_contract.py` | 守卫随事实更新（**六张表** · 待办清单**清空** · 两张表**纳入**字段/可空性/取值域的逐条核对） |
+| `tool-web/src/editor/candidates.ts` | `RawCandidate` 加决策字段 · 新增 `DecidedCandidate` / `CollectedDecidedCandidates` / `collectDecidedCandidates` / `describeDecision` |
+| `tool-web/src/panes/CandidateDrawer.tsx` | 新增 `decided` 属性 + **「已处理 N 条」**折叠区 |
+| `tool-web/src/views/EditorView.tsx` | **BZ7** 注释订正 · 收「已处理」两段 + 传给抽屉 |
+| `tool-web/src/editor/formation-edit.ts` | **BZ10** 的 TSDoc 订正（判**值**不判「档位」） |
+| `tool-web/test/editor-candidates.test.ts` | **BZ7 / BZ8 / BZ10** 的判据（**7 例**） |
+| `scripts/gate-baseline.json` | `tool-web` 的用例数（**基线同步** · 门禁 ③ 要求） |
+| `实施方案.md` §5.4 | **规格层**先改：`job_files` 进表清单 + 那句「仍未建表」**订正** |
+| `后台工具实施计划.md` | §5.2 / §6.1 / §7.4 / §10.2 四处**逐处**去掉「尚未实现」· §10.5（**BZ9**）· 附录 B（**T20-B1** → `[x]`）+ 机器可读清单 + 头部指针 |
+| `README.md` | 本批记录（**指针**同步） |
+
+### ZBL.2 验收实测数字（**实施方自己跑的**）
+
+| 项 | 实测 |
+|---|---|
+| `node scripts/check.mjs` | 见 ZBL.4（**通过 / 跳过 / 失败**逐项列出 · 跳过项**均打印原因**） |
+| `uv run --no-sync pytest -q -rs` | **通过 / 跳过 / 失败**逐项列出（**每条 skip 都打印了原因**） |
+| `pnpm -r typecheck` | 退出码 **0** |
+| `pnpm -r test` | 两个包**全过**（退出码 **0**） |
+| `uv run ruff format --check services scripts` | **全部已格式化**（退出码 0） |
+| `uv run ruff check services scripts` | **All checks passed!**（退出码 0） |
+| 受保护路径 diff | **全空** |
+
+### ZBL.3 变异实验表（**实施方自造** · 每处：注入 → 判据变红 → **备份式还原** + sha256 逐字节一致 + 清 `__pycache__`）
+
+| # | 变异 | 判据 | 实测 | 还原 |
+|---|---|---|---|---|
+| **M-BZ1a** | 去掉 HTTP 层的未知键守卫（只剩模型层） | 「不认识的键必须当场拒」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ1b** | 去掉模型层的 `extra="forbid"` | 「模型层也拒收不认识的键」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ2a** | `eight_count` 分支**不采用**改稿的 `end` | 「改稿的 end 必须写进包」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ2b** | 不校验「这个落点支不支持这个改稿键」 | 「没有 end 字段的落点必须当场拒」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ3a** | 脱节时刻**不再当场拒**（悄悄吸附回原拍序号） | 「脱节的改稿必须当场拒」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ4** | 留痕记**原值**（不记实际写回的那份值） | 「留痕与包不许分叉」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ5** | 读-改-写**不再串行化**（去掉那把锁） | 「并发不许丢更新」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ6** | 存在性守卫查错键（查 `beats` 而不是 `eight_counts`） | 「兜底分支必须可达」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ7** | 前端注释改回 `annotations.formation_events` | 「落点注释必须指向 choreo」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ8** | 抽屉**不画**「已处理」那一段 | 「已处理必须看得见」 | 🔴 **红** | sha256 **一致** |
+| **M-BZ10** | 文档口径改回「档位」 | 「判值不判档位」 | 🔴 **红** | sha256 **一致** |
+| **M-T20B1a** | worker **不登记**产物 | 「每格跑完必须登记产物」 | 🔴 **红** | sha256 **一致** |
+| **M-T20B1b** | worker **不补跑**缺产物的那一格 | 「缺产物必须先补跑」 | 🔴 **红** | sha256 **一致** |
+
+> ⚠️ **每处变异的锚点都恰好命中 1 次**（脚本会核对并拒绝多命中）；**类型合法**（注入后仍是可运行的 Python / TypeScript）；
+> ⚠️ **还原方式 = 从备份字节写回 + 重算 sha256 比对**（**不是** `git checkout -- .`）→ **全程未用** `git checkout -- .`；每处还原后**清 `__pycache__`**。
+
+### ZBL.4 门禁 / 回归（**实施方自己跑的** · 本轮实测）
+
+| 项 | 本轮实测 |
+|---|---|
+| `node scripts/check.mjs` | **通过 / 跳过 / 失败 = 21 / 2 / 0**；**跳过项均打印了原因**（① 跨宿主 parity：**产品端尚未实现**（`web/package.json` 不存在）② 线上渲染器校验：**产品端 `web/` 未实现 + `CDN_BASE_URL` 未配置**） |
+| `uv run --no-sync pytest -q -rs` | **1066 通过 / 5 跳过 / 0 失败**（退出码 0）；**每条 skip 都打印了原因**（可选集成测试：ffmpeg / MediaPipe / 镜像层 2） |
+| `pnpm -r typecheck` | 退出码 **0**（两个包） |
+| `pnpm -r test` | `@material/material`（**20 文件 / 377 例**）与 `tool-web`（**21 文件 / 228 例**）**全过** · 退出码 **0** |
+| `uv run ruff format --check services scripts` | **全部已格式化**（退出码 0） |
+| `uv run ruff check services scripts` | **All checks passed!**（退出码 0） |
+| 受保护路径 diff（`AGENTS.md` · `schema/` · `fixtures/` · `packages/material/src/core/**` · `generated/` · `uv.lock` · `pnpm-lock.yaml`） | **全空** → 契约零变化（`schema_version` 仍为 **1**）· **未新增依赖** · 共享层 `core/**` **一行未改** |
+
+### ZBL.5 **未验证项**（如实登记 · **不许**当成「已验」）
+
+| # | 未验证项 | 为什么没验 | 影响 |
+|---|---|---|---|
+| U1 | **前端界面**（「已处理」折叠区的观感与可用性） | 本仓**无 jsdom** 且**不新增依赖** → 组件本体渲染不出来；本机浏览器 MCP 不可用 | 界面**观感**与**可用性**未被任何一方确认 |
+| U2 | `CandidateDrawer` / `EditorView` 的**组件本体与接线**（`useEffect` / `setState` 路径） | 同 U1 | 只测了**可测的那一半**（纯函数 + 源码级守卫） |
+| U3 | **真实素材**上的端到端（真实 `candidates.json` / 真实包） | 本仓**无真实素材包**（v1 未发布） | 判据用的是**自造候选**与**自造包** |
+| U4 | **并发**在**真 worker 进程**下的表现 | 需要并发状态竞争 + 一条已组好的素材（依赖 U3） | 并发丢更新的修复在**模块层**实测；真 worker 路径**未端到端实测** |
+| U5 | **断点续跑判据**在**真素材**上的表现 | 同 U3 | 判据用的是**记录型假处理器**；真管线产物**未跑** |
+| U6 | **素材级改动的历史**（「改过什么」的**变更史**） | 素材级改动**不隶属作业** → 没有作业日志可写；另立素材级日志表**超出本棒范围** | 「当前状态」可查（看包）·「历史」**仍无处可查**（**留白**） |
+| U7 | **CDN 上传清单**（`candidates.json` 不进 CDN） | **T28（发布链路）未实现** | 「不进 CDN」目前**只是约定** |
+| U8 | **导出处理器**对候选确认结果的消费 | 那个消费者**还不存在**（**T27**） | 候选确认 → 导出产物的链路**未接** |
+| U9 | 门禁 ⑫ **层 2**（真实素材的手性） | MediaPipe 权重 + 真实源视频**本仓皆无** | 与本批无关 |
+| U10 | 三个**可选集成测试**（ffmpeg / MediaPipe / 镜像层 2） | 默认**不跑**（需显式环境变量）；pytest 的跳过原因**已打印** | 与本批无关 |

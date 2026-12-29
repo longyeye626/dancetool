@@ -21,8 +21,10 @@ import { useEffect, useRef, useState } from 'react';
 
 import {
   computeElapsedMs,
+  describeDecision,
   type Candidate,
   type CandidateEdits,
+  type CollectedDecidedCandidates,
 } from '../editor/candidates';
 
 interface Props {
@@ -30,6 +32,15 @@ interface Props {
   readonly candidates: readonly Candidate[];
   /** **认不认得**的类别（**如实报出来**，不静默丢）。 */
   readonly unknownKinds?: readonly string[];
+  /**
+   * **已处理**的候选（已接受 / 已拒绝）。
+   *
+   * ⚠️ **为什么要有这一段**（审计 **BZ8 · P3**）：「这条被人处理过没有」
+   *   **只存在于**后端返回的已接受 / 已拒绝两段里 → 前端**不画**它
+   *   → 标注员**查不到**自己处理过什么 → 「拒绝过的不许再冒出来」
+   *   **在界面上不可验证**。
+   */
+  readonly decided?: CollectedDecidedCandidates;
   /** 接受（按候选原值写回）。 */
   readonly onAccept: (candidate: Candidate, elapsedMs: number) => void;
   /** 改后接受（按人工改过的值写回）。 */
@@ -59,6 +70,7 @@ interface EditForm {
 export function CandidateDrawer({
   candidates,
   unknownKinds,
+  decided,
   onAccept,
   onAcceptEdited,
   onReject,
@@ -202,6 +214,21 @@ export function CandidateDrawer({
           })}
         </ul>
       )}
+      {decided !== undefined && decided.count > 0 ? (
+        <details className="candidates__decided">
+          <summary>已处理 {decided.count} 条（展开看明细）</summary>
+          <ul className="candidates">
+            {[...decided.accepted, ...decided.rejected].map((item) => (
+              <li key={item.id} className="candidates__item candidates__item--decided">
+                <span className="candidates__label">
+                  {item.label} · {item.start.toFixed(2)}s
+                </span>
+                <span className="candidates__reason">{describeDecision(item)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </section>
   );
 }

@@ -899,6 +899,57 @@ def list_job_logs(conn: sqlite3.Connection, job_id: str) -> list[dict[str, Any]]
     return [dict(row) for row in rows]
 
 
+def write_job_file(
+    conn: sqlite3.Connection,
+    *,
+    job_id: str,
+    kind: str,
+    path: str,
+) -> dict[str, Any]:
+    """**登记一件作业产物**（`job_files` 表 · 方案 §5.4 · **T20-B1**）。
+
+    ⚠️ **为什么要有它**：作业产出在 `jobs/<job_id>/` 里 → **`jobs/` 用完即删**
+    → 「这条作业到底产出过什么」**事后查不到**
+    → 断点续跑也**只能看 `jobs.stage`**（那只是「走到哪一格」· 那一格的产物
+    **可能已经不在**）→ 现在把产物清单**登记**下来
+    → 判据 = 「`jobs.stage` + 登记的产物是否齐全；缺一即从那一格重跑」（计划 §5.2）。
+
+    ⚠️ **主键 = `(job_id, kind)`** → **一条作业的同一类产物只有一份登记**
+    → 重复登记 = **覆盖**（幂等 · 不许攒出一堆重复行）。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :param kind: 产物类别（`proxy` / `audio` / `beats` / `pose` / `candidates` / `package` …）
+    :param path: 产物路径（**相对工作区根目录** · 便于搬运与比对）
+    :returns: 登记的那一行
+    """
+    conn.execute(
+        "INSERT INTO job_files (job_id, kind, path) VALUES (?, ?, ?)"
+        " ON CONFLICT(job_id, kind) DO UPDATE SET path = excluded.path",
+        (job_id, kind, path),
+    )
+    row = conn.execute(
+        "SELECT * FROM job_files WHERE job_id = ? AND kind = ?",
+        (job_id, kind),
+    ).fetchone()
+    assert row is not None
+    return dict(row)
+
+
+def list_job_files(conn: sqlite3.Connection, job_id: str) -> list[dict[str, Any]]:
+    """列一条作业登记的产物（**按类别**排序）。
+
+    :param conn: 数据库连接
+    :param job_id: 作业 id
+    :returns: 登记行列表
+    """
+    rows = conn.execute(
+        "SELECT * FROM job_files WHERE job_id = ? ORDER BY kind",
+        (job_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def register_material(
     conn: sqlite3.Connection,
     *,

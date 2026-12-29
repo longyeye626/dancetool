@@ -32,8 +32,15 @@ from tool_api import db
 #: 实施计划（§6.1 的表结构 · 附录 B 的任务号）。
 PLAN_PATH: Path = REPO_ROOT / "后台工具实施计划.md"
 
-#: 本棒已落地的四张表（`job_logs` / `job_files` **尚未实现** · 见附录 B T20-B1）。
-IMPLEMENTED_TABLES: tuple[str, ...] = ("jobs", "materials", "requests", "settings")
+#: 本棒已落地的表（`job_logs` · **T20** 批内 · `job_files` · **T20-B1**）。
+IMPLEMENTED_TABLES: tuple[str, ...] = (
+    "jobs",
+    "materials",
+    "requests",
+    "settings",
+    "job_logs",
+    "job_files",
+)
 
 
 def _plan_text() -> str:

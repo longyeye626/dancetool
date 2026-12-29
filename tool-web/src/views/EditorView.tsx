@@ -31,11 +31,13 @@ import {
 import {
   buildCandidateDecision,
   collectCandidates,
+  collectDecidedCandidates,
   isCandidateKind,
   type Candidate,
   type CandidateDecision,
   type CandidateEdits,
   type CollectedCandidates,
+  type CollectedDecidedCandidates,
 } from '../editor/candidates';
 import {
   applyFormationCommitToKeyPoints,
@@ -204,7 +206,7 @@ export function EditorView({ materialId, onClose }: Props) {
     });
   }, [material, session, currentFrame, formationMembers, formationKeyPoints]);
 
-  /** **队形变化点**（包内 `annotations.formation_events`）。 */
+  /** **队形变化点**（包内 `choreo.formation_events`）。 */
   const formationEvents = useMemo(() => {
     if (material === null) return [];
     return (material.choreo.formation_events ?? []).map((event) => ({
@@ -279,6 +281,20 @@ export function EditorView({ materialId, onClose }: Props) {
   });
 
   /**
+   * **已处理**的候选（已接受 / 已拒绝）—— 界面上要**看得见**（审计 **BZ8 · P3**）。
+   *
+   * ⚠️ **为什么不能只留待处理段**：后端**三段都返回**了 → 前端**只把待处理交给抽屉**
+   * → 「这条被人处理过没有」**只存在于文件里** → 标注员**看不到自己拒过什么**
+   * → 「拒绝过的不许再冒出来」这条规格**在界面上不可验证**。
+   */
+  const [decided, setDecided] = useState<CollectedDecidedCandidates>({
+    accepted: [],
+    rejected: [],
+    count: 0,
+    unknownKinds: [],
+  });
+
+  /**
    * **拉一遍候选**（**素材换了就重拉**）。
    *
    * ⚠️ **类别取值机从后端取**（前端**不许**自带一份）→ 后端加了新类别而前端没跟上
@@ -295,6 +311,7 @@ export function EditorView({ materialId, onClose }: Props) {
       candidates: collected.candidates,
       unknownKinds: [...collected.unknownKinds, ...extra],
     });
+    setDecided(collectDecidedCandidates(listing));
   }, [materialId]);
 
   useEffect(() => {
@@ -312,6 +329,7 @@ export function EditorView({ materialId, onClose }: Props) {
           candidates: collected.candidates,
           unknownKinds: [...collected.unknownKinds, ...extra],
         });
+        setDecided(collectDecidedCandidates(listing));
       } catch (cause) {
         if (!cancelled) setError(describeEditorError(cause));
       }
@@ -506,6 +524,7 @@ export function EditorView({ materialId, onClose }: Props) {
       <CandidateDrawer
         candidates={candidates.candidates}
         unknownKinds={candidates.unknownKinds}
+        decided={decided}
         onAccept={(candidate, elapsedMs) => {
           void decideCandidate(candidate, 'accept', elapsedMs);
         }}

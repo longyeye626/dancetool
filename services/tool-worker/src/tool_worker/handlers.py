@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import av
 from pipeline.assemble import (
@@ -98,6 +98,37 @@ CANDIDATES_FILENAME: str = "candidates.json"
 
 #: **URL 源**时 worker 自己下的那一份（抽完音频就删 · 不留第二份原片）。
 DOWNLOAD_FILENAME: str = "source_download.mp4"
+
+#: **每一格产出哪些文件**（处理器键 → 产物清单）。
+#:
+#: ⚠️ **为什么要有这一份**（计划 §5.2 · **T20-B1**）：断点续跑的判据是
+#: 「`jobs.stage` **加上** `job_files` 登记的产物是否齐全；缺一即从那一格重跑」
+#: → 「那一格产出什么」必须**有一份能查的清单** → 这里就是那一份（**代码里的真相源**）。
+_STAGE_ARTIFACTS: Final[dict[str, tuple[tuple[str, str], ...]]] = {
+    "ingest": (
+        ("proxy", PROXY_FILENAME),
+        ("ingest", INGEST_FILENAME),
+        ("audio", AUDIO_FILENAME),
+    ),
+    "beats": (("beats", BEATS_FILENAME),),
+    "pose": (("pose", POSE_FILENAME),),
+    "candidates": (("candidates", CANDIDATES_FILENAME),),
+}
+
+#: **产物类别 → 产出它的那一格**（断点续跑判据的**反查表**）。
+ARTIFACT_HANDLERS: Final[dict[str, str]] = {
+    kind: handler for handler, items in _STAGE_ARTIFACTS.items() for kind, _filename in items
+}
+
+
+def stage_artifacts(handler: str, job_dir: Path) -> tuple[tuple[str, Path], ...]:
+    """**某一格产出哪些文件**（**产物清单** · 断点续跑判据用）。
+
+    :param handler: 处理器键（`ingest` / `beats` / `pose` / `candidates`）
+    :param job_dir: 作业目录
+    :returns: （产物类别 · 路径）元组
+    """
+    return tuple((kind, job_dir / filename) for kind, filename in _STAGE_ARTIFACTS.get(handler, ()))
 
 
 def build_default_handlers() -> dict[str, StageHandler]:

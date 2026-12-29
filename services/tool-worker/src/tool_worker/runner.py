@@ -32,8 +32,8 @@ from tool_api import db, repository
 from tool_api.clock import Clock, SystemClock, iso_timestamp
 
 from .contracts import JobContext, JobOutcome, StageHandler
-from .handlers import build_default_handlers
-from .stages import step_index_for_stage, steps_for
+from .handlers import ARTIFACT_HANDLERS, build_default_handlers, stage_artifacts
+from .stages import StageStep, step_index_for_stage, steps_for
 
 __all__ = ["Worker", "WorkerConfig"]
 
@@ -199,6 +199,34 @@ class Worker:
         )
         with db.session(self._db_path) as conn:
             stage_rotation = self._material_stage_rotation(conn, job)
+            # ⚠️ **断点续跑判据**（计划 §5.2 · **T20-B1**）：`jobs.stage` **加上**
+            #   `job_files` 登记的产物是否齐全 → **缺一即先补跑那一格**。
+            #   ⚠️ **阶段机不许回退**（`jobs.stage` 单调）→ 补跑**不写** stage。
+            resume_index, missing = self._resume_index(job, steps, index)
+            if missing:
+                self._log(
+                    job_id,
+                    stage,
+                    "warn",
+                    f"登记的产物缺失（{missing}）→ **先补跑**第 {resume_index} 格"
+                    "（`jobs.stage` 不许回退 → 补跑不写 stage）",
+                )
+                for position in range(resume_index, index):
+                    step = steps[position]
+                    handler = self._handlers.get(step.handler)
+                    if handler is None:
+                        return self._fail(job, f"没有处理器：{step.handler!r}")
+                    context = self._context(
+                        job,
+                        stage=step.stage,
+                        lease_epoch=lease_epoch,
+                        stage_rotation=stage_rotation,
+                    )
+                    try:
+                        handler(context)
+                    except Exception as exc:
+                        return self._fail(job, f"{type(exc).__name__}: {exc}")
+                    self._register_artifacts(job_id, step.handler, context.job_dir, job)
             for offset, step in enumerate(steps[index:], start=index):
                 handler = self._handlers.get(step.handler)
                 if handler is None:
@@ -214,6 +242,9 @@ class Worker:
                     handler(context)
                 except Exception as exc:
                     return self._fail(job, f"{type(exc).__name__}: {exc}")
+                # ⚠️ **登记这一格的产物**（`job_files` 表 · **T20-B1**）
+                #   → 断点续跑判据（「`jobs.stage` + 产物是否齐全」）**有据可依**。
+                self._register_artifacts(job_id, step.handler, context.job_dir, job)
                 progress = (offset + 1) / len(steps)
                 try:
                     self._write_back(
@@ -276,6 +307,86 @@ class Worker:
             self._log(job_id, stage, "warn", f"租约已失效，不改状态：{exc}")
             return JobOutcome(job_id, "lost_lease", stage, str(exc))
         return JobOutcome(job_id, "failed", stage, message)
+
+    def _register_artifacts(
+        self,
+        job_id: str,
+        handler: str,
+        job_dir: Path,
+        job: Mapping[str, Any],
+    ) -> None:
+        """**登记这一格的产物**（`job_files` 表 · 方案 §5.4 · **T20-B1**）。
+
+        ⚠️ **为什么要有它**：作业产物在 `jobs/<job_id>/` 里 → **`jobs/` 用完即删**
+        → 「这条作业产出过什么」**事后查不到** → 断点续跑**只能看 `jobs.stage`**
+        （那一格的产物**可能已经不在**）→ 现在把产物清单**登记**下来。
+
+        ⚠️ **路径存相对工作区根目录的** → 库里的行**不依赖本机绝对路径**
+        → 搬运 / 比对都方便。
+
+        :param job_id: 作业 id
+        :param handler: 处理器键（这一格用的是哪个处理器）
+        :param job_dir: 作业目录
+        :param job: 作业行
+        """
+        artifacts = list(stage_artifacts(handler, job_dir))
+        if handler == "assemble":
+            material_id = job.get("material_id")
+            if isinstance(material_id, str) and material_id != "":
+                artifacts.append(
+                    ("package", self._workspace.materials_root / material_id / "package.json")
+                )
+        with db.session(self._db_path) as conn:
+            for kind, path in artifacts:
+                if not path.is_file():
+                    continue
+                repository.write_job_file(
+                    conn,
+                    job_id=job_id,
+                    kind=kind,
+                    path=path.relative_to(self._workspace.root).as_posix(),
+                )
+
+    def _resume_index(
+        self,
+        job: Mapping[str, Any],
+        steps: tuple[StageStep, ...],
+        index: int,
+    ) -> tuple[int, list[str]]:
+        """**断点续跑判据**（计划 §5.2 · **T20-B1**）。
+
+        ⚠️ **为什么不能只看 `jobs.stage`**：那一格只说明「走到哪一格」
+        → 那一格的产物**可能已经不在**（被人删了 / 目录被清过）
+        → 续跑会**接着往下跑** → 后面每一格都**缺上游产物** → 白跑一遍。
+        → 现在把 `job_files` 登记的产物**逐个核对** → 缺一即**从那一格补跑**。
+
+        ⚠️ **阶段机不许回退**（`jobs.stage` 单调）→ 补跑**只重做那一格的活**
+        → **不写** stage（否则回退会被状态机当场拒）。
+
+        :param job: 作业行
+        :param steps: 阶段计划
+        :param index: 当前要跑的下标
+        :returns: （缺产物的那一格的下标 · 缺了的产物清单）
+        """
+        job_id = str(job["id"])
+        with db.session(self._db_path) as conn:
+            registered = repository.list_job_files(conn, job_id)
+        if not registered:
+            return index, []
+        missing: list[str] = []
+        earliest = index
+        for row in registered:
+            relative = str(row["path"])
+            if (self._workspace.root / relative).is_file():
+                continue
+            missing.append(relative)
+            handler = ARTIFACT_HANDLERS.get(str(row["kind"]))
+            if handler is None:
+                continue
+            for position, step in enumerate(steps):
+                if step.handler == handler and position < earliest:
+                    earliest = position
+        return earliest, missing
 
     def _material_stage_rotation(
         self,

@@ -55,6 +55,19 @@ export interface RawCandidate {
   readonly reason: string;
   /** 补充信息（**只读**）。 */
   readonly detail?: Readonly<Record<string, unknown>>;
+  /**
+   * 决策（**待处理** = `null` / 缺省）。
+   *
+   * ⚠️ **为什么要有这一项**（审计 **BZ8 · P3**）：「这条被人处理过没有」
+   *   **只存在于**已接受 / 已拒绝两段里 → 前端**必须**读它 → 才画得出「已处理」。
+   */
+  readonly decision?: string | null;
+  /** 决策时刻（**ISO** · 待处理 = `null`）。 */
+  readonly decided_at?: string | null;
+  /** **人工耗时**（**毫秒** · 待处理 = `null`）。 */
+  readonly elapsed_ms?: number | null;
+  /** 这次决策**有没有写包**（待处理 = `null`）。 */
+  readonly written?: boolean | null;
 }
 
 /** 一条候选（**界面用的形状** · 类别**已收窄**）。 */
@@ -122,6 +135,119 @@ export function collectCandidates(raw: readonly RawCandidate[]): CollectedCandid
  */
 export function isCandidateKind(kind: string): kind is CandidateKind {
   return (CANDIDATE_KINDS as readonly string[]).includes(kind);
+}
+
+/** 一条**已处理**的候选（**界面用的形状**）。 */
+export interface DecidedCandidate extends Candidate {
+  /** 决策（`accept` / `accept_edited` / `reject`）。 */
+  readonly decision: string;
+  /** **人工耗时**（**毫秒** · 没有就 `null`）。 */
+  readonly elapsedMs: number | null;
+  /** 这次决策**有没有写包**（`null` = 不知道）。 */
+  readonly written: boolean | null;
+}
+
+/** {@link collectDecidedCandidates} 的结果（**已处理**的那两段）。 */
+export interface CollectedDecidedCandidates {
+  /** **已接受**的。 */
+  readonly accepted: readonly DecidedCandidate[];
+  /** **已拒绝**的。 */
+  readonly rejected: readonly DecidedCandidate[];
+  /** 已处理的**总条数**（界面上那一句「已处理 N 条」）。 */
+  readonly count: number;
+  /** **认不得**的类别（**如实报出来**，不静默丢）。 */
+  readonly unknownKinds: readonly string[];
+}
+
+/**
+ * **收窄「已处理」的那两段**（后端给的 → 界面用的）。
+ *
+ * ⚠️ **为什么要有这个函数**（审计 **BZ8 · P3**）：后端**三段都返回**了
+ * （待处理 / 已接受 / 已拒绝）→ 前端**只把待处理交给抽屉**
+ * → 「这条被人处理过没有」**在界面上查不到**
+ * → 标注员**看不到自己拒过什么** → 「拒绝过的不许再冒出来」这条规格
+ * **在界面上不可验证**。
+ *
+ * @param listing 后端给的**三段**（这里只用已接受 / 已拒绝两段）
+ * @returns 两段收窄后的结果 + 已处理条数
+ */
+export function collectDecidedCandidates(listing: {
+  readonly accepted: readonly RawCandidate[];
+  readonly rejected: readonly RawCandidate[];
+}): CollectedDecidedCandidates {
+  const accepted = collectDecided(listing.accepted);
+  const rejected = collectDecided(listing.rejected);
+  const unknownKinds = [...accepted.unknownKinds];
+  for (const kind of rejected.unknownKinds) {
+    if (!unknownKinds.includes(kind)) unknownKinds.push(kind);
+  }
+  return {
+    accepted: accepted.items,
+    rejected: rejected.items,
+    count: accepted.items.length + rejected.items.length,
+    unknownKinds,
+  };
+}
+
+/** **决策**的显示名（**取值机** = 后端那三个 · 键不认识就用兜底）。 */
+const DECISION_LABELS: Readonly<Record<string, string>> = {
+  accept: '接受',
+  accept_edited: '改后接受',
+  reject: '拒绝',
+};
+
+/**
+ * **说一句「这条被怎么处理的」**（**纯函数** · 界面上那一行）。
+ *
+ * ⚠️ **为什么要有它**（审计 **BZ8 · P3**）：「已处理」那一段**要看得懂**
+ * → 只显示类别与时刻 → 看不出**是接受还是拒绝** → 等于没显示。
+ *
+ * @param candidate 一条已处理的候选
+ * @returns 一句话（决策 · 写没写包 · 耗时）
+ */
+export function describeDecision(candidate: DecidedCandidate): string {
+  const label = DECISION_LABELS[candidate.decision] ?? '已处理';
+  const written =
+    candidate.written === true
+      ? '写进了包'
+      : candidate.written === false
+        ? '没写包'
+        : '写没写包不知道';
+  const elapsed =
+    candidate.elapsedMs === null ? '耗时未知' : `耗时 ${(candidate.elapsedMs / 1000).toFixed(1)} 秒`;
+  return `${label} · ${written} · ${elapsed}`;
+}
+
+/**
+ * **收窄一段「已处理」的候选**（**单段** · 内部用）。
+ *
+ * @param raw 后端给的那一段
+ * @returns 收窄后的条目 + 不认识的类别
+ */
+function collectDecided(raw: readonly RawCandidate[]): {
+  items: DecidedCandidate[];
+  unknownKinds: string[];
+} {
+  const items: DecidedCandidate[] = [];
+  const unknownKinds: string[] = [];
+  for (const item of raw) {
+    if (!isCandidateKind(item.kind)) {
+      if (!unknownKinds.includes(item.kind)) unknownKinds.push(item.kind);
+      continue;
+    }
+    items.push({
+      id: item.id,
+      kind: item.kind,
+      label: item.label,
+      start: item.start,
+      end: item.end,
+      reason: item.reason,
+      decision: item.decision ?? 'unknown',
+      elapsedMs: typeof item.elapsed_ms === 'number' ? item.elapsed_ms : null,
+      written: typeof item.written === 'boolean' ? item.written : null,
+    });
+  }
+  return { items, unknownKinds };
 }
 
 /** **人工改稿**（**改后接受**时给后端的那几项）。 */

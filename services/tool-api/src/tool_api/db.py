@@ -14,7 +14,11 @@
   created_at · notified_at（+ §6.1 的自增 id）
 * **`settings`**：key · value
 * **`job_logs`**：id · job_id · stage · level · message · created_at
-  （**作业日志** · 方案 §5.4 · **T20 起有写入端**；`job_files` 仍属 **T20-B1**）
+  （**作业日志** · 方案 §5.4 · **T20 起有写入端**）
+* **`job_files`**：job_id · kind · path（**产物附件登记** · 方案 §5.4 · **T20-B1**）
+  （主键 = `(job_id, kind)` → **一条作业的同一类产物只有一份登记**；
+  写入端 = `tool_api.repository.write_job_file` · 消费者 = worker 的
+  **断点续跑判据**（计划 §5.2））
 
 （字段以**方案 §5.4** 为准；§6.1 的额外字段以「+」标出。）
 
@@ -118,6 +122,7 @@ _EXPECTED_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
     ),
     "settings": ("key", "value"),
     "job_logs": ("id", "job_id", "stage", "level", "message", "created_at"),
+    "job_files": ("job_id", "kind", "path"),
 }
 
 
@@ -284,6 +289,17 @@ CREATE TABLE IF NOT EXISTS job_logs (
     level TEXT NOT NULL CHECK ({_in_clause("level", ("info", "warn", "error"))}),
     message TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+
+-- ★ 产物附件登记（方案 §5.4 · T20-B1）：作业产出**哪些文件（`kind` = 产物类别）
+-- → 消费者 = worker 的**断点续跑判据**（计划 §5.2：「jobs.stage + job_files 表
+-- 登记的产物是否齐全；缺一即从该 stage 重跑」）。
+-- ⚠️ 主键 = (job_id, kind) → **一条作业的同一类产物只有一份登记**（重复登记 = 覆盖）。
+CREATE TABLE IF NOT EXISTS job_files (
+    job_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (job_id, kind)
 );
 
 CREATE INDEX IF NOT EXISTS jobs_queue_status_idx ON jobs (queue, status, created_at);

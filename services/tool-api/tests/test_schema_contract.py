@@ -16,14 +16,20 @@ from tool_api import db
 #: 唯一真相源（方案）。
 SPEC_PATH: Path = REPO_ROOT / "实施方案.md"
 
-#: 五张表（方案 §5.4 · `job_logs` 自 T20 起有写入端）。
-TABLES: tuple[str, ...] = ("jobs", "materials", "requests", "settings", "job_logs")
+#: 六张表（方案 §5.4 · `job_logs` 自 T20 起有写入端 · `job_files` 自 **T20-B1** 起有写入端）。
+TABLES: tuple[str, ...] = (
+    "jobs",
+    "materials",
+    "requests",
+    "settings",
+    "job_logs",
+    "job_files",
+)
 
-#: **尚未建表**的表（人工留痕 · 附录 B **T20-B1**）——
+#: **尚未建表**的表 —— **一张都不剩**（`job_files` 已在 **T20-B1** 建好）。
 #: ⚠️ **前向指针不许指向已关闭的任务**（审计 BA2 / BA7 同族）：
-#: `job_files` 仍属 **T20-B1**（未开工）→ 这里**断言它确实还没建**
-#: （免得「已建」与「登记为待办」各说各话）。
-PENDING_TABLES: tuple[str, ...] = ("job_files",)
+#: 这里**断言待办清单是空的**（免得「已建」与「登记为待办」各说各话）。
+PENDING_TABLES: tuple[str, ...] = ()
 
 
 def _spec_fields() -> dict[str, list[str]]:
@@ -64,8 +70,8 @@ def test_every_table_carries_every_field_of_the_specification(tmp_path: Path) ->
             assert missing == [], f"表 {table} 缺方案 §5.4 里的字段：{missing}"
 
 
-def test_the_database_has_exactly_the_five_tables(tmp_path: Path) -> None:
-    """**五张表**（不多不少 —— `job_logs` 自 **T20** 起已建；`job_files` 仍属 **T20-B1**）。"""
+def test_the_database_has_exactly_the_six_tables(tmp_path: Path) -> None:
+    """**六张表**（不多不少 —— `job_logs` 自 **T20** 起已建；`job_files` 自 **T20-B1** 起已建）。"""
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
     with db.session(db_path) as connection:
@@ -73,16 +79,19 @@ def test_the_database_has_exactly_the_five_tables(tmp_path: Path) -> None:
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
     names = sorted(str(row["name"]) for row in rows)
-    assert names == ["job_logs", "jobs", "materials", "requests", "settings"]
+    assert names == ["job_files", "job_logs", "jobs", "materials", "requests", "settings"]
 
 
-def test_the_pending_tables_are_really_not_built_yet(tmp_path: Path) -> None:
-    """**待办表确实还没建**（`job_files` · 人工留痕 · 附录 B **T20-B1**）。
+def test_no_table_is_still_pending_because_them_are_all_built(tmp_path: Path) -> None:
+    """**待办表一张都不剩**（`job_files` 已在 **T20-B1** 建好）。
 
-    ⚠️ **为什么要有这条**：计划 §6.1 的 SQL 块里**列着** `job_files`
-    → 若它**悄悄建好了**，而台账仍写「尚未实现」→ **几层各说各话**（且不报错）。
-    → 本条把「还没建」**变成可断言的事实**；等 T20-B1 落地时**同步改这一条**。
+    ⚠️ **为什么保留这条**：台账的「待办表」清单**不许**与事实脱节
+    → 计划 §6.1 的 SQL 块里若还留着「尚未实现」，而库里**已经建好**
+    → **几层各说各话**（且不报错）→ 本条把「待办清单为空」**变成可断言的事实**。
     """
+    assert PENDING_TABLES == (), (
+        "还有表登记为待办 → 建表与台账必须同批更新（审计 BA2 / BA7 同族的前向指针）"
+    )
     db_path = tmp_path / "tool.db"
     db.init_db(db_path)
     with db.session(db_path) as connection:
@@ -90,5 +99,4 @@ def test_the_pending_tables_are_really_not_built_yet(tmp_path: Path) -> None:
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
     names = {str(row["name"]) for row in rows}
-    for table in PENDING_TABLES:
-        assert table not in names, f"{table} 已建表 → 台账「尚未实现（附录 B T20-B1）」必须同批更新"
+    assert set(TABLES) <= names, "方案 §5.4 的表**必须**都建出来"

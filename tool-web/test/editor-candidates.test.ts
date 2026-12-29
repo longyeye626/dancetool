@@ -19,7 +19,9 @@ import {
   CANDIDATE_KINDS,
   buildCandidateDecision,
   collectCandidates,
+  collectDecidedCandidates,
   computeElapsedMs,
+  describeDecision,
   isCandidateKind,
   type Candidate,
   type RawCandidate,
@@ -133,6 +135,90 @@ describe('候选抽屉 · 决策载荷', () => {
   it('耗时**不合法** → 当场报错', () => {
     expect(() => buildCandidateDecision(candidate, 'accept', -1)).toThrow();
     expect(() => buildCandidateDecision(candidate, 'accept', Number.NaN)).toThrow();
+  });
+});
+
+describe('候选抽屉 · 已处理的那两段（审计 BZ8）', () => {
+  it('**已接受 / 已拒绝**两段都收进来（界面上要看得见「处理过」）', () => {
+    const result = collectDecidedCandidates({
+      accepted: [
+        {
+          ...rawCandidate(),
+          decision: 'accept_edited',
+          decided_at: '2026-12-30T00:00:00+00:00',
+          elapsed_ms: 1200,
+          written: true,
+        },
+      ],
+      rejected: [{ ...rawCandidate({ id: 'low_confidence_2.000000_3.000000_x' }), decision: 'reject' }],
+    });
+    expect(result.accepted).toHaveLength(1);
+    expect(result.rejected).toHaveLength(1);
+    expect(result.count).toBe(2);
+    expect(result.accepted[0]?.decision).toBe('accept_edited');
+    expect(result.accepted[0]?.elapsedMs).toBe(1200);
+    expect(result.accepted[0]?.written).toBe(true);
+  });
+
+  it('**认不得**的类别 → **如实报出来**（不静默丢）', () => {
+    const result = collectDecidedCandidates({
+      accepted: [rawCandidate({ kind: 'point_part' })],
+      rejected: [],
+    });
+    expect(result.accepted).toEqual([]);
+    expect(result.unknownKinds).toEqual(['point_part']);
+    expect(result.count).toBe(0);
+  });
+
+  it('一句话说得清「这条被怎么处理的」', () => {
+    const [accepted] = collectDecidedCandidates({
+      accepted: [{ ...rawCandidate(), decision: 'accept', elapsed_ms: 2500, written: true }],
+      rejected: [],
+    }).accepted;
+    expect(describeDecision(accepted!)).toContain('接受');
+    expect(describeDecision(accepted!)).toContain('写进了包');
+    expect(describeDecision(accepted!)).toContain('2.5 秒');
+  });
+});
+
+describe('候选抽屉 · 源码级守门（审计 BZ7 / BZ8 / BZ10）', () => {
+  it('队形变化点的落点注释指向 **choreo**（不是非法的 annotations）', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'views', 'EditorView.tsx'),
+      'utf8',
+    );
+    expect(source).toContain('choreo.formation_events');
+    expect(source).not.toContain('annotations.formation_events');
+  });
+
+  it('抽屉**真的画**「已处理」那一段', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'panes', 'CandidateDrawer.tsx'),
+      'utf8',
+    );
+    expect(source).toContain('已处理');
+    expect(source).toContain('decided');
+    expect(source).toContain('decided.accepted');
+    expect(source).toContain('decided.rejected');
+    expect(source).toContain('describeDecision');
+  });
+
+  it('编辑台**把两段都接上**（不许只取待处理段）', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'views', 'EditorView.tsx'),
+      'utf8',
+    );
+    expect(source).toContain('collectDecidedCandidates');
+    expect(source).toContain('decided={decided}');
+  });
+
+  it('「没动过」判**值**不判「档位」（文档与实现一致）', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'editor', 'formation-edit.ts'),
+      'utf8',
+    );
+    expect(source).toContain('位移与朝向的**值**都没变');
+    expect(source).not.toContain('位移与朝向档位都没变');
   });
 });
 
