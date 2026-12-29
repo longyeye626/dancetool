@@ -623,8 +623,15 @@ const SHARED_LAYER_FORBIDDEN = [
     mode: 'strings',
     group: 'host',
   },
+  // ⚠️ **反向形态的边界写法**（审计 §0.89.8 登记的漏报 · 本棒整改）：
+  //   原判据写成 \b['"]… —— **\b 紧贴引号时要求「前一个字符是词字符」**
+  //   （引号本身不是词字符 → \b 只在「标识符紧挨引号」时成立）
+  //   → 「const s = 'tool' === host;」（引号前是空格）**命中不到** → **反向形态整族漏报**。
+  //   → 改成**否定后顾** (?<![\w$])（语义 = 「前一个字符不是词字符」）→ 正反两族同口径。
+  //   → 末尾额外允许**点号属性前缀**（(?:\w+\.)*）：下标形态归一后是 flags.env
+  //   → 与正向形态 flags.env === 'tool' 对称（同族不许只堵一半）。
   {
-    re: /\b['"](?:tool|product|editor|web|player)['"]\s*(?:===|!==|==|!=)\s*\b(?:host|env|runtime|impl|app|target|origin|surface|channel)\w*/i,
+    re: /(?<![\w$])['"](?:tool|product|editor|web|player)['"]\s*(?:===|!==|==|!=)\s*(?:\w+\.)*\b(?:host|env|runtime|impl|app|target|origin|surface|channel)\w*/i,
     label: '宿主取值分支（"tool" === host 之类）',
     rule: '共享层不许按宿主取值走不同路径（AGENTS.md §4 / R10）',
     scope: 'shared-only',
@@ -3360,6 +3367,32 @@ const HOST_DISCRIMINATION_PROBES = [
     source: "const doc = \"obj['isTool']\";\n",
     expectBlocked: false,
   },
+  {
+    label: '③ 宿主取值分支 · **反向形态**（字符串在前：tool === host —— 审计 §0.89.8 登记的反向漏报）',
+    file: 'packages/material/src/player/player.ts',
+    source: "const label = 'tool' === host ? 'tool' : 'product';\n",
+    expectBlocked: true,
+    expectLabel: '宿主取值分支（"tool" === host 之类）',
+  },
+  {
+    label: '③ 宿主取值分支 · **反向形态 + 下标**（字符串在前 + flags[env] —— 审计 §0.89.8）',
+    file: 'packages/material/src/player/player.ts',
+    source: "const label = 'tool' === flags['env'] ? 'tool' : 'product';\n",
+    expectBlocked: true,
+    expectLabel: '宿主取值分支（"tool" === host 之类）',
+  },
+  {
+    label: '③ 宿主取值分支 · **反向形态纯数据字符串**（纯数据里写着 tool === host —— 审计 BQ1 口径）',
+    file: 'packages/material/src/core/model.ts',
+    source: "const doc = \"'tool' === host\";\n",
+    expectBlocked: false,
+  },
+  {
+    label: '负控制：普通标识符与字符串比较（tool === kind —— 不许误报）',
+    file: 'packages/material/src/core/model.ts',
+    source: "const same = 'tool' === kind;\n",
+    expectBlocked: false,
+  },
 ];
 
 /**
@@ -4175,6 +4208,20 @@ const IMPORT_BOUNDARY_PROBE_FILE = 'packages/material/src/player/zz-import-probe
  * @returns {StepResult}
  */
 function stepImportBoundary() {
+  // ⚠️ **反例表自身必须先验**（审计 **BR1 · P3**）：这张表的**条数只被打印、不被断言**
+  //   → 整表清空 → 门禁 ⑭ **仍然全绿** → 「共享层不得 import 第三方包」的守门被**无声拆掉**。
+  const importProbeTableProblems = validateProbeTables([
+    { name: 'IMPORT_BOUNDARY_PROBES（导入边界反例表）', probes: IMPORT_BOUNDARY_PROBES },
+  ]);
+  if (importProbeTableProblems.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**导入边界反例表自身不合法**（门禁 ⑭ 的守门被拆掉了）：' + importProbeTableProblems.join('；') + ' —— ' +
+        '这张表必须**非空** + **至少一条正例**（expectBlocked:true）+ **至少一条负控制**（expectBlocked:false）' +
+        '（审计 **BR1 · P3**：整表清空 → 门禁 ⑭ 照样全绿 → 共享层 import 第三方包不会被发现）。',
+    };
+  }
   // ⚠️ **跨包 / 跨子路径追依赖**（审计 Z3 · P3）：裸包说明符指向 workspace 内部时，
   //   按该包的 exports 映射解析成文件并**继续遍历** → 「可达集不含 ajv」不再能被一行 import 绕过。
   const workspacePackages = loadWorkspacePackages();

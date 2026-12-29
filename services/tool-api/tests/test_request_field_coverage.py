@@ -27,6 +27,7 @@ from helpers import SOURCE_DIR
 from pydantic import BaseModel
 from tool_api import Settings, create_app, db, repository
 from tool_api.models import (
+    AnnotationPatchIn,
     BatchTakedown,
     ImportRequest,
     JobClearErrorRequest,
@@ -66,7 +67,18 @@ FIELD_COVERAGE_CASES: tuple[tuple[str, type[Any], str, str | None], ...] = (
     ("update_request", RequestUpdate, "body", None),
     ("takedown_materials", BatchTakedown, "body", None),
     ("put_setting", SettingPut, "body", None),
+    ("patch_material_annotations", AnnotationPatchIn, "body", None),
 )
+
+#: **不写库的路由**（写文件）用**另一族落盘层** —— 判据对两族**一视同仁**。
+#:
+#: ⚠️ **为什么要有这一族**：T23 的「写回标注」端点**不写库**（它写素材包文件）
+#:   → 它的落点是 annotation_write.write_annotations（写 package.json）
+#:   → 判据若只认 repository.*，那条路由**一个字段都不会被守**
+#:   → 改成「按路由查它的落点前缀」→ **强度不变**（字段仍必须真的进实参）。
+SINK_PREFIXES: dict[str, str] = {
+    "patch_material_annotations": "annotation_write",
+}
 
 
 def _app_tree() -> ast.Module:
@@ -201,10 +213,11 @@ def _assignments(node: ast.AST) -> dict[str, list[ast.expr]]:
     return result
 
 
-def _repository_calls(node: ast.AST) -> list[ast.Call]:
-    """路由函数里**全部** `repository.*(...)` 调用。
+def _sink_calls(node: ast.AST, prefix: str = REPOSITORY_PREFIX) -> list[ast.Call]:
+    """路由函数里**全部** `<prefix>.*(...)` 调用（**落点层**）。
 
     :param node: 路由函数节点
+    :param prefix: 落点层的模块前缀（写库的 = repository · 写文件的 = 另一族）
     :returns: 调用节点列表
     """
     calls: list[ast.Call] = []
@@ -215,7 +228,7 @@ def _repository_calls(node: ast.AST) -> list[ast.Call]:
         if (
             isinstance(func, ast.Attribute)
             and isinstance(func.value, ast.Name)
-            and func.value.id == REPOSITORY_PREFIX
+            and func.value.id == prefix
         ):
             calls.append(child)
     return calls
@@ -257,6 +270,7 @@ def _direct_reads_in_repository_arguments(
     function: ast.AST,
     root: str,
     assignments: dict[str, list[ast.expr]],
+    prefix: str = REPOSITORY_PREFIX,
 ) -> set[str]:
     """仓储调用的实参里**读到**的 `root.<字段>` 集合。
 
@@ -269,21 +283,23 @@ def _direct_reads_in_repository_arguments(
     :returns: 被读到的字段名集合
     """
     found: set[str] = set()
-    for call in _repository_calls(function):
+    for call in _sink_calls(function, prefix):
         arguments = [*call.args, *(keyword.value for keyword in call.keywords)]
         for argument in arguments:
             found |= _reads_of(argument, root, assignments)
     return found
 
 
-def _local_names_used_in_repository_arguments(function: ast.AST) -> set[str]:
+def _local_names_used_in_repository_arguments(
+    function: ast.AST, prefix: str = REPOSITORY_PREFIX
+) -> set[str]:
     """仓储调用的实参里**用到**的局部变量名。
 
     :param function: 路由函数节点
     :returns: 变量名集合
     """
     used: set[str] = set()
-    for call in _repository_calls(function):
+    for call in _sink_calls(function, prefix):
         arguments = [*call.args, *(keyword.value for keyword in call.keywords)]
         for argument in arguments:
             for child in ast.walk(argument):
@@ -344,8 +360,10 @@ def test_every_field_of_the_request_model_reaches_the_repository_call(
     """
     function = _route_function(route)
     assignments = _assignments(function)
-    direct = _direct_reads_in_repository_arguments(function, root, assignments)
-    used = _local_names_used_in_repository_arguments(function)
+    # ⚠️ **落点前缀按路由查**（写库的 = repository · 写文件的 = 另一族 · T23）。
+    prefix = SINK_PREFIXES.get(route, REPOSITORY_PREFIX)
+    direct = _direct_reads_in_repository_arguments(function, root, assignments, prefix)
+    used = _local_names_used_in_repository_arguments(function, prefix)
     missing: list[str] = []
     for field in model.model_fields:
         if field in direct:

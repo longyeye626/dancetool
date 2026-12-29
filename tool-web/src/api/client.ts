@@ -426,6 +426,37 @@ export function materialProxyUrl(materialId: string): string {
 }
 
 /**
+ * 取**段落标签的取值机**（唯一真相源 = 后端 · 由 schema 生成物推导）。
+ *
+ * ⚠️ **前端不许自带一份**（与作业状态 / 来源类型同款口径）：
+ *   自带 = **两处各说各话** → 界面能选、后端不认（**不报错**）。
+ *
+ * @returns 段落标签列表
+ */
+export function listSectionLabels(): Promise<string[]> {
+  return request<string[]>('/api/section-labels');
+}
+
+/**
+ * **写回标注**（实施计划 **T23** · 标注台）—— 合并进素材包并落盘。
+ *
+ * ⚠️ **路径由后端按素材 id 推导**（客户端**不能**指定路径）。
+ * ⚠️ **失败不许静默**：素材不存在 / 包不在位 / 请求体不合法 → 后端给 **4xx + 拒因码**
+ *   → 这里抛 {@link ApiError}（**带 reason**）→ 界面据此提示。
+ *
+ * @param materialId 素材 id
+ * @param patch patch 文档（**键名 = 包内字段名**）
+ * @returns 合并后的包（**后端返回**）
+ */
+export function patchMaterialAnnotations(materialId: string, patch: unknown): Promise<unknown> {
+  return request<unknown>(`/api/materials/${materialId}/annotations`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
+/**
  * 为一条素材建**导出作业**。
  *
  * @param materialId 素材 id

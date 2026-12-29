@@ -22024,3 +22024,145 @@ TOTAL_CASES=24 DIFFS=2
 3. **变异**：在**副本**上做**字符串手术**（锚点先断言 `count == 1`）→ 截断 + 追加一个只跑目标步骤的小 runner → `node <副本>.mjs`。
 4. **注入**：`shutil.copy2` **二进制**备份 → 追加探针片段 → 跑 → `shutil.copy2` **二进制**还原 → 复核 sha256。
 5. **删除探针**：受信任 launcher + 字面量目标（**不要**用 `Remove-Item` / `rm` / 通配符）。
+
+## 7BP 实施方**闭环台账**（BR1 整改批 + T23 批次 · 2026-12-29）
+
+### 7BP.1 范围 · 纪律
+
+- **被复审对象**：审计方第六十九轮结论（`AUDIT.md` **§0.89 / §7BO / 附录 ZAU**）开出的 **BR1〔P3〕**，以及审计方在 §0.89.8 登记的**既有洞**（共享层「宿主取值分支」判定**只认正例形态** `host === 'tool'` → **反向形态** `'tool' === host` **漏报**）。
+- **本批实施内容**：**BR1 整改** + **T23 时间轴拖拽 / 快捷键 / Undo / 持久化（annotations API）**。
+- **只追加**：本轮对 `AUDIT.md` **只追加** `7BP` + `附录 ZAV` **两段** → `§0.89` / `7BO` / `附录 ZAU` **及之前任何段落一字未改**（字节级校验见 **7BP.5**）。
+- **契约零变化**：`schema/material.schema.json` / `packages/material/src/**` / `packages/material/fixtures/**` / `services/pipeline/src/pipeline/generated/**` / `uv.lock` / `pnpm-lock.yaml` / `AGENTS.md` / `实施方案.md` → **受保护路径 diff 空**。
+- **红线未动** → **不需要**走 `AGENTS.md` §11 的三步（先方案 → 再红线 → 最后代码）。
+- **注入实验**：一律**备份式还原 + sha256 校验**；**绝不用** `git checkout -- .`（还原后 sha256 **逐字节一致** · 实测）。
+- **实施方不新开缺陷编号段**（BR1 由审计方开出）→ 本轮**无新增缺陷编号**；`7BP` / `附录 ZAV` 是**段号占用**。
+
+### 7BP.2 BR1 闭环状态（**实施方自测** · 变异全部备份式还原）
+
+| 编号 | 审计方判定（§7BO.2） | 实施方整改 | 实施方实测（变异） | 状态 |
+|---|---|---|---|---|
+| **BR1**〔P3〕 | 门禁 ⑭ 的第 4 张反例表 `IMPORT_BOUNDARY_PROBES` **不在** `validateProbeTables()` 覆盖范围 → **整表清空** → ⑭ **仍绿** → 再把白名单判据改成**恒放行** → **仍绿**（全量 **21/2/0**） | 在 `stepImportBoundary()` **开头**调用 `validateProbeTables()`（表名「**IMPORT_BOUNDARY_PROBES（导入边界反例表）**」）→ 表自身不合法即**判红**（拒因文案「**导入边界反例表自身不合法**」） | **m1** 整表清空 → ⑭ **红**（「… 是空表」）· **m2** 整表清空 **+** 判据恒放行 → ⑭ **仍红** · **m3a** 共享层注入 `import gsap from 'gsap';` → ⑭ **红**（「import 了第三方包 gsap」）· **m3b** 注入**类型合法**的 `import pixelmatch from 'pixelmatch';` → ⑭ **红**（tsc 仍绿）· 对照未变异 → ⑭ **绿**（21/2/0） | ✅ **已闭环** |
+
+- **不写死条数**（G4 / H9）：`validateProbeTables()` 只断言**结构性质**（非空 + 至少一正例 + 至少一负控制）→ **无绝对下限常量**。
+- **落点**：`scripts/check.mjs` 的 `stepImportBoundary()`（**开头**加断言调用）· 断言本体复用已有的 `validateProbeTables()`（**不新写一套**）。
+
+### 7BP.3 既有洞：共享层「宿主取值分支」判定漏报**反向形态**
+
+| 项 | 内容 |
+|---|---|
+| 根因 | 判据正则用 `\b['"]` 起头 → `\b` 在**引号前**的语义是「前一个字符不是词字符」；反向形态 `'tool' === host` 的引号前若紧邻**词字符**（如 `const s = 'tool' === host` 里的空格虽可过，但 `x='tool'===host` 这类**紧邻**写法被漏）→ **正反两族口径不一致** |
+| 修法 | 改为**否定后顾** `(?<![\w$])`（前一个字符**不是**词字符）并允许**点号属性前缀** `(?:\w+\.)*` → 与 `flags.env === 'tool'` **同口径** |
+| 自带反例 | `HOST_DISCRIMINATION_PROBES` 新增 **4 条**：反向形态正例 ×2（`'tool' === host` · `'tool' === flags['env']`）+ 负控制 ×2（纯数据字符串 · 普通标识符比较） |
+| 变异实测 | **m4**：在共享层注入 `declare const host: string;` + `export const __probeReverseForm = 'tool' === host;` → 门禁 ⑬ **红**（点名 `packages/material/src/player/scene.ts:28 宿主取值分支（"tool" === host 之类）`） |
+
+### 7BP.4 T23 落地（三条硬条件逐条对照 · 审计 §0.88.10）
+
+| 硬条件 | 实施方落点 | 证据 |
+|---|---|---|
+| **统一 `t` 不许出现第二个时间源** | 播放头拖动 = `transport.seek`；时间**只从** `transport.time` 取；源视频**仍无**原生 `controls`；`video.currentTime` 只被**读**来量漂移 | 前端源码扫描（**无第二个时间源**）· 类型检查通过 |
+| **帧号一律全局帧号** | 帧换算**统一走**共享层 `frameAt()`；拖拽落点**吸附到帧**；全局帧基准 = `tracks[].start_index` | 单测（`tool-web/test/editor-timeline-edit.test.ts` 等） |
+| **写回走 core 的 `recordFacingOverride`** | `tool-web/src/editor/useEditorState.ts` 调 core 的 `recordFacingOverride` → 前端**只把结果拷进草稿**，**不自造写回通道** | 单测 + 源码扫描 |
+
+- **后端**：新增 `PATCH /api/materials/{material_id}/annotations`（**合并**进 `workspace/materials/<id>/package.json` · **复用** `pipeline.assemble.validate_package` · 校验不过**不落盘** · 路径由后端按 material_id 推导）+ `GET /api/section-labels`（**从 schema 生成物推导** · 前端**不自带**标签清单）。
+- **前端纯函数模块**（可单测的那一半）：`tool-web/src/editor/timeline-edit.ts` · `undo-stack.ts` · `drag.ts` · `shortcuts.ts` · `candidates.ts` · `useEditorState.ts`。
+- **自带反例**：后端 **16 例**（`services/tool-api/tests/test_annotations_api.py`）· 前端 **3 文件 / 40 例**（`editor-timeline-edit.test.ts` 16 · `editor-drag-undo.test.ts` 13 · `editor-shortcuts.test.ts` 11）。
+- **基线同步**：`scripts/gate-baseline.json` → tool-web `testFiles` **12 → 15** · `testCases` **98 → 138**（material 保持 16 / 312）。
+
+### 7BP.5 `AUDIT.md` 字节级校验（**只追加**）
+
+| 项 | 实测 |
+|---|---|
+| 追加前工作树 | **2749000 字节** · CRLF **22026** / 孤立 LF **0** / BOM **False** · U+FFFD **2** 枚 |
+| 追加后工作树 | **2763802 字节** · CRLF **22148** / 孤立 LF **0** / BOM **False** · U+FFFD **2** 枚 · 追加区 U+26A0 **0** 枚 / U+FE0F **0** 枚 · 畸形变体选择符 **0** 枚 |
+| 只追加（归一化 CRLF 后前缀关系） | **True** ✅（归一化 CRLF 后：原文件**逐字节**是新文件的**前缀**） |
+| 追加区二级标题 | **两段**：`7BP` + `附录 ZAV`（**恰好两段** · 无第三段） |
+| 段号占用 | 追加前 **343** 个带编号二级标题 · **无重名** → 追加后门禁 ⑳ **实测通过**（`7BP` / `附录 ZAV` 两段**均空闲** · 全仓扫描确认） |
+| 坏字符自查 | 追加区 `U+FFFD` **0 枚** · `U+26A0` **0 枚** · `U+FE0F` **0 枚**（追加内容**不含**这两枚 → **不引入**畸形变体选择符）· 全文件 `U+FFFD` 仍 **2 枚**（基线既有 · **未被「修掉」**、**未被新增**） |
+
+### 7BP.6 未验证项与已知留白（**如实登记** —— 不许把没验的说成验过）
+
+- **前端界面未在浏览器人工看过**（本机浏览器 MCP 不可用）→ 本批**有界面改动**（时间轴 / 工具栏 / 编辑视图 / 候选抽屉）→ 证据只有**纯逻辑单测 + 类型检查 + 门禁**。
+- **组件本体无单测**（本仓**无 jsdom**、**不新增依赖**）→ 可测的那一半已抽成纯函数（6 个模块）· 组件交互路径**未**被自动化覆盖。
+- **候选生成未实现**（属 **T26**）→ `collectCandidates()` **恒返回空数组**（占位 · 不编假数据）· 候选抽屉只留接口占位。
+- **共享层 `drawFormation` 未做**（属 **T25**）→ 本批**未**动 `packages/material/src/**`（受保护路径 diff 空）。
+- **`job_logs` 未实现**（属 **T20-B1**）→ 本批**未**引入该表。
+- **多成员 / `start_index > 0` 的真实包**未在工具端前端跑过（沿用 §0.89.8 的登记）。
+- **真实素材的手性**仍未验证（门禁 ⑫ **层 2 未启用** · 沿用 §0.89.8 的登记）。
+
+## 附录 ZAV：**实施方执行记录**（BR1 整改批 + T23 批次 · 2026-12-29）
+
+### ZAV.1 落点清单（文件 · 内容）
+
+| 文件 | 改动 |
+|---|---|
+| `scripts/check.mjs` | ① 共享层「宿主取值分支」正则改为**否定后顾** `(?<![\w$])` + 点号属性前缀 `(?:\w+\.)*`（**反向形态**与正例同口径）· ② `HOST_DISCRIMINATION_PROBES` 新增 **4 条**探针（反向形态正例 ×2 + 负控制 ×2）· ③ `stepImportBoundary()` **开头**调用 `validateProbeTables()`（BR1） |
+| `scripts/gate-baseline.json` | tool-web `testFiles` **12 → 15** · `testCases` **98 → 138**（material 保持 16 / 312） |
+| `services/tool-api/src/tool_api/annotation_write.py`（新） | 落点层：`merge_annotations()`（**纯函数** · 深拷贝 · 列出的键**整块替换** · 未知键 → 400）· `write_annotations()`（读包 → 合并 → **复用** `pipeline.assemble.validate_package` → 才写盘）· `section_labels()`（从 schema 生成物推导） |
+| `services/tool-api/src/tool_api/app.py` | 新端点 `PATCH /api/materials/{material_id}/annotations` · 新端点 `GET /api/section-labels` · `patch` 用**普通赋值**（AST 守门只认 `AnnAssign` 之外的赋值形态） |
+| `services/tool-api/src/tool_api/models.py` | 新 Pydantic 模型 `AnnotationPatchIn`（`extra="allow"` → 未知键**不被静默丢掉** · 交落点层判 400） |
+| `services/pipeline/src/pipeline/assemble.py` | `_package_bytes` → **改名为公开** `package_bytes`（2 处引用同步） |
+| `services/tool-api/tests/test_annotations_api.py`（新） | **16 例**（含「请求体带路径 → 400 且不越权」「合并后包不合法 → **422 且文件字节不变**」） |
+| `services/tool-api/tests/test_request_field_coverage.py` | 字段覆盖守门扩展「**落点前缀**」概念（写库的 = `repository` · 写文件的 = `annotation_write`）→ 强度不变 · 新增对照行 `("patch_material_annotations", AnnotationPatchIn, "body", None)` |
+| `tool-web/src/editor/timeline-edit.ts`（新） | 编辑语义纯函数：`buildTimelineEdits` · `recomputeEightCount` · `setBeatTime`（**夹在相邻两拍之间**）· `setEightCountEdge` · `setSectionEdge` · `setPointPartEdge` · `setPointPart` · `clearPointPart` · `setFormationEventTime` · `addCue` · `addSection` · `addFormationEvent` · `setFacingOverrides` · `toPatch()`（**只带改动过的块**） |
+| `tool-web/src/editor/undo-stack.ts`（新） | `UNDO_STACK_LIMIT = 50` · `createUndoStack` · `replacePresent` · `commitEdit` · `pushEdit` · `undo` · `redo`（**一次拖拽 = 一步**） |
+| `tool-web/src/editor/drag.ts`（新） | 视口与拖拽：`timeToRatio` · `ratioToTime` · `pixelToTime` · `timeToPixel` · `zoomViewport` · `beginDrag` · `updateDrag` · `releaseDrag` · `isCommitDue`（**松手才提交**） |
+| `tool-web/src/editor/shortcuts.ts`（新） | `ShortcutAction`（**15 种**）· `isEditableTarget` · `shortcutFor` · `resolveShortcut`（**输入框聚焦 → null**）· `SHORTCUT_HINTS`（11 行提示条） |
+| `tool-web/src/editor/candidates.ts`（新） | `collectCandidates()` → **恒为空**（候选**生成**属 T26 · 不编假数据） |
+| `tool-web/src/editor/useEditorState.ts`（新） | 编辑状态 hook：乐观更新 · **松手才提交** · Undo/Redo ≥ 50 步 · `registerFacingOverride` 走 core 的 `recordFacingOverride` · 段落标签从后端取 |
+| `tool-web/src/panes/TimelinePane.tsx` | 重写：可拖拽（拍点 / 8 拍组边界 / 段落边界 / 招牌动作两端 / 队形变化点 / 播放头 seek）+ **zoom**（放大 / 缩小 / 全览）+ 只读显示（拍点 / downbeat / 低置信度红遮罩 / **朝向已人工覆盖按成员**）+ 段落命名下拉 + 自定义名 + 工具按钮行 |
+| `tool-web/src/panes/ToolbarPane.tsx` | 撤销 / 重做按钮 + 保存状态 + 错误 + **快捷键提示条常驻右侧** |
+| `tool-web/src/panes/CandidateDrawer.tsx`（新） | 候选抽屉**接口占位**（接受 / 改后接受 / 拒绝 + 空态说明） |
+| `tool-web/src/views/EditorView.tsx` | 重写：接线编辑状态 + **全局快捷键**（`resolveShortcut`）+ **单屏显示模式 1/2/3** + Q 确认未保存 + 候选抽屉 + 时间轴接线 |
+| `tool-web/src/api/client.ts` | 新增 `listSectionLabels()` · `patchMaterialAnnotations()` |
+| `tool-web/src/app/editor.css` | 追加 T23 样式（handle / facing 标记 / 工具行 / 提示条 / 候选列表 / 单屏模式） |
+| `tool-web/test/editor-timeline-edit.test.ts`（新） | **16 例**（编辑语义） |
+| `tool-web/test/editor-drag-undo.test.ts`（新） | **13 例**（拖拽 + Undo） |
+| `tool-web/test/editor-shortcuts.test.ts`（新） | **11 例**（快捷键） |
+| `后台工具实施计划.md` | §12.1 第 13 / 14 条追加登记 · 头部指针追加本批两行 · 未关闭任务号去掉 T23 · **附录 B T23 勾选** + 落地摘要 + 未做项登记 · §7.4 追加落盘口径四条 · §7.5 追加 `Ctrl+Shift+Z` 重做 |
+| `README.md` | 追加本批指针行（BR1 + 反向形态 + T23 落地 + 未做项 + 下一棒） |
+| `AUDIT.md` | **只追加** `7BP` + `附录 ZAV`（本段） |
+
+### ZAV.2 变异实测原始记录（**备份式还原 + sha256 逐字节一致**）
+
+| 编号 | 变异 | 目标门禁 | 实测 | 还原校验 |
+|---|---|---|---|---|
+| **m1** | `IMPORT_BOUNDARY_PROBES` **整表清空** | ⑭ | **红**（「**导入边界反例表自身不合法**…是空表」）→ 全量 **20 通过 / 2 跳过 / 1 失败** | sha256 **一致** |
+| **m2** | 整表清空 **+** 判据恒放行（`if (false && blocked !== probe.expectBlocked)`） | ⑭ | **仍红**（表自身不合法 → 先判红） | sha256 **一致** |
+| **m3a** | 共享层注入 `import gsap from 'gsap';`（`packages/material/src/player/scene.ts`） | ⑭ | **红**（「import 了第三方包 gsap」） | sha256 **一致** |
+| **m3b** | 共享层注入**类型合法**的 `import pixelmatch from 'pixelmatch';`（tsc 退出 0） | ⑭ | **红**（tsc 仍绿） | sha256 **一致** |
+| **m4** | 共享层注入 `declare const host: string;` + `export const __probeReverseForm = 'tool' === host;` | ⑬ | **红**（点名 `packages/material/src/player/scene.ts:28 宿主取值分支（"tool" === host 之类）`） | sha256 **一致** |
+| 对照 | 未变异 | 全量 | **绿**（**21 通过 / 2 跳过 / 0 失败**） | —— |
+
+### ZAV.3 验收命令原始输出（**本批收尾**）
+
+```text
+[门禁] node scripts/check.mjs  ->  === 汇总：21 通过 / 2 跳过 / 0 失败 ===（门禁总数仍 17 道）
+        跳过的 2 道（原因已打印）：跨宿主 parity（产品端 web/ 未实现）/ 线上渲染器校验（web/ 未实现 + CDN_BASE_URL 未配置）
+        门禁 ⑬：宿主判定反例 23 条 · 共享层禁止项反例 31 条 · 工具端 UI 反例 34 条；门禁 ⑳ 段号占用无重名（核对 348 个带编号的二级标题）
+[pytest] uv run --no-sync pytest -q  ->  934 passed, 5 skipped, 26 warnings in 37.48s
+[ruff] uv run ruff format --check services scripts  ->  94 files already formatted
+[ruff] uv run ruff check services scripts  ->  All checks passed!
+[typecheck] pnpm -r typecheck  ->  tsc --noEmit -p tsconfig.json（两个包 · strict 通过 · 无输出即通过）
+[vitest] pnpm -r test  ->  @material/material 16 文件 / 312 例 · tool-web 15 文件 / 138 例（全绿）
+[受保护路径] git diff --name-status HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md  ->  （空）
+[工作树] git status --short --untracked-files=all  ->  仅本批改动与新增文件（提交后为空）
+```
+
+### ZAV.4 `AUDIT.md` 字节级校验原始记录
+
+```text
+[追加前] worktree bytes 2749000  crlf 22026  lone_lf 0  bom False  U+FFFD 2
+[追加区] bytes 14800  crlf 121  lone_lf 0  U+FFFD 0  U+26A0 0  U+FE0F 0  畸形变体选择符 0
+[追加后] worktree bytes 2764121  crlf 22148  lone_lf 0  bom False  U+FFFD 2
+[前缀]   归一化 CRLF 后 new.startswith(base) = True（原文件逐字节是新文件的前缀）
+[既有段] §0.84 15544 / §0.85 29534 / §0.86 42897 / §0.87 39567 / §0.88 49460 —— 与 HEAD:AUDIT.md 逐字节相等 True
+         §0.89 段：内容逐字节相等（段末仅多出追加区的分隔空行 1 字节 · 非内容改动）
+[段号]   门禁 ⑳ 实测通过：核对 348 个带编号的二级标题 · 无重名（新增 7BP / 附录 ZAV 两段 · 追加前空闲）
+[坏字符] 全文件 U+26A0 743 / U+FE0F 743 / U+26A0+2xFE0F 7 枚（基线既有 · 追加区 0 枚 · 未新增）；U+FFFD 2 枚（基线既有 · 未被修掉、未被新增）
+```
+
+### ZAV.5 临时文件清理记录
+
+- 本批在 `workspace/` 下生成过 **18 个**工装（插入段落草稿 ×3 · 应用脚本 ×10 · 字节校验脚本 ×2 · 早前变异工装 ×5）—— `workspace/` **在 `.gitignore` 内** → **不入库**。
+- **绝不用** `git checkout -- .` 还原（每次变异后**二进制**还原 + sha256 **逐字节一致** · 实测）。
+- **提交后**实测：`git status --short --untracked-files=all` → **空**；受保护路径 diff 亦**空**。

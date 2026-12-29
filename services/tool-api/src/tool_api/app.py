@@ -29,10 +29,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pipeline.ingest import STAGE_ROTATION_PRESETS
 from pipeline.store import InvalidIdentifierError, NonAsciiFilenameError, Workspace
 
-from . import db, editor, repository
+from . import annotation_write, db, editor, repository
 from .clock import Clock, SystemClock, iso_timestamp
 from .config import ALLOWED_CORS_ORIGINS, Settings
 from .models import (
+    AnnotationPatchIn,
     BatchTakedown,
     Health,
     ImportFieldOut,
@@ -138,6 +139,17 @@ def _read_error(exc: editor.EditorReadError) -> HTTPException:
     """把编辑台只读端点的读取失败映射成 HTTP 响应（**带拒因码**）。
 
     :param exc: 读取失败
+    :returns: HTTP 异常
+    """
+    if exc.status_code == status.HTTP_404_NOT_FOUND:
+        return NotFoundError(exc.detail, reason=exc.reason)
+    return ReasonedError(exc.status_code, exc.detail, reason=exc.reason)
+
+
+def _write_error(exc: annotation_write.AnnotationWriteError) -> HTTPException:
+    """把标注写回的失败映射成 HTTP 响应（**带拒因码**）。
+
+    :param exc: 写回失败
     :returns: HTTP 异常
     """
     if exc.status_code == status.HTTP_404_NOT_FOUND:
@@ -437,6 +449,15 @@ def create_app(
         """
         return list(EXPORTABLE_MATERIAL_STATUSES)
 
+    @app.get("/api/section-labels", response_model=list[str])
+    def list_section_labels() -> list[str]:
+        """**段落标签的取值机**（唯一真相源 = schema · **由生成物推导**）。
+
+        ⚠️ **前端不许自带一份**：自带 = **两处各说各话**（schema 改了这里没改）
+        → 界面能选、后端不认（**不报错**）。
+        """
+        return list(annotation_write.section_labels())
+
     @app.get("/api/stage-rotation-presets", response_model=list[StageRotationPresetOut])
     def list_stage_rotation_presets() -> list[dict[str, Any]]:
         """**机位四档**（**唯一真相源 = `pipeline.ingest.STAGE_ROTATION_PRESETS`**）。
@@ -708,6 +729,60 @@ def create_app(
                 reason=editor.READ_REASON_PROXY_UNAVAILABLE,
             )
         return FileResponse(proxy_path, media_type="video/mp4")
+
+    @app.patch("/api/materials/{material_id}/annotations")
+    def patch_material_annotations(
+        material_id: str, body: AnnotationPatchIn, request: Request
+    ) -> dict[str, Any]:
+        """**写回标注**（实施计划 **T23** · 标注台）—— 合并进素材包并落盘。
+
+        ⚠️ **只写这一个素材的 package.json**：路径**由 material_id 推导**
+        （客户端**不能**指定路径 → 目录穿越在后端就被拒）。
+        ⚠️ **合并后过 schema 校验**（复用 pipeline.assemble.validate_package）
+        → 不合契约 → **不落盘** + 拒因码。
+        ⚠️ **列出的键整块替换**；没列的键**原样保留**。
+        """
+        current_settings = _settings(request)
+        with db.session(current_settings.db_path) as conn:
+            if repository.get_material(conn, material_id) is None:
+                raise NotFoundError(
+                    f"素材不存在：{material_id}",
+                    reason=annotation_write.WRITE_REASON_MATERIAL_NOT_FOUND,
+                )
+        # ⚠️ **每一块都可缺省**：缺省 = **那一块不动**（合并语义 · 计划 §7.4）。
+        patch = {
+            "beats": body.beats,
+            "downbeats": body.downbeats,
+            "eight_counts": body.eight_counts,
+            "sections": body.sections,
+            "point_part": body.point_part,
+            "cues": body.cues,
+            "facing_overrides": body.facing_overrides,
+            "formation_events": body.formation_events,
+        }
+        provided = body.model_fields_set
+        for key in (
+            "beats",
+            "downbeats",
+            "eight_counts",
+            "sections",
+            "cues",
+            "facing_overrides",
+            "formation_events",
+        ):
+            if key not in provided:
+                patch.pop(key, None)
+        # ⚠️ **point_part 显式传 null = 「取消招牌动作」** → 与「没传」要分得开。
+        if "point_part" not in provided:
+            patch.pop("point_part", None)
+        # ⚠️ **不认识的键**一起交下去 → 落盘层判（400 + 拒因码 · 不静默丢掉）。
+        patch.update(body.model_extra or {})
+        try:
+            return annotation_write.write_annotations(
+                current_settings.workspace_root, material_id, patch
+            )
+        except annotation_write.AnnotationWriteError as exc:
+            raise _write_error(exc) from exc
 
     @app.patch("/api/materials/{material_id}/status", response_model=MaterialOut)
     def set_material_status(

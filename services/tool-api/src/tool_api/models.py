@@ -8,9 +8,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .stages import JOB_STATUSES, SOURCE_KINDS
 
@@ -18,6 +18,7 @@ from .stages import JOB_STATUSES, SOURCE_KINDS
 TWO_PI: float = 6.283185307179586
 
 __all__ = [
+    "AnnotationPatchIn",
     "BatchTakedown",
     "Health",
     "ImportFieldOut",
@@ -285,6 +286,29 @@ class MaterialStatusUpdate(BaseModel):
     """**改素材状态位**的请求体（发布 / 下架）。"""
 
     status: MaterialStatusName
+
+
+class AnnotationPatchIn(BaseModel):
+    """**写回标注**的请求体（实施计划 **T23** · 标注台）。
+
+    ⚠️ **每一块都可缺省**：缺省 = **那一块不动**（合并语义 · 计划 §7.4）。
+    ⚠️ **块内是原始字段**（dict）→ **形状与取值域的判定在落盘层**
+      （tool_api.annotation_write · 那里有一份**逐字段**的校验 + 拒因码）。
+    ⚠️ **extra="allow"**：**不认识的键不许被静默丢掉**
+      → 交给落盘层判（400 + 拒因码 annotations_unknown_field）。
+      （Pydantic 的缺省是「忽略」→ 那会让拼错的字段名**静默消失**。）
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    beats: list[float] | None = None
+    downbeats: list[float] | None = None
+    eight_counts: list[dict[str, Any]] | None = None
+    sections: list[dict[str, Any]] | None = None
+    point_part: dict[str, Any] | None = None
+    cues: list[dict[str, Any]] | None = None
+    facing_overrides: list[dict[str, Any]] | None = None
+    formation_events: list[dict[str, Any]] | None = None
 
 
 class BatchTakedown(BaseModel):

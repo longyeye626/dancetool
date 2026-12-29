@@ -204,3 +204,104 @@
 .timeline__note {
   opacity: 0.6;
 }
+
+/* ── 标注台（T23）────────────────────────────────────────────────────── */
+
+.toolbar__shortcuts {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.toolbar__shortcut kbd {
+  font-family: ui-monospace, 'Cascadia Mono', monospace;
+  border: 1px solid #2f2f3a;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.toolbar__error {
+  font-size: 12px;
+  color: #ff9b9b;
+}
+
+.editor__slot {
+  min-width: 0;
+}
+
+.editor__grid--source .editor__slot--figure,
+.editor__grid--source .editor__slot--formation {
+  display: none;
+}
+
+.editor__grid--figure .editor__slot--source,
+.editor__grid--figure .editor__slot--formation {
+  display: none;
+}
+
+.timeline__tick--beat {
+  cursor: ew-resize;
+  width: 2px;
+  background: #55688c;
+}
+
+.timeline__handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.timeline__handle--start {
+  left: 0;
+}
+
+.timeline__handle--end {
+  right: 0;
+}
+
+.timeline__marker--facing {
+  background: #7ef2c1;
+}
+
+.timeline__marker--formation {
+  cursor: ew-resize;
+}
+
+.timeline__tools,
+.timeline__sections {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.timeline__section-name {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.candidates {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+
+.candidates__item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 2px 0;
+}
+
+.candidates__label {
+  flex: 1;
+}

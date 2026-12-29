@@ -458,7 +458,7 @@ def assemble_package(spec: PackageSpec, *, workspace: Workspace) -> AssembleResu
             stale.unlink()
 
     package_path = material_dir / PACKAGE_FILE_NAME
-    _write_bytes(package_path, _package_bytes(package))
+    _write_bytes(package_path, package_bytes(package))
     return AssembleResult(
         material_dir=material_dir,
         package_path=package_path,
@@ -538,7 +538,7 @@ def assert_material_artifacts(workspace: Workspace, material_id: str) -> None:
             )
 
 
-def _package_bytes(package: Mapping[str, object]) -> bytes:
+def package_bytes(package: Mapping[str, object]) -> bytes:
     """把包字典序列化成**确定的**字节（UTF-8 · `\n` 行尾 · 末尾换行）。
 
     :param package: 包字典
