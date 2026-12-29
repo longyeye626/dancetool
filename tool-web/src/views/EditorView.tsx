@@ -20,8 +20,23 @@ import {
   type FormationRootTrack,
 } from '@material/material/player';
 
-import { ApiError, patchMaterialMemberFacing, patchMaterialMemberRoot } from '../api/client';
-import { collectCandidates } from '../editor/candidates';
+import {
+  ApiError,
+  decideMaterialCandidate,
+  listCandidateKinds,
+  listMaterialCandidates,
+  patchMaterialMemberFacing,
+  patchMaterialMemberRoot,
+} from '../api/client';
+import {
+  buildCandidateDecision,
+  collectCandidates,
+  isCandidateKind,
+  type Candidate,
+  type CandidateDecision,
+  type CandidateEdits,
+  type CollectedCandidates,
+} from '../editor/candidates';
 import {
   applyFormationCommitToKeyPoints,
   formationAffectedFrames,
@@ -257,7 +272,79 @@ export function EditorView({ materialId, onClose }: Props) {
     [material, materialId, formationKeyPoints, reload, syncFacingOverridePort],
   );
 
-  const candidates = useMemo(() => collectCandidates(), []);
+  /** **候选**（**真实数据** · 从后端取 · 实施计划 **T26**）。 */
+  const [candidates, setCandidates] = useState<CollectedCandidates>({
+    candidates: [],
+    unknownKinds: [],
+  });
+
+  /**
+   * **拉一遍候选**（**素材换了就重拉**）。
+   *
+   * ⚠️ **类别取值机从后端取**（前端**不许**自带一份）→ 后端加了新类别而前端没跟上
+   *   → **如实报出来**（`unknownKinds`），不静默丢。
+   */
+  const reloadCandidates = useCallback(async (): Promise<void> => {
+    const [kinds, listing] = await Promise.all([
+      listCandidateKinds(),
+      listMaterialCandidates(materialId),
+    ]);
+    const collected = collectCandidates(listing.pending);
+    const extra = kinds.map((item) => item.key).filter((kind) => !isCandidateKind(kind));
+    setCandidates({
+      candidates: collected.candidates,
+      unknownKinds: [...collected.unknownKinds, ...extra],
+    });
+  }, [materialId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [kinds, listing] = await Promise.all([
+          listCandidateKinds(),
+          listMaterialCandidates(materialId),
+        ]);
+        if (cancelled) return;
+        const collected = collectCandidates(listing.pending);
+        const extra = kinds.map((item) => item.key).filter((kind) => !isCandidateKind(kind));
+        setCandidates({
+          candidates: collected.candidates,
+          unknownKinds: [...collected.unknownKinds, ...extra],
+        });
+      } catch (cause) {
+        if (!cancelled) setError(describeEditorError(cause));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [materialId]);
+
+  /**
+   * **对一条候选做决策**（**人的动作** · 候选**不许**自动变成正式标注）。
+   *
+   * ⚠️ **写回了包 → 重读素材**（人偶 / 队形图要看到新数据）；
+   *   **只标记已处理** → 只重拉候选（包没变 → 不必重读）。
+   */
+  const decideCandidate = useCallback(
+    async (
+      candidate: Candidate,
+      decision: CandidateDecision,
+      elapsedMs: number,
+      edits?: CandidateEdits,
+    ): Promise<void> => {
+      try {
+        const payload = buildCandidateDecision(candidate, decision, elapsedMs, edits);
+        const result = await decideMaterialCandidate(materialId, candidate.id, payload);
+        if (result.package_updated) await reload();
+        await reloadCandidates();
+      } catch (cause) {
+        setError(describeEditorError(cause));
+      }
+    },
+    [materialId, reload, reloadCandidates],
+  );
 
   /** 播放头的时刻（**秒** · 唯一的时间来源 = transport）。 */
   const playheadTime = session === null ? 0 : timeOfFrame(session.frame, session.fps);
@@ -417,10 +504,17 @@ export function EditorView({ materialId, onClose }: Props) {
         </div>
       </div>
       <CandidateDrawer
-        candidates={candidates}
-        onAccept={() => undefined}
-        onAcceptEdited={() => undefined}
-        onReject={() => undefined}
+        candidates={candidates.candidates}
+        unknownKinds={candidates.unknownKinds}
+        onAccept={(candidate, elapsedMs) => {
+          void decideCandidate(candidate, 'accept', elapsedMs);
+        }}
+        onAcceptEdited={(candidate, edits, elapsedMs) => {
+          void decideCandidate(candidate, 'accept_edited', elapsedMs, edits);
+        }}
+        onReject={(candidate, elapsedMs) => {
+          void decideCandidate(candidate, 'reject', elapsedMs);
+        }}
       />
       {timeline === null ? null : (
         <TimelinePane

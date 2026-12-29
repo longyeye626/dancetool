@@ -724,3 +724,139 @@ export function patchMaterialMemberFacing(
     },
   );
 }
+
+/**
+ * **候选类别**的一项（后端给的取值机 · 唯一真相源 = **管线那一份** · 实施计划 **T26**）。
+ *
+ * ⚠️ **前端不许自带一份取值机**（与 `content-kinds` / 作业状态同款口径）
+ *   → 候选类别决定「**接受**写回包的哪一块」→ 两处各说各话 = 界面能选、后端不认
+ *   （**不报错**）。
+ */
+export interface CandidateKindOption {
+  /** 类别的键（**机器可读**）。 */
+  readonly key: string;
+  /** 显示名（**后端给** · 前端不许自己编）。 */
+  readonly label: string;
+}
+
+/**
+ * 后端给的**一条候选**（**未经信任** → 收窄在 `editor/candidates.ts` 里做）。
+ */
+export interface MaterialCandidate {
+  /** **稳定 id**（由后端派生 · 客户端不许自己拼）。 */
+  readonly id: string;
+  /** 类别。 */
+  readonly kind: string;
+  /** 显示名。 */
+  readonly label: string;
+  /** 起始（**秒**）。 */
+  readonly start: number;
+  /** 结束（**秒**）。 */
+  readonly end: number;
+  /** 判据代号。 */
+  readonly reason: string;
+  /** 补充信息（**只读**）。 */
+  readonly detail: Record<string, unknown>;
+  /** 决策（**待处理** = `null`）。 */
+  readonly decision: string | null;
+  /** 决策时刻（**ISO** · 待处理 = `null`）。 */
+  readonly decided_at: string | null;
+  /** **人工耗时**（**毫秒** · 待处理 = `null`）。 */
+  readonly elapsed_ms: number | null;
+  /** 这次决策**有没有写包**（待处理 = `null`）。 */
+  readonly written: boolean | null;
+}
+
+/**
+ * 一条素材的**候选**（三段 · 实施计划 **T26**）。
+ *
+ * ⚠️ **拒绝过的不在 `pending` 里**（计划 §10.2 第 5 条：避免下次又被提出来）。
+ */
+export interface MaterialCandidateList {
+  /** 待处理。 */
+  readonly pending: readonly MaterialCandidate[];
+  /** 已接受。 */
+  readonly accepted: readonly MaterialCandidate[];
+  /** 已拒绝。 */
+  readonly rejected: readonly MaterialCandidate[];
+  /** 待处理条数。 */
+  readonly count: number;
+}
+
+/**
+ * **候选决策**的结果（**写了什么 / 没写什么**都如实报）。
+ */
+export interface CandidateDecisionResult {
+  /** 候选 id。 */
+  readonly candidate_id: string;
+  /** 类别。 */
+  readonly kind: string;
+  /** 决策。 */
+  readonly decision: string;
+  /** 这次**有没有写包**。 */
+  readonly written: boolean;
+  /** 素材包**有没有变**。 */
+  readonly package_updated: boolean;
+  /** 决策时刻（**ISO**）。 */
+  readonly decided_at: string;
+  /** **人工耗时**（**毫秒**）。 */
+  readonly elapsed_ms: number;
+  /** 说明（**给人看**）。 */
+  readonly note: string;
+}
+
+/**
+ * 取**候选类别的取值机**（唯一真相源 = 后端 · 实施计划 **T26**）。
+ *
+ * @returns 候选类别列表
+ */
+export function listCandidateKinds(): Promise<CandidateKindOption[]> {
+  return request<CandidateKindOption[]>('/api/candidates/kinds');
+}
+
+/**
+ * 取**这条素材的候选**（待处理 / 已接受 / 已拒绝）。
+ *
+ * ⚠️ **路径由后端按素材 id 推导**（客户端**不能**指定路径）。
+ *
+ * @param materialId 素材 id
+ * @returns 候选列表
+ */
+export function listMaterialCandidates(materialId: string): Promise<MaterialCandidateList> {
+  return request<MaterialCandidateList>(
+    `/api/materials/${encodeURIComponent(materialId)}/candidates`,
+  );
+}
+
+/**
+ * **对一条候选做决策**（接受 / 改后接受 / 拒绝 · 实施计划 **T26**）。
+ *
+ * ⚠️ **候选不许自动变成正式标注**（`AGENTS.md` §7.2）→ 这里是**人的动作**。
+ * ⚠️ **每条决策都带耗时**（`elapsed_ms` 必填 · 计划 §10.3 的验收指标）。
+ * ⚠️ **失败不许静默**：后端给 **4xx / 5xx + 拒因码** → 这里抛 {@link ApiError}。
+ *
+ * @param materialId 素材 id
+ * @param candidateId 候选 id（**由后端派生**）
+ * @param payload 决策载荷
+ * @returns 决策结果
+ */
+export function decideMaterialCandidate(
+  materialId: string,
+  candidateId: string,
+  payload: {
+    readonly decision: string;
+    readonly elapsed_ms: number;
+    readonly start?: number;
+    readonly end?: number;
+    readonly note?: string;
+  },
+): Promise<CandidateDecisionResult> {
+  return request<CandidateDecisionResult>(
+    `/api/materials/${encodeURIComponent(materialId)}/candidates/${encodeURIComponent(candidateId)}/decision`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  );
+}

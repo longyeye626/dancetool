@@ -1,38 +1,211 @@
 /**
- * **候选抽屉的数据口径**（实施计划 **T23** · 标注台 · 计划 §7.7）—— **纯函数**。
+ * **候选抽屉的数据口径**（实施计划 **T26** · 阶段 ⑦ · 候选确认闭环）—— **纯函数**。
  *
- * ⚠️ **本阶段只留接口**（计划 §7.7：「本阶段先把抽屉与数据读通，阶段 ⑦ 再接生成逻辑」）：
- *   **候选生成属 T26** → 本模块**不生成**任何候选。
- * ⚠️ **为什么留一个空实现**：抽屉 / 动作 / 挂载点**先接通**
- *   → 阶段 ⑦ 只需把 collectCandidates 换成真正的生成器，界面**不用重写**。
+ * ⚠️ **候选不是权威值**：机器给候选，**人只确认**（`AGENTS.md` §7.2：
+ *   发布前人工确认 · 候选**不许**自动变成正式标注）→ 「接受」是**人的动作**。
+ *
+ * ⚠️ **候选类别不许自带一份**（运行期取值机 = 后端 `GET /api/candidates/kinds` ·
+ *   唯一真相源 = **管线那一份**）→ 本文件里的 `CANDIDATE_KINDS` 只是
+ *   **编译期**的类型约束（收窄用），**运行期**的类别**从后端取**。
+ *   → 两者的一致性由**跨层用例**守着（后端取值机 vs 前端编译期清单）。
+ *
+ * ⚠️ **本仓没有 jsdom** → 组件本体渲染不出来 → **可测的那一半必须抽成纯函数**
+ *   （与 `timeline-edit.ts` / `motion-edit.ts` 同款口径）。
  */
 
-/** **候选**的一类。 */
-export type CandidateKind = 'section' | 'point_part' | 'formation_event' | 'low_confidence';
+/** **候选**的一类（**编译期**联合类型 · **运行期**取值机从后端取）。 */
+export type CandidateKind =
+  | 'eight_count'
+  | 'facing_block'
+  | 'formation_change'
+  | 'low_confidence';
 
-/** 一条候选。 */
-export interface Candidate {
-  /** 稳定 id（**同一份候选重复读出来的 id 相同** → 界面能拿它做 React key）。 */
+/**
+ * **候选类别**的**编译期**清单（**只用于收窄**）。
+ *
+ * ⚠️ **为什么它不是「取值机」**：取值机**只有一份** = 后端那个端点
+ *   （`pipeline.candidates` 派生）→ 前端自带一份运行期清单 = **各说各话**
+ *   → 界面能选、后端不认（**不报错**）。
+ *   → 这里只是**类型**：后端加了新类别而前端还没跟上时，
+ *   {@link collectCandidates} 会把那些候选**如实报出来**（不静默丢）。
+ */
+export const CANDIDATE_KINDS = [
+  'eight_count',
+  'facing_block',
+  'formation_change',
+  'low_confidence',
+] as const satisfies readonly CandidateKind[];
+
+/** **决策**的一类（接受 / 改后接受 / 拒绝）。 */
+export type CandidateDecision = 'accept' | 'accept_edited' | 'reject';
+
+/** 后端给的**一条候选**（**未经信任** → 收窄在 {@link collectCandidates} 里做）。 */
+export interface RawCandidate {
+  /** **稳定 id**（由后端派生 · 客户端不许自己拼）。 */
   readonly id: string;
-  /** 哪一类候选。 */
-  readonly kind: CandidateKind;
-  /** 显示名。 */
+  /** 类别（**取值机外的值**可能出现 → 收窄时报出来）。 */
+  readonly kind: string;
+  /** 显示名（**后端给** · 前端不许自己编）。 */
   readonly label: string;
   /** 起始（**秒**）。 */
   readonly start: number;
   /** 结束（**秒**）。 */
   readonly end: number;
+  /** 判据代号（**机器可读**）。 */
+  readonly reason: string;
+  /** 补充信息（**只读**）。 */
+  readonly detail?: Readonly<Record<string, unknown>>;
+}
+
+/** 一条候选（**界面用的形状** · 类别**已收窄**）。 */
+export interface Candidate {
+  /** **稳定 id**（React key + 决策请求都用它）。 */
+  readonly id: string;
+  /** 类别（**收窄后**）。 */
+  readonly kind: CandidateKind;
+  /** 显示名（**后端给**）。 */
+  readonly label: string;
+  /** 起始（**秒**）。 */
+  readonly start: number;
+  /** 结束（**秒**）。 */
+  readonly end: number;
+  /** 判据代号（**机器可读**）。 */
+  readonly reason: string;
+}
+
+/** {@link collectCandidates} 的结果。 */
+export interface CollectedCandidates {
+  /** **认得**的候选（界面按它渲染）。 */
+  readonly candidates: readonly Candidate[];
+  /**
+   * **不认识**的类别（**如实报出来**，不静默丢）。
+   *
+   * ⚠️ **为什么要有这一项**：后端加了新类别而前端还没跟上 → 那些候选**直接消失**
+   *   → 标注员**看不到**它们 → 「候选没生成」与「前端不认识」**分不开**。
+   */
+  readonly unknownKinds: readonly string[];
 }
 
 /**
- * 读出这条素材的**候选**（**本棒为空** —— 生成逻辑属 T26）。
+ * **收窄一批候选**（后端给的 → 界面用的）。
  *
- * ⚠️ **为什么现在返回空数组而不是编几个**：编出来的候选会**看起来能用**
- *   → 标注员会拿它当真的 → **错了还不报错**。
- *   → 宁可**明确空着**（界面写明「候选生成属 T26」）。
+ * ⚠️ **类别在取值机外 → 如实报出来**（不静默丢 · 见 {@link CollectedCandidates}）。
  *
- * @returns 候选列表（**当前恒为空**）
+ * @param raw 后端给的候选
+ * @returns 收窄后的候选 + 不认识的类别
  */
-export function collectCandidates(): readonly Candidate[] {
-  return [];
+export function collectCandidates(raw: readonly RawCandidate[]): CollectedCandidates {
+  const candidates: Candidate[] = [];
+  const unknownKinds: string[] = [];
+  for (const item of raw) {
+    if (!isCandidateKind(item.kind)) {
+      if (!unknownKinds.includes(item.kind)) unknownKinds.push(item.kind);
+      continue;
+    }
+    candidates.push({
+      id: item.id,
+      kind: item.kind,
+      label: item.label,
+      start: item.start,
+      end: item.end,
+      reason: item.reason,
+    });
+  }
+  return { candidates, unknownKinds };
+}
+
+/**
+ * 某个类别**认不认得**（**编译期清单**那一族）。
+ *
+ * @param kind 类别
+ * @returns 认得时为 `true`
+ */
+export function isCandidateKind(kind: string): kind is CandidateKind {
+  return (CANDIDATE_KINDS as readonly string[]).includes(kind);
+}
+
+/** **人工改稿**（**改后接受**时给后端的那几项）。 */
+export interface CandidateEdits {
+  /** 改后的起始（**秒**）。 */
+  readonly start?: number;
+  /** 改后的结束（**秒**）。 */
+  readonly end?: number;
+  /** 改后的备注。 */
+  readonly note?: string;
+}
+
+/** 决策的**载荷**（后端要的形状）。 */
+export interface CandidateDecisionPayload {
+  /** 决策。 */
+  readonly decision: CandidateDecision;
+  /** **人工耗时**（**毫秒** · 计划 §10.3 的验收指标 → **每条决策都要带**）。 */
+  readonly elapsed_ms: number;
+  /** 改后的起始（**秒**）。 */
+  readonly start?: number;
+  /** 改后的结束（**秒**）。 */
+  readonly end?: number;
+  /** 改后的备注。 */
+  readonly note?: string;
+}
+
+/**
+ * **算人工耗时**（**毫秒**）。
+ *
+ * ⚠️ **两个时间戳必须同一个时间原点**：界面那侧用的是
+ *   `requestAnimationFrame` 回调的 `timestamp` 与 DOM 事件的 `timeStamp`
+ *   （都是 **DOMHighResTimeStamp** · 同一个 time origin）→ 可以相减。
+ * ⚠️ **倒退 / 非有限 → 0**（时钟回拨**不许**让耗时变成负数）。
+ *
+ * @param shownAtMs 候选**进入界面**的时刻（**毫秒**）
+ * @param decidedAtMs 决策的时刻（**毫秒**）
+ * @returns 耗时（**毫秒** · 非正时为 0）
+ */
+export function computeElapsedMs(shownAtMs: number, decidedAtMs: number): number {
+  if (!Number.isFinite(shownAtMs) || !Number.isFinite(decidedAtMs)) return 0;
+  const elapsed = decidedAtMs - shownAtMs;
+  if (!Number.isFinite(elapsed) || elapsed <= 0) return 0;
+  return Math.round(elapsed);
+}
+
+/**
+ * **造一次决策的载荷**（**纯函数** · 可测的那一半）。
+ *
+ * ⚠️ **「接受」不许带改稿**（带了 → 后端**当场拒** → 界面**白等一次**）。
+ *   → 这里**先**判掉（错在**前端**看得见）。
+ *
+ * @param candidate 候选
+ * @param decision 决策
+ * @param elapsedMs **人工耗时**（**毫秒**）
+ * @param edits 改稿（**改后接受**时给）
+ * @returns 决策载荷
+ * @throws Error 载荷不合法时（**当场报错**，不静默发一个错的请求）
+ */
+export function buildCandidateDecision(
+  candidate: Candidate,
+  decision: CandidateDecision,
+  elapsedMs: number,
+  edits?: CandidateEdits,
+): CandidateDecisionPayload {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+    throw new Error(`候选 ${candidate.id} 的耗时不合法：${elapsedMs}`);
+  }
+  const hasEdits =
+    edits !== undefined &&
+    (edits.start !== undefined || edits.end !== undefined || edits.note !== undefined);
+  if (decision === 'accept' && hasEdits) {
+    throw new Error('「接受」不许带改稿（要改就用「改后接受」）');
+  }
+  if (decision === 'accept_edited' && !hasEdits) {
+    throw new Error('「改后接受」必须带上改稿');
+  }
+  if (decision === 'reject' && hasEdits) {
+    throw new Error('「拒绝」不带改稿');
+  }
+  return {
+    decision,
+    elapsed_ms: Math.round(elapsedMs),
+    ...(edits?.start === undefined ? {} : { start: edits.start }),
+    ...(edits?.end === undefined ? {} : { end: edits.end }),
+    ...(edits?.note === undefined ? {} : { note: edits.note }),
+  };
 }
