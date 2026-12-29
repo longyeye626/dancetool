@@ -22,11 +22,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pipeline.assemble import PACKAGE_FILE_NAME, assert_material_artifacts
+from pipeline.assemble import PACKAGE_FILE_NAME, AssembleError, assert_material_artifacts
 from pipeline.beats import BeatCue, BeatGrid, EightCount
 from pipeline.joints import JOINT_NAMES
 from pipeline.store import Workspace
 from tool_api import db, repository
+from tool_worker import handlers
 from tool_worker.contracts import StageInputMissingError
 from tool_worker.handlers import DEFAULT_MEMBER_ID, handle_assemble
 from tool_worker.stages import INFERENCE_STEPS
@@ -351,3 +352,81 @@ def test_the_assemble_handler_refuses_a_job_directory_of_another_material(
 
     material_root = workspace.root / "materials" / MATERIAL_ID
     assert not (material_root / PACKAGE_FILE_NAME).exists(), "作业目录串了 → 不许产出任何包"
+
+
+def test_the_assemble_handler_goes_through_the_shared_artifact_assertion(
+    db_path: Path,
+    workspace: Workspace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**写入侧保证 = 经由 `assert_material_artifacts`**（**不许**另写一份校验）。
+
+    ⚠️ **为什么承重**：「组出来的包合不合法」**只能有一个真相源**
+    → 组包那一格若自己再写一份校验 → 两份口径迟早分叉 → **一个说合格、另一个说不合格**
+    → 且**不报错**（只是某一条素材读不出来）。
+
+    ⚠️ **反例**：把 `assert_material_artifacts(...)` 换成自写的校验 → 本用例**红**。
+
+    :param db_path: 库文件
+    :param workspace: 工作区
+    :param monkeypatch: pytest 的 monkeypatch
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    _write_job_products(workspace, "job_assemble", MATERIAL_ID)
+
+    calls: list[tuple[str, str]] = []
+    real = handlers.assert_material_artifacts
+
+    def spy(ws: Workspace, material_id: str) -> None:
+        """记下这一次调用（**故障注入探针**）。
+
+        :param ws: 工作区
+        :param material_id: 素材 id
+        """
+        calls.append((str(ws.root), material_id))
+        real(ws, material_id)
+
+    monkeypatch.setattr(handlers, "assert_material_artifacts", spy)
+    handle_assemble(_context(db_path, workspace, "job_assemble", MATERIAL_ID))
+
+    assert calls == [(str(workspace.root), MATERIAL_ID)], (
+        "组包那一格必须**经由** assert_material_artifacts（审计 BM7 / BM8）"
+    )
+
+
+def test_a_failing_artifact_assertion_leaves_the_material_status_untouched(
+    db_path: Path,
+    workspace: Workspace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**写入侧保证不过 → 状态位不变**（**不许**先改状态再落盘）。
+
+    ⚠️ **反例**：先改状态、后校验 → 校验不过 → 状态位说「已审核」而**其实没有合格产物**
+    → 状态标签与事实不符，且**不报错**（审计 BM1）。
+
+    :param db_path: 库文件
+    :param workspace: 工作区
+    :param monkeypatch: pytest 的 monkeypatch
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    _write_job_products(workspace, "job_assemble", MATERIAL_ID)
+
+    def boom(ws: Workspace, material_id: str) -> None:
+        """写入侧保证不过（**故障注入探针**）。
+
+        :param ws: 工作区
+        :param material_id: 素材 id
+        :raises AssembleError: 产物不合格时
+        """
+        raise AssembleError("产物不合格（故障注入探针）")
+
+    monkeypatch.setattr(handlers, "assert_material_artifacts", boom)
+    with pytest.raises(AssembleError):
+        handle_assemble(_context(db_path, workspace, "job_assemble", MATERIAL_ID))
+
+    with db.session(db_path) as conn:
+        material = repository.get_material(conn, MATERIAL_ID)
+    assert material is not None
+    assert material["status"] == "draft", (
+        "写入侧保证不过 → 状态位不许变（不许先改状态再落盘 · 审计 BM1）"
+    )

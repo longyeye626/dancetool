@@ -15,10 +15,12 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { ApiError } from '../src/api/client';
 import {
   buildMotionBatchPayload,
   facingOverrideRecords,
 } from '../src/editor/motion-batch';
+import { describeMotionError } from '../src/editor/motion-error';
 
 const HERE: string = dirname(fileURLToPath(import.meta.url));
 const SRC: string = resolve(HERE, '..', 'src');
@@ -103,5 +105,36 @@ describe('源码级守卫（拒绝型 · 审计 BU2 / BU3）', () => {
 
   it('**失败要如实汇报**（不许静默：失败时重新读一遍素材再抛）', () => {
     expect(editorSource).toContain('restore');
+  });
+});
+
+describe('失败文案（**如实汇报** · 拒绝型 · 审计 BU2）', () => {
+  it('**后端的诊断正文原样转述**（「已回滚 · 没有任何成员被改动」必须在文案里）', () => {
+    const detail =
+      '运动数据写盘失败，**已回滚（没有任何成员被改动）**：替换失败（故障注入探针）';
+    const text = describeMotionError(
+      new ApiError(500, '/api/materials/x/motion', detail, 'motion_write_failed', detail),
+    );
+    expect(text).toContain('已回滚');
+    expect(text).toContain('没有任何成员被改动');
+    expect(text).toContain('HTTP 500');
+  });
+
+  it('**没有正文 → 用拒因码**（机器可读的那一份不许丢）', () => {
+    const text = describeMotionError(
+      new ApiError(400, '/api/materials/x/motion', '写回目标不在 motion/ 之内', 'motion_target_outside_motion_dir'),
+    );
+    expect(text).toContain('motion_target_outside_motion_dir');
+    expect(text).toContain('HTTP 400');
+  });
+
+  it('**正文与拒因码都没有 → 兜底**（不许空文案）', () => {
+    const text = describeMotionError(new ApiError(500, '/api/materials/x/motion', 'x', null));
+    expect(text).toContain('未知原因');
+    expect(text.length).toBeGreaterThan(0);
+  });
+
+  it('**不是接口错误 → 原样转述那条消息**', () => {
+    expect(describeMotionError(new Error('素材还没加载出来'))).toBe('素材还没加载出来');
   });
 });

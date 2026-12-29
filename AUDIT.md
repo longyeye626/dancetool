@@ -23816,3 +23816,118 @@ PASS  H1 包内容异常时，写回端点可覆盖素材目录内的**授权凭
 - 门禁输出的原始文本留在 `workspace/audit_t24/out/gate-*.txt`（5 份 + 基线 1 份）→ 便于复核。
 - **绝不用** `git checkout -- .`（本轮 **0** 次）。
 - **最终工作树**：`git status --short --untracked-files=all` → **空**（实测）。
+
+## 7BV 实施方**闭环台账**（第七十三轮 · 编号段 `BU` · T21-B1 + BU1 ~ BU5 · 2026-12-29）
+
+### 7BV.1 范围 · 纪律
+
+- **被整改批次**：第七十二轮实施审计新开的 `BU1 ~ BU5`（审计方台账见 **§7BU**）＋ 计划附录 B 的 `[ ] T21-B1`。
+- **本台账只登记「本批清掉的项」** → 与 §7BU **不重复**；**§7BU 的原文一字未改**（审计方的台账由审计方写）。
+- **实施方不改审计结论** → 本段只登记「改哪个文件 / 哪一节 / 凭什么说清」三个落点要素。
+- **判定靠变异实测**（每条至少一处「去掉它 → 用例必须红」的证据），**不靠**「读文档说通过」。
+- **契约零变化** → `schema_version` 仍为 **1** · **受保护路径 diff 空**（`schema/` · `packages/material/src/` · `packages/material/fixtures/` · 生成物 · 两个锁文件 · `AGENTS.md` · `实施方案.md`）。
+
+### 7BV.2 BU1 ~ BU5 逐条闭环
+
+| 编号 | 级别 | 本批落点（改哪个文件 / 哪一节） | 判据与证据（变异实测） | 状态 |
+|---|---|---|---|---|
+| **BU1** | P3 | `services/pipeline/src/pipeline/assemble.py` 的 `assemble_package()`：记**回滚账本**（本次动过的文件 + 替换前的字节）→ 失败时 `_rollback_written()` 逐个恢复（**回滚也走原子写**）→ 目录要么**旧状态**、要么**完全干净**（**连被清理掉的陈旧 `.bin` 也恢复**） | **变异 M1**（去掉恢复循环）→ `test_assemble_rollback.py` **3 failed / 3 passed**（红的用例：`test_a_failed_package_write_rolls_back_the_track_files` · `test_a_failed_first_assembly_leaves_the_directory_clean` · `test_a_failed_package_write_restores_the_stale_files_it_deleted`）→ 还原后 sha256 与变异前**逐字节一致** | **已清** |
+| **BU2** | P3 | 后端**批量端点** `PUT /api/materials/{id}/motion`（`services/tool-api/src/tool_api/motion_write.py` 的 `write_motion_batch()` + `app.py` 的路由）+ `services/pipeline/src/pipeline/store.py` 的两阶段写（`stage_bytes()` / `commit_staged_writes()`）→ **先全部落临时文件 → 再逐个 replace → 中途失败 → 回滚已替换的**；朝向覆盖登记**整块替换** → **重做不重复登记**；前端**如实汇报**（失败正文写明「已全部回滚，没有任何成员被改动」） | **变异 M3**（破坏 `_restore_committed()`）→ `test_motion_batch_api.py` **1 failed / 12 passed**（红的用例：`test_a_batch_that_fails_halfway_rolls_everything_back`；实测**先写的那个成员没有回滚**） | **已清** |
+| **BU3** | P3 | **登记与写回合并成一个请求**（`MotionBatchIn.facing_overrides` + `_merge_registration()` **复用** `annotation_write.merge_annotations`）→ 登记不合法 → **二进制一个字节都不动**；`package.json` 写失败 → `_restore(staged)` **回滚二进制** | **变异 M4**（登记校验挪到二进制落盘**之后**）→ **1 failed / 12 passed**（红的用例：`test_an_invalid_registration_leaves_the_binary_untouched`）· **变异 M5**（去掉包写失败后的二进制回滚）→ **1 failed / 12 passed**（红的用例：`test_a_failed_package_write_rolls_the_binary_back`） | **已清** |
+| **BU4** | P3（**按 P2 处理**） | `motion_write.py` 的 `_resolve_target()`：**两道守卫** —— ① 仍在素材目录内（`motion_path_escape`）② **在 `<material>/motion/` 之内**（**新拒因码** `motion_target_outside_motion_dir`）→ 授权凭证不再可能被裸二进制覆盖 | **变异 M2**（去掉 `motion/` 那道守卫）→ **2 failed / 11 passed**（红的用例：`test_a_track_path_that_points_at_the_license_file_is_refused` · `test_the_single_member_endpoint_refuses_the_license_file_too`；实测端点返回 **200** 且二进制**写到了 `license/authorization.eml`**） | **已清** |
+| **BU5** | P3 | `services/tool-api/src/tool_api/repository.py` 新增 `touch_material()`（**只改 `updated_at` 一列** · **不许**改状态位）→ `app.py` 的**三个**写回端点（批量 / 单成员 / 标注）落盘成功后**各刷一次**（**时间由宿主注入** → 不引入第二个时间源） | 用例：`test_the_batch_write_refreshes_the_material_updated_at` 等 3 例（**步进时钟** → 固定时钟下「刷新」与「没刷新」**观测不到**，那条断言就**是假的**） | **已清** |
+
+### 7BV.3 T21-B1（组包接线）逐条闭环
+
+| 项 | 落点 | 判据与证据 | 状态 |
+|---|---|---|---|
+| **阶段机** | `services/tool-worker/src/tool_worker/stages.py` 的 `INFERENCE_STEPS` 追加 `StageStep("candidates_done", "reviewed", "assemble")`（推理轨的**最后一格**） | `test_the_inference_plan_ends_with_the_assemble_step` + `test_the_stage_machine_accepts_the_assemble_transition_and_refuses_the_others`（**跳级 / 回退被拒**）→ **变异 M6**（删掉那一格）→ **1 failed / 5 passed** | **已清** |
+| **handler** | `services/tool-worker/src/tool_worker/handlers.py` 的 `handle_assemble()` + `HANDLERS` 注册 `assemble` | `test_the_assemble_handler_writes_the_package_into_the_material_directory` · `..._moves_the_material_status_to_reviewed` · `..._leaves_the_material_status_untouched` · `..._refuses_a_job_directory_of_another_material` | **已清** |
+| **写入侧保证** | 产物**经由** `pipeline.assemble.assert_material_artifacts` 落盘（**复用** · **不另写一份校验**） | 本批**新增**两条用例：`test_the_assemble_handler_goes_through_the_shared_artifact_assertion`（**探针**记调用 → 证明「经由」而不是「另写一份」）+ `test_a_failing_artifact_assertion_leaves_the_material_status_untouched`（写入侧保证不过 → **状态位不变**） | **已清** |
+| **spec 的来源** | `handle_assemble()` 从**作业目录里的中间产物**构造 `PackageSpec`（`pose.json` · `beats.json`（`read_beat_job()`）· `materials` 行）→ **不编数据、不用默认值糊** | 复核结论：**无假数据**（`source.kind` 由 `version_type` **推导**并**如实登记**；`reviewed_at` / `captured_at` 取**日期部分**，不合形状**交给 schema 当场拒**）；转换 / 朝向 / 走位 / 舞台对齐**复用管线里已有的那几件** | **已清** |
+| **产物落点** | `materials/<material_id>/`（`assemble_package()` 的**既有**落点） | 附录 B 原写「`jobs/<job_id>/package.json`」= **错** → **已按代码事实订正**（计划附录 B · §5.4 · §5.5 · §7.12 **同批改**）→ **与 T22 / T23 的读写端点一致** | **已清**（台账表述**已订正**） |
+
+### 7BV.4 本批**未做 / 未验**（诚实登记）
+
+- **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）→ 拖拽手感 / 失败提示的呈现**没人眼确认**。
+- **真实素材手性未验**（门禁 ⑫ 层 2 未启用 · **MediaPipe 权重缺失**）→ **姿态 / 候选两格没有用真实素材跑过**。
+- **进程级并发未用真 worker 复验**（只测了单作业路径）。
+- **组件本体无单测**（本仓无 jsdom）→ 可测的那一半抽成**纯函数**（本批新增 `tool-web/src/editor/motion-error.ts`）。
+- **`job_files` 未建表**（属 **T20-B1**；`job_logs` 已在 T20 批内建好）。
+- **导出处理器未实现**（**T27**）→ **`published` 仍不可达**（发布一律 409）。
+- **队形图真正绘制未做**（**T25**）。
+- **`实施方案.md` §5.4 里「素材登记 ≠ 已组包」那一句本批未改** → 该文件属**受保护路径**（本批要求 diff 空）→ 留待下一次改该文件的批次按 `AGENTS.md` §11 的顺序处理。
+
+## 附录 ZBB：**实施方执行记录**（第七十三轮 · BU1 ~ BU5 + T21-B1 · 2026-12-29）
+
+### ZBB.1 本批落点清单（文件 → 内容）
+
+| 文件 | 本批改动 |
+|---|---|
+| `services/pipeline/src/pipeline/assemble.py` | `assemble_package()` 加**回滚账本** + `_rollback_written()`（**BU1**） |
+| `services/pipeline/src/pipeline/store.py` | 两阶段原子写：`stage_bytes()` / `commit_staged_writes()` / `discard_staged_writes()`（**BU2** 的批量原子性） |
+| `services/pipeline/src/pipeline/beats.py` | 新增 `read_beat_job()`（组包那一格**读回**节拍那一格的产物 → **不重算**） |
+| `services/tool-api/src/tool_api/motion_write.py` | `write_motion_batch()`（批量 + 登记）/ `_resolve_target()`（**BU4** 两道守卫）/ `_merge_registration()`（复用 core 的登记语义）/ 新拒因码 5 个 |
+| `services/tool-api/src/tool_api/models.py` | `MotionBatchIn` / `MotionBatchMemberIn` |
+| `services/tool-api/src/tool_api/app.py` | 批量端点 `PUT /api/materials/{id}/motion` + **三个**写回端点落盘成功后刷 `updated_at`（**BU5**） |
+| `services/tool-api/src/tool_api/repository.py` | `touch_material()`（**只改 `updated_at` 一列**） |
+| `services/tool-worker/src/tool_worker/stages.py` | `INFERENCE_STEPS` 追加组包那一格（**T21-B1**） |
+| `services/tool-worker/src/tool_worker/handlers.py` | `handle_assemble()` + `HANDLERS` 注册 + `JobContext.db_path` 注入 |
+| `services/tool-worker/src/tool_worker/contracts.py` / `runner.py` | `JobContext` 增加 `db_path`（组包那一格要改**素材行**） |
+| `tool-web/src/api/client.ts` | `putMaterialMotionBatch()` + `MaterialMotionBatchResult` |
+| `tool-web/src/editor/motion-batch.ts`（新） | 批量请求体构造（**纯函数**） |
+| `tool-web/src/editor/motion-error.ts`（新 · 本批） | 失败文案（**纯函数** → 「如实汇报」这条**可证伪**） |
+| `tool-web/src/editor/use-motion-editor.ts` / `useEditorState.ts` / `views/EditorView.tsx` | 批量翻转改走**一个请求** + 登记随同一请求提交 |
+| `scripts/gate-baseline.json` | tool-web 基线 **17 → 18 文件 / 162 → 175 例** |
+| `后台工具实施计划.md` / `README.md` / `AUDIT.md` | 附录 B 的 T21-B1 条目（**落点表述订正** + 落地摘要 + 未做项）· 机器可读「未关闭任务号」行 · §5.4 · §5.5 · §7.11 · §7.12 · 头部指针 · 本文件 §7BV / 附录 ZBB |
+
+### ZBB.2 变异实测记录（**6 处** · 备份式还原 + sha256 校验 · **全程未用 `git checkout -- .`**）
+
+| 编号 | 注入面（文件 / 函数） | 注入方式 | 实测结果 | 还原校验 |
+|---|---|---|---|---|
+| **M1** | `pipeline/assemble.py` 的 `_rollback_written()` | 去掉恢复循环（**类型合法** · 不改签名） | `test_assemble_rollback.py` → **3 failed / 3 passed** | sha256 `626677ef26b68dd…` 与变异前**一致**（还原走 `git show HEAD:<path>` 写回字节 → **不是** `git checkout -- .`） |
+| **M2** | `tool_api/motion_write.py` 的 `_resolve_target()` | 去掉 `motion/` 那道守卫（**类型合法**） | `test_motion_batch_api.py` → **2 failed / 11 passed**；实测端点 **200** 且二进制**写到凭证文件** | sha256 `4002c75ee4780fe5…` **一致** |
+| **M3** | `pipeline/store.py` 的 `_restore_committed()` | 去掉恢复循环（**类型合法**） | `test_motion_batch_api.py` → **1 failed / 12 passed** | sha256 `b7903e6eed10544f…` **一致** |
+| **M4** | `tool_api/motion_write.py` 的 `write_motion_batch()` | 登记校验挪到二进制落盘**之后**（= 登记与写回**分成两件事**） | → **1 failed / 12 passed** | sha256 `4002c75ee4780fe5…` **一致** |
+| **M5** | `tool_api/motion_write.py` 的包写失败分支 | 去掉 `_restore(staged)`（**二进制不回滚**） | → **1 failed / 12 passed** | sha256 `4002c75ee4780fe5…` **一致** |
+| **M6** | `tool_worker/stages.py` 的 `INFERENCE_STEPS` | 删掉组包那一格 | `test_worker_assemble.py` → **1 failed / 5 passed** | sha256 `ed426040bdc15af7…` **一致** |
+
+- **每处还原后都清掉了 `__pycache__`**（源文件 mtime 变化 → 字节码**自动失效** → 不留陈旧 `.pyc`）。
+- **工作树在每处还原后实测干净**（`git status --short --untracked-files=all` → 空）。
+
+### ZBB.3 验收命令的**实际输出摘要**
+
+| 命令 | 实际结果 |
+|---|---|
+| `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（门禁总数仍 **17 道** · 跳过项**均打印原因**） |
+| `uv run --no-sync pytest -q` | **984 passed / 5 skipped**（基线 953 → **+31**） |
+| `uv run ruff format --check services scripts` | **100 files already formatted** |
+| `uv run ruff check services scripts` | **All checks passed!** |
+| `pnpm -r typecheck` | **退出码 0** |
+| `pnpm -r test` | material **18 文件 / 335 例** · tool-web **18 文件 / 175 例** |
+| `git diff --name-status 03f926e HEAD -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md` | **空**（受保护路径**零改动**） |
+| `git status --short --untracked-files=all` | **空**（工作树干净） |
+
+### ZBB.4 本文件（`AUDIT.md`）的**字节级校验**
+
+| 项 | 追加前 | 追加后 | 判定 |
+|---|---|---|---|
+| 文件字节数 | 2965294 | **2979862** | 只增不减（**+14543 字节**） |
+| 原 blob 是否为新 blob 的**前缀** | —— | **是**（**逐字节**） | 既有内容**一字未改** |
+| 行尾 | **CRLF** 23818 处 · 孤立 LF **0** | 同口径 | 全 CRLF |
+| U+FFFD（坏字符） | **2** 枚（**基线既有** · **不修**） | **2** 枚 | 追加区 **0** 枚 |
+| U+26A0 / U+FE0F | —— | 追加区 **0** 枚 | 不引入畸形变体选择符 |
+| 段号占用 | `7BV` / `ZBB` 全仓 **0** 次 | 门禁 ⑳ **仍通过** | 占用安全 |
+
+### ZBB.5 本批**未验证项 / 未做项**（与 §7BV.4 同源 · 不重复展开）
+
+- **前端界面未在浏览器人工看过**（浏览器 MCP 不可用）· **真实素材手性未验**（MediaPipe 权重缺失）·
+  **进程级并发未用真 worker 复验** · **组件本体无单测**（无 jsdom）· **`job_files` 未建表**（**T20-B1**）·
+  **导出处理器未实现**（**T27** → **`published` 仍不可达**）· **队形图真正绘制未做**（**T25**）·
+  **`实施方案.md` §5.4 的那句未改**（受保护路径）。
+
+### ZBB.6 提交与工作树
+
+- **一次 `feat:` 提交**（提交信息**中文**）· **只 commit、未 push**（推送由主会话做）。
+- **绝不**用 `git checkout -- .`（本轮 **0** 次）· 变异一律**备份式还原** + **sha256 校验**。
+- **最终工作树**：`git status --short --untracked-files=all` → **空**（实测）。

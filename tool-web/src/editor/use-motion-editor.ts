@@ -31,8 +31,9 @@ import {
   type MotionEditInput,
 } from '@material/material/tool';
 
-import { ApiError, putMaterialMotionBatch } from '../api/client';
+import { putMaterialMotionBatch } from '../api/client';
 import { buildMotionBatchPayload, facingOverrideRecords } from './motion-batch';
+import { describeMotionError } from './motion-error';
 import { toBinary, trackValuesOf, type FrameRange } from './motion-edit';
 
 /**
@@ -73,24 +74,6 @@ export interface MotionEditorOptions {
   readonly syncFacingOverridePort: () => void;
   /** 落盘成功后**重新读一遍素材**（运行时的那块缓冲是旧的 → 人偶要看到新数据）。 */
   readonly reload: () => Promise<void>;
-}
-
-/**
- * 把异常变成一句话（给界面看）。
- *
- * @param cause 异常
- * @returns 文案
- */
-function describeMotionError(cause: unknown): string {
-  if (cause instanceof ApiError) {
-    return (
-      '运动数据写回失败（HTTP ' +
-      cause.status +
-      '）：' +
-      (cause.serverDetail ?? cause.reason ?? '未知原因')
-    );
-  }
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 /**
