@@ -22859,3 +22859,381 @@ Tests       2 failed | 13 passed (15)
 - 本批在 `workspace/` 下生成过 **9 个**工装（门禁基线补丁脚本 ×1 · 变异脚本 ×1 + 变异清单 ×1 + 端到端探针 ×1 + 探针输出 ×1 + `AUDIT.md` 追加脚本 ×1 + 追加文本 ×3）—— `workspace/` **在 `.gitignore` 内** → **不入库**；另留 `workspace/probe_backup/` 下 **3 份**变异前备份。
 - 前端临时探针文件 `tool-web/test/zz-probe-bs3.test.ts` **跑完即删**（实测删除后 `git status --short --untracked-files=all` → **空**）。
 - **绝不用** `git checkout -- .`（每次变异后**二进制**还原 + sha256 **逐字节一致** · 实测 7/7）。
+## §0.91：**本轮实施审计**（第七十一轮 · 2026-12-29 · 被审计批次 = 提交 `2f53fd4` · 基线 `6f7cecb`）
+
+> 📌 **被审计对象**：**BS1 ~ BS6 整改批**（提交 `2f53fd4`）—— ① **BS1〔P2〕写盘原子化**（同目录临时文件 → `fsync` → `os.replace()` + 拒因码 `annotations_write_failed`）② **BS2〔P2〕拖强拍被拒**（前端 `setBeatTime()` 同步 `downbeats`）③ **BS3〔P2〕8 拍组 `end` 漏重算**（重算范围扩到「所属组 ∪ 相邻组」）④ **BS4〔P3〕计划 §7.4 段落标签枚举**（改成与 schema 生成物逐字一致）⑤ **BS5〔P3〕「交替底色」「菱形标记」**（落到 `editor.css` + `TimelinePane.tsx`）⑥ **BS6〔P3〕T23 复核**（保留 `[x] T23`）。
+> 📌 **纪律**：**不采信实施方的自检结论**（它自称「7 条变异全部被抓到、端到端三项自洽检查全 True」）→ 本轮每一条判定都由审计方**自己造探针实测复现**（后端 **4 个**探针脚本 + 前端 **1 个**探针 · 共 **12 条**用例）· **注入一律 monkeypatch**（**零** `git checkout -- .` · 零文件改动）· 探针全在 `workspace/audit_bs/`（**gitignore 内**）→ 工作树最终干净（实测 `git status --short --untracked-files=all` → 空）。
+> ⚠️ **本轮新开缺陷编号段 = `BT`**（**全仓扫描确认未占用** · 不复用 BM / BK / BL / BI / BG / BF / BN / BO / BP / BQ / BR / BS / AX / AW 旧号）。
+> 📌 **探针位置**：`workspace/audit_bs/`（`p1_atomic.py` · `p2_e2e.py` · `p3_docs.py` · `p4_tmp.py` · `p5_stale.py` · `fe-probe.test.ts` · `fe_patch.json`）。
+
+### 0.91.1 结论摘要
+
+| # | 被审项 | 审计方实测（一句话） | 判定 |
+|---|---|---|---|
+| 1 | **BS1** 写盘原子化 | 审计方**自造 7 例**：`_fsync` / `_replace` / **「写到一半」**（`Path.write_bytes` 写一半后抛）三处故障注入 → **原 `package.json` 的 sha256 逐字节不变**（`78f952436ef2` → `78f952436ef2`）· **目录无残骸** · **HTTP 500 + `{"detail": …, "reason": "annotations_write_failed"}`** | ✅ **真闭环** |
+| 2 | BS1 的**写路径唯一性** | 静态核 `annotation_write.py`：**目标文件从未被直接 `write_bytes`** → 唯一落盘点 = `_atomic_write_bytes()`（`annotation_write.py:725`）· 临时文件与目标**同目录** → `os.replace` 真原子 | ✅ |
+| 3 | BS1 的**并发** | 两线程同时 PATCH 同一素材 → 两次 **200** · 落盘文件**始终是合法 JSON**（1111 字节 · 非半截）· 后写者胜（读-改-写无锁 → **丢更新**，见 §0.91.10 留白 2） | ✅（留白已登记） |
+| 4 | BS1 的**失败路径不吞异常** | 写盘失败一律走 `AnnotationWriteError(reason=annotations_write_failed, status_code=500)` → `app.py:149 _write_error()` → `{"detail","reason"}`（**无裸 500**）· **唯一例外**：临时文件**清理**失败被 `contextlib.suppress(OSError)` 吞掉 → 见 **BT2〔P3〕** | 🚧 **有条件** |
+| 5 | **BS2** 拖强拍不再被拒 | 真前端源码产出 patch（拖**强拍** 拍 4：2.0 → 2.1）→ `downbeats` 同步为 `[0, 2.1, 4]`（**数目守恒** 3 → 3）→ **真后端 200** → 落盘 `downbeats = [0.0, 2.1, 4.0]` · **`downbeats ⊆ beats`** ✅ · `validate_package` 通过 | ✅ **真闭环** |
+| 6 | BS2 的**后端校验未放松** | 手造**真的不一致**（`downbeats = [0, 2.05, 4]`）→ **400 + `annotations_inconsistent`**（「`downbeats[1] = 2.05 不是 beats[] 中的一项（⑫ …）」）· **原文件逐字节不变** · `_validate_downbeats` 的「每一项都必须是拍点」**一字未改**（`annotation_write.py:337-342`） | ✅ |
+| 7 | BS2 的**按序号映射 / 不错位** | `syncDownbeats([0,2,4],[0,0.5,1,1.5,2], 4, 2.5)` → `[0, 2.5, 4]`（命中）· 拖**中间拍**后 **强拍↔拍序号的映射不变**（`[0,4,8,12]` → `[0,4,8,12]`）· 后面所有拍**不平移** → 映射靠**拍序号**而非时间猜测 → **不错位** | ✅ |
+| 8 | **BS3** 相邻组重算 | 拖**下一组首拍**（拍 8 · 4.0 → 4.2 · **非强拍**）→ **组1.end 4.0 → 4.2** · **组2.start 4.0 → 4.2** · `beat_start` / `beat_end` **不变** · **组3 逐字段未动** · 三组**全部**与 `beats` 自洽 | ✅ **真闭环** |
+| 9 | BS3 的**端到端** | 前端产物 → **真后端 200** → 落盘：**组1.end == 组2.start == 4.2 == `beats[8]`** · `validate_package` 通过 | ✅ **真闭环** |
+| 10 | BS3 的**写入侧仍无牙** | 手造**真的陈旧** `end`（组1.`end` = 4.0 而 `beats[8]` = 4.2）→ 后端 **200 落盘** → 包**自相矛盾且不报错**（schema `material.schema.json:166` 明写「该关系**不单独校验**」）→ 见 §0.91.10 **留白 1** | 🚧 **留白（已登记）** |
+| 11 | **BS4** 段落标签枚举 | **三方逐字比对**：schema 枚举 == `GET /api/section-labels` == 计划 §7.4 新写的枚举 = `["intro","verse","pre_chorus","chorus","post_chorus","bridge","dance_break","outro"]` · **schema / 后端未动**（受保护路径 diff 空） | ✅（尾留白见 **BT4〔P3〕**） |
+| 12 | **BS5** 交替底色 + 菱形 | CSS **规则在位**：`.timeline__band--eight{background:#23324a}` · `.timeline__band--eight--alt{background:#2d4062}`（**颜色不同** · 层叠在后 → 生效）· `.timeline__marker--formation{8×8; border-radius:0; transform:rotate(45deg)}` · ⚠️ **基类 `.timeline__marker` 没有 `transform`**（居中靠 `margin-left:-4px`）→ 覆盖 `transform` **不会**破坏居中 · `eightCountClassName(index)`：0→无 · 1→有 · 2→无 · 3→有 · 4→无（**相邻组相间**） | 🚧 **规则在位 · 没人眼** |
+| 13 | **BS6** T23 勾选 | 四条明文逐条核：§7.3 交互（上轮 13/15 过 + 本批两项真闭环）· §7.4 持久化（**`useEditorState.ts:155` 真的调 `patchMaterialAnnotations`** → `client.ts:451`）· §7.5 快捷键（`shortcuts.ts:82-113` **11 键全在**）· §7.8 DoD（数据层成立：落盘进 `package.json` · **不是** localStorage）· 机器可读「未关闭任务号」行（计划 `:6334`）**不列 T23** ∧ 附录 B `[x] T23`（`:7003`）→ **双向一致** | ✅ **勾选站得住** |
+| 14 | **口径冲突的处置**（E） | 实施方**按公式**实现（与 schema `end = beats[beat_end+1]` 一致）✅ · 但对 `实施方案.md` §5.5.2 ⑥ 末句「**下游只有这一个组受影响**」**只登记未同步** → **§11 三步的第 1 步缺失** → 见 **BT1〔P2〕** | 🚧 **未达标** |
+| 15 | **受保护路径 / 数据契约** | `git diff --name-status 6f7cecb 2f53fd4 -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md` → **空** · `schema_version` 仍为 **1** · 数据契约**字段集零变化** | ✅ |
+| 16 | **门禁 / 回归面** | `node scripts/check.mjs` → **21 通过 / 2 跳过 / 0 失败**（跳过项**均打印原因**）· 门禁 ⑲ **实读**计划 §12.1 → **17 道**（常开 15 / 条件启用 2 / 待落地 0）· 门禁 ⑳ → **353** 个带编号二级标题 **无重名** · `pytest -q` → **938 passed / 5 skipped**（与基线同水位 · **未降**）· `ruff format --check` → **94 files already formatted** · `ruff check` → **All checks passed!** · `pnpm -r typecheck` → **EXIT=0** · `pnpm -r test` → material **16 文件 / 312 例** · tool-web **16 文件 / 151 例** → 与 `scripts/gate-baseline.json` **逐项相符** | ✅ **全绿** |
+| 17 | **`AUDIT.md` 字节级** | 实施方**只追加**了 `§7BR` + `附录 ZAX` → blob 头段 `head[:len(base)] == base` **True** · `§0.84 ~ §0.90` **七段逐字节相等** · 工作树 **2844838** 字节 · CRLF **22861** · **孤立 LF 0** · 无 BOM · `U+FFFD` **恰好 2 枚**（基线既有 · **未被"修掉"**）· 段号 `7BR` / `ZAX` 唯一 | ✅ **合格** |
+| 18 | **段号占用** | 全仓扫描：`7BS` **0 次** · `ZAY` **0 次** → 本轮占用 **安全**（实施方已占 `7BR` / `ZAX` · 审计方已占 `7BQ` / `ZAW`） | ✅ |
+
+**总判定：🚧 有条件通过** —— **BS1 / BS2 / BS3 / BS4 / BS6 五条真闭环**（审计方**自造 12 条探针**实测：原子性三处故障注入 + 端到端 200 + 一致性拒绝 + 相邻组重算 + 枚举三方比对 + 快捷键 / 持久化接线）· **BS5 闭环到「规则在位」**（**没人眼**）· **T23 的 `[x]` 站得住**。
+
+**但新开 1 条 P2**：**BT1〔P2〕上游散文未按 `AGENTS.md` §11 三步同步** —— `实施方案.md` §5.5.2 ⑥ 末句仍写「**下游只有这一个组受影响**」，与**同节 ⑤**、**schema**、**本批代码**三处相反 → **下一个实施者照散文实现就会重犯 BS3**（落盘自相矛盾且**不报错**）。**「登记了」≠「会被做」**（本项目一贯主题）—— 登记**不能替代** §11 第 1 步的同步。
+
+另开 **3 条 P3**：**BT2**（临时文件**清理失败**被 `suppress` 吞掉 → 残留 `.tmp` → 素材目录守卫判废）· **BT3**（**组包**写盘仍非原子 · `pipeline/assemble.py:551`）· **BT4**（计划 §5.3 ⑪ 仍留旧的段落标签写法）。
+
+### 0.91.2 BS1 —— 写盘原子化（**审计方自造 7 例** · 真闭环）
+
+**判据来源**：第七十轮 **BS1〔P2〕**（`AUDIT.md` §0.90.6）—— 「写盘失败时**原文件逐字节不变** + **临时文件必清理** + **带拒因码**」。
+
+**审计方自己的探针**（`workspace/audit_bs/p1_atomic.py` · **不复用**实施方的用例 · 不改任何被审文件 —— 全部用 **monkeypatch** 注入）：
+
+| 编号 | 注入 / 场景 | 期望 | 实测 |
+|---|---|---|---|
+| `CASE__fsync` | 注入 `_fsync()` 抛 `OSError`（**两个故障注入接缝之一**） | 原文件不变 · 无残骸 · 带拒因码 | `reason=annotations_write_failed` · `status=500` · sha256 `78f952436ef2` → `78f952436ef2`（**逐字节一致**）· 目录 `[package.json]` |
+| `CASE__replace` | 注入 `_replace()` 抛 `OSError`（**接缝之二**） | 同上 | 同上（`same_bytes=True`） |
+| `CASE_half_write` | 把 `Path.write_bytes` 改成「**写一半后抛**」（第七十轮那条探针的**原形态**） | 同上 | `reason=annotations_write_failed` · `same_bytes=True` · 目录 `[package.json]` |
+| `HTTP__fsync` | **真端点** + 注入 `_fsync` | 500 + `{detail, reason}` + 原字节不变 | `status=500` · body 含 `reason=annotations_write_failed` + detail「…**原文件保持原样**…」· `same_bytes=True` |
+| `HTTP__replace` | **真端点** + 注入 `_replace` | 同上 | 同上 |
+| `CASE_success` | 正常写盘 | 内容更新 · **无 `.tmp` 残骸** | `status=200` · `sections = [{"label":"intro",…}]` 落盘正确 · 目录里**只有** `package.json`（+ 登记素材时建的 `license/` 目录） |
+| `CASE_concurrent` | **两线程同时 PATCH** 同一素材（不同 patch） | 落盘文件**永远不是半截** | 两次 **200** · 文件**可 `json.loads`**（1111 字节）· 内容为后写者（**丢更新** → 留白 2） |
+
+**「原子性有没有被绕过」——静态核**：`annotation_write.py` 全文里 **目标文件从未被直接写** —— 唯一的落盘点是 `_atomic_write_bytes()`（`:725` 被 `write_annotations()` 调用）· 临时文件用 `tempfile.mkstemp(dir=directory, prefix=path.name + ".", suffix=".tmp")`（`:156`）→ **同目录** → **同一文件系统** → `os.replace` 真原子 · 权限位沿用原文件（`:153` + `:167-170`）。
+
+**失败路径不吞异常**：`write_annotations()` 的 `except Exception` → `_reject(WRITE_REASON_WRITE_FAILED, …, status_code=500)`（`:726-734`）→ `app.py:149 _write_error()` → `ReasonedError` → `app.py:282` 的 exception handler → `{"detail", "reason"}` —— **没有任何一条写盘失败会变成裸 500**。
+
+⚠️ **唯一例外 = BT2**：临时文件的**清理**（`finally` 里的 `contextlib.suppress(OSError): temporary.unlink()`）被**静默吞掉** → 残留 `package.json.XXXX.tmp` → **素材目录守卫把它判成「无法判定的文件」**（见 §0.91.7 BT2）。
+
+### 0.91.3 BS2 —— 强拍同步（**端到端** · 真闭环）
+
+**判据来源**：第七十轮 **BS2〔P2〕**（「拖**强拍**必被后端 400 拒 → 用户**这一拖白拖**」）+ 计划 §7.4「**强拍同步**：被移动的那一拍若是强拍 → `downbeats` 里对应的那一项**跟着改**」。
+
+**前端产物由审计方自己跑出来**（`workspace/audit_bs/fe-probe.test.ts` · **vitest 直接跑真源码** · `vitest run --dir workspace/audit_bs` → 探针文件**不在** `tool-web/test/` 内 → **仓库零污染**）→ 产物落盘为 `fe_patch.json` → **真后端**消费：
+
+| 用例 | 结果 |
+|---|---|
+| 拖**强拍**（拍 4 · 2.0 → 2.1）· `downbeats` 同步 | `[0, 2, 4]` → `[0, 2.1, 4]`（**数目守恒** 3 → 3） |
+| `syncDownbeats` 直测（命中 / 未命中） | 命中拍 4 → `[0, 2.5, 4]`；未命中拍 3 → `[0, 2, 4]`（**一项不动**）· 数目守恒 ✅ |
+| **端到端**（前端产物 → 真后端） | **200** · 落盘 `downbeats = [0.0, 2.1, 4.0]` · `downbeats ⊆ beats` ✅ · 三组 `start`/`end` 全自洽 · `validate_package` 通过 |
+| 后端**一致性校验未放松**（手造真不一致） | **400** + `annotations_inconsistent` + **原文件逐字节不变** |
+| 拖**中间拍**后的映射 | `强拍 → 拍序号` 的映射 `[0,4,8,12]` **前后不变** · 后面所有拍**不平移** → 映射按**拍序号**做（`timeline-edit.ts:287`）→ **不错位** |
+
+**后端侧未放松的证据**：`annotation_write.py:322-343 _validate_downbeats()` 的「每一项都必须是 `beats[]` 里的一项（⑫）」**一字未改** · 拒因码 `annotations_inconsistent`（`:66`）**仍在** · `schema` **未动**。
+
+### 0.91.4 BS3 —— 相邻组重算（**端到端** · 真闭环）+ 一个**仍无牙**的口径
+
+**判据来源**：第七十轮 **BS3〔P2〕**（「8 拍组 `end` **漏重算** → 后端 200 **静默落盘自相矛盾的包**」）+ schema `material.schema.json:166`（`end` = `beats[beat_end + 1]` = **下一组的 `start`**）。
+
+| 用例 | 实测 |
+|---|---|
+| `isAffectedByBeat` 直测 | 组1（拍 0-7）被拍 8 影响 → **true**（**相邻组**）· 组2（拍 8-15）被拍 8 影响 → **true**（**所属组**）· 组2 被拍 3 影响 → **false** · 组1 被拍 9 影响 → **false** → **范围既不漏也不多** |
+| 拖**下一组首拍**（拍 8 · 4.0 → 4.2 · **非强拍**） | **组1.end 4.0 → 4.2** · **组2.start 4.0 → 4.2** · `beat_start`/`beat_end` **不变** · **组3 逐字段未动** → **未被拖到的组不漂移** ✅ |
+| 三组的自洽性 | 三组全部 `start == beats[beat_start]` 且 `end == beats[beat_end+1]` ✅ |
+| **端到端**（前端产物 → 真后端 → 落盘） | **200** · 落盘 **组1.end = 4.2 == 组2.start = 4.2 == `beats[8]`** · `validate_package` 通过 ✅ |
+
+⚠️ **但「根因」只在前端一侧被堵住**：手造**真的陈旧** `end`（`组1.end = 4.0` 而 `beats[8] = 4.2`）→ **后端 200 落盘** → 包**自相矛盾且不报错**。这是 **schema 明写的取舍**（`material.schema.json:166`：「该关系由 `beat_start` / `beat_end` 蕴含，**不单独校验**」）→ **列为已知留白**（§0.91.10 留白 1），**不是**本批新开的缺陷；但它意味着：**下一棒若新增 8 拍组的写者（脚本 / 管线重算 / 另一个客户端），必须自带重算**。
+
+### 0.91.5 BS4 / BS5 / BS6
+
+**BS4（段落标签枚举）** —— 三方逐字比对（审计方自跑）：`schema/material.schema.json` 的 `section.label` 枚举 == `GET /api/section-labels`（`tool_api.annotation_write.section_labels()`，**从生成物推导**）== 计划 §7.4 新写的枚举 == `["intro","verse","pre_chorus","chorus","post_chorus","bridge","dance_break","outro"]`。**schema / 后端未动**（受保护路径 diff 空）✅。⚠️ **尾留白 = BT4**：计划 **§5.3 ⑪（`:5203`）** 仍写「**歌曲段落**（Verse / Pre-Chorus / Chorus / Dance Break / Bridge）」→ 同一份计划里**两处枚举写法不一致**。
+
+**BS5（交替底色 + 菱形标记）** —— **静态源码核对**（审计方自己读 CSS，不采信它的说法）：
+
+- `.timeline__band--eight{background:#23324a}` · `.timeline__band--eight--alt{background:#2d4062}`（`editor.css:150-158`）→ **两个底色不同** · `--alt` **定义在后**（同特异度 → 后者生效）→ 交替**在位**。
+- `.timeline__marker{position:absolute; top:2px; width:8px; height:12px; margin-left:-4px; border-radius:2px}` · `.timeline__marker--formation{background:#d59bff; width:8px; height:8px; top:4px; margin-left:-4px; border-radius:0; transform:rotate(45deg)}`（`editor.css:174-196`）→ **正方形 + 45° 旋转 + 无圆角** = 菱形 ✅。
+- ⚠️ **审计方特别核过一处易错点**：基类 `.timeline__marker` **没有 `transform`**（居中靠 `margin-left:-4px`，**不是** `translateX(-50%)`）→ 覆盖 `transform` **不会**破坏水平居中（若基类用的是 `translateX(-50%)`，覆盖 `transform` 会把标记推偏 —— 那种写法在本仓**不存在**）。
+- 逻辑侧：`eightCountClassName(index)`（`timeline-edit.ts:260`）→ 0 无 / 1 有 / 2 无 / 3 有 / 4 无 → **相邻组底色相间** ✅；`TimelinePane.tsx:272` 真的用它接线 ✅。
+- 🚧 **结论只到「规则在位」** —— **没人眼**（见 §0.91.10）。
+
+**BS6（T23 勾选复核）** —— 四条明文逐条核：
+
+| 明文 | 判据 | 审计方实测 |
+|---|---|---|
+| §7.3 交互 | 「所有标记都要能拖拽」+ 表格 9 项 | 第七十轮 15 例前端语义中 **13 例过 / 2 例红**（那 2 例 = BS2 / BS3）→ 本轮**两项均真闭环**（见 §0.91.3 / §0.91.4） |
+| §7.4 持久化 | 落盘**只落一处**（素材包 `package.json`）· 合并语义 · 过 schema · 路径由后端推导 · 取值机从后端取 · 乐观更新 + 松手提交 | `useEditorState.ts:146-163 commit()` → **`:155` 真的调** `patchMaterialAnnotations` → `client.ts:451`（`PATCH /api/materials/{id}/annotations`）· 段落标签 `listSectionLabels()` 从后端取（`useEditorState.ts:136`）· 端到端 **200 + 落盘自洽** |
+| §7.5 快捷键 | 11 个键 + 输入框聚焦不触发 | `shortcuts.ts:82-113`：`空格` / `←` / `→` / `,` / `.` / `1` / `2` / `3` / `M` / `S` / `P` / `F` / `Q` + `Ctrl+Z` / `Ctrl+Shift+Z` —— **全在** ✅ |
+| §7.8 DoD | 「不碰鼠标键盘以外的输入，能用拖拽完成 8 拍分段 + 段落命名 + point part + 队形点」+「关掉浏览器再打开，标注仍在」 | 纯逻辑层达标（拖拽动作齐备）· 持久化**数据层成立**（落盘进 `package.json` · **不是** localStorage / IndexedDB）→ **逻辑层达标**；**界面层没人眼** |
+
+**机器可读清单双向一致**（审计方自己核）：计划 `:6334` 的「未关闭任务号」行 = `T18-B3, T20-B1, T21-B1, T24, T25, T26, T27, T28, T29, T30` → **不列 T23**；附录 B `:7003` = `[x] T23` → **双向一致** ✅（另有守门用例 `test_the_machine_readable_unfinished_task_list_matches_the_appendix_b_marks` 在 `pytest` 里通过）。
+
+→ **BS6 判定：T23 的 `[x]` 站得住**（明文要求逐条达标）· 保留勾选 ✅。
+
+### 0.91.6 口径冲突的处置（**本批特有的判断题**）—— 「登记」≠「同步」
+
+**事实**（审计方逐句核对）：
+
+- `实施方案.md:2475-2476`（§5.5.2 ⑥）：「人工修正一个拍点后：只改该拍点的时间；所属 8 拍组的 start/end 由其首末拍点时间重算；beat_start / beat_end 不变；**下游只有这一个组受影响**。」
+- `实施方案.md:2454`（**同一节的 ⑤**）：组的跨度写死为 `[beats[beat_start], beats[beat_end+1]]` → **组的 `end` 就是下一拍**。
+- `schema/material.schema.json:166`（**唯一真相源**）：`end` = `beats[beat_end + 1]`（= **下一组的 `start`**）·「该关系由 `beat_start`/`beat_end` 蕴含，**不单独校验**」。
+- 本批代码（`tool-web/src/editor/timeline-edit.ts:245-248`）：按**公式**（所属组 ∪ 相邻组）重算。
+
+**审计方的判断（三层）**：
+
+1. **实现方向 = 对** ✅ —— 代码跟的是**唯一真相源（schema）**与**同节 ⑤**；旧散文那句「只有这一个组受影响」**本身就是错的**（照它实现 = BS3 的原病灶）。
+2. **但「只登记、不同步」= 不接受** ❌ —— `AGENTS.md` **§11 规则 1 / 3**：改口径的顺序是「**先改 `实施方案.md` → 再改本文件 → 最后改代码**」，且明写「**不允许先改代码再回头补文档**」；**规则 5**：引用红线 / 数据契约的文档**必须在同一次变更中同步**。本批的顺序是「**代码先改（第 3 步）· 方案（第 1 步）未改**」；实施方自己在计划 §7.4 写了「改动**须走** `AGENTS.md` §11 的三步」—— **它知道要改，只是没做**。
+3. **判级 = P2** —— 依据「**下一个实施者照散文实现会不会做错**」：**会**。`实施方案.md` 是**权威方案**（`AGENTS.md` 头部：「详细方案见同目录 `实施方案.md`（以其头部为准）」），下一棒任何人照 §5.5.2 ⑥ 实现「人工改拍点」，就会**只重算所属组** → 落盘**自相矛盾**（`组1.end ≠ beats[beat_end+1]`）且**不报错**（schema 不校验）→ **正是 BS3 的原病灶复发**。
+
+**精确改法建议**（审计方**不改**受保护路径 —— 只给落点与措辞）：
+
+- **改哪里**：`实施方案.md` **§5.5.2 ⑥**（`:2475-2476`）**那两句**（`start/end 由其首末拍点时间重算` + `下游只有这一个组受影响`）。
+- **改成什么**（建议措辞，语义与 schema 逐字对齐）：
+  > ⑥ 人工修正一个拍点后：只改该拍点的时间；`beat_start` / `beat_end` 不变；
+  >    8 拍组的 `start` / `end` **按 schema 的定义重算**（`start` = `beats[beat_start]`；
+  >    `end` = `beats[beat_end + 1]` = **该组之后的边界** = **下一组的 `start`**；
+  >    网格末端没有下一拍时 = `beats[beat_end] + 60 / bpm`）→
+  >    **所属组与相邻组都要重算**（相邻组的 `end` 就是被移动的那一拍 → 不重算就留下一条**陈旧的 end**
+  >    → 落盘的包**自相矛盾且不报错**）。
+  >    ⚠️ 原句「**下游只有这一个组受影响**」与同节 ⑤、`schema` 的 `end` 定义**冲突**，**作废**（审计 **BT1**）。
+- **同批必须同步**（`AGENTS.md` §11 规则 5）：**计划 §7.4** 那条「⚠️ 与 `实施方案.md` §5.5.2 ⑥ 的一处措辞差异（如实登记）…`实施方案.md` 属受保护路径 → 未改」**改成「已按 §11 第 1 步于 2026-12-29 同步」**（否则计划会继续宣称一处**已经不存在**的差异 → 又一处口径分叉）· **计划 §7.10** 的那条（相邻组边界恒接上）**已一致** · **README.md** 的本批记录**同批改** · `AGENTS.md` **§2 / §3 正文不动**（红线与数据契约**零变化**）→ §11 第 2 步**不触发**；但 `AGENTS.md` **§12 变更记录**建议留一条（口径澄清的留痕）。
+
+### 0.91.7 本轮**新开缺陷**（编号段 `BT`）
+
+| 编号 | 级别 | 病灶 | 触发条件 | 影响 | 证据 | 落点 |
+|---|---|---|---|---|---|---|
+| **BT1** | **P2** | **上游散文未按 §11 三步同步** —— `实施方案.md` §5.5.2 ⑥ 末句「**下游只有这一个组受影响**」与 schema / 同节 ⑤ / 本批代码三处相反 | 下一棒**照散文**实现「人工改拍点」（只重算所属组） | 落盘**自相矛盾**（`组1.end ≠ beats[beat_end+1]`）且**不报错** → **BS3 原病灶复发** | `实施方案.md:2475-2476` vs `:2454` vs `schema/material.schema.json:166` vs `tool-web/src/editor/timeline-edit.ts:245-248` | **§11 第 1 步**：改 `实施方案.md` §5.5.2 ⑥（措辞见 §0.91.6）→ **同批**同步计划 §7.4 / §7.10 + `README.md`（§11 规则 5）→ 红线正文不动（§11 第 2 步不触发）+ `AGENTS.md` §12 留痕 |
+| **BT2** | P3 | **临时文件清理失败被静默吞掉** —— `finally` 里 `contextlib.suppress(OSError): temporary.unlink()` | 写盘失败 **且** `unlink` 也失败（Windows 上文件被占用 / 杀毒扫描） | 素材目录里**残留** `package.json.XXXX.tmp` → **素材目录守卫把它判成「无法判定的文件」**（`find_disallowed_artifacts`）→ `assert_materials_clean` 抛 `UnrecognizedArtifactError` → **该素材目录此后导不进去 / 发不出去**（一条素材白做） | 探针 `p4_tmp.py` 实测：素材目录条目 = `license` / `package.json` / `package.json.iuwdnyf6.tmp` · `find_disallowed_artifacts` 命中 `package.json.iuwdnyf6.tmp` · 响应**仍**带 `reason=annotations_write_failed` + `status=500`（**不裸 500** ✅） | `services/tool-api/src/tool_api/annotation_write.py:170-175`（`finally` 的清理）：**清理失败不许静默** → ① 把残留文件名**写进拒因正文**（`detail` 里点名）② 或：临时文件**建在同目录**但用**独立后缀**并登记进 `MATERIAL_ALLOWED_SUFFIXES`（让守卫认得它）③ 建议加一条**残留清理**入口（工具端启动时扫 `materials/**/package.json.*.tmp`） |
+| **BT3** | P3 | **组包写盘仍非原子** —— `pipeline/assemble.py:551 _write_bytes()` = `path.write_bytes(payload)`（**同一个** `package.json`） | 组包写到一半失败（磁盘满 / 权限 / 进程被杀） | 已存在的 `package.json` 被**截断** → 该素材包**解析全废**（且原片按 `AGENTS.md` §5 规则 6「用完即删」→ **可能不可恢复**） | `services/pipeline/src/pipeline/assemble.py:551-557`（与 BS1 修好的 `annotation_write.py:134` 同款病灶，**另一条路径**） | `services/pipeline/src/pipeline/assemble.py`：把原子写**下沉**到 `pipeline`（如 `pipeline/store.py` 提供 `atomic_write_bytes()`）→ 与 `annotation_write` **同一实现**（一处口径；共享层不许反向依赖工具端 → 方向应是**管线侧**提供、工具端复用） |
+| **BT4** | P3 | **计划里仍留着旧的段落标签写法** —— §7.4 已改成 snake_case 逐字，**§5.3 ⑪** 仍写「Verse / Pre-Chorus / Chorus / Dance Break / Bridge」 | 下一棒照 **§5.3 ⑪** 写前端下拉 / 候选标签 | 界面能选、后端**不认**（`_validate_sections` → `annotations_invalid_payload` **400**）→ 用户选了必被拒（**会报错** · 不静默） | `后台工具实施计划.md:5203`（旧写法）vs `:5589-5596`（§7.4 新写法） | `后台工具实施计划.md` **§5.3 ⑪**：那一行改成「**歌曲段落**（标签**取值机** = `GET /api/section-labels` · 落包值 = schema 枚举 `intro` / `verse` / `pre_chorus` / `chorus` / `post_chorus` / `bridge` / `dance_break` / `outro`）」→ **一处口径**（BS4 只清了 §7.4） |
+
+### 0.91.8 门禁 / 回归面 / 契约 / 文档核对（**审计方自己跑**）
+
+| 项 | 命令 / 口径 | 实测 | 判定 |
+|---|---|---|---|
+| 受保护路径 | `git diff --name-status 6f7cecb 2f53fd4 -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md` | **空** | ✅ |
+| 数据契约 | `schema_version` | 仍为 **1** · 字段集**零变化**（schema **未动**） | ✅ |
+| 门禁总跑 | `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败** · 跳过项**均打印原因**（产品端 `web/` 未实现 / `CDN_BASE_URL` 未配置）· **无 `--passWithNoTests` 残留** | ✅ |
+| 门禁 ⑬ / ⑭ detail | 如实 | ⑬：API 禁止项扫 **27** 个文件（core/player/tool）· 色值扫 **27** 个文件 · 显式豁免 **1** 条（`presentation.ts`）· 工具端 UI 扫 **35** 个文件 · ⑭：可达集 + 反例表自带全过 | ✅ |
+| 门禁 ⑲ | 实读计划 §12.1 | **17 道**（常开 **15** / 条件启用 **2** / 待落地 **0**）· 与 `GATE_REGISTRY` / `EXPECTED_GATE_IDS` **一致** | ✅ |
+| 门禁 ⑳ | 实跑 | 「核对 **353** 个带编号的二级标题」· **无重名** | ✅ |
+| Python 回归 | `uv run --no-sync pytest -q` | **938 passed / 5 skipped**（与第七十轮同水位 · **未降**） | ✅ |
+| Python 格式 / 静态 | `uv run --no-sync ruff format --check services scripts` · `ruff check services scripts` | **94 files already formatted** · **All checks passed!** | ✅ |
+| TS 类型 | `pnpm -r typecheck` | **EXIT=0**（两包全过） | ✅ |
+| TS 测试与基线 | `pnpm -r test` | `@material/material` **16 文件 / 312 例** · `tool-web` **16 文件 / 151 例** → 与 `scripts/gate-baseline.json` 登记 **16/312 + 16/151** **逐项相符** | ✅ |
+| 工作树 | `git status --short --untracked-files=all` | **空**（探针全在 `workspace/audit_bs/` · gitignore 内） | ✅ |
+
+### 0.91.9 判据核对表（**判据来源 → 是否真被强制执行 → 证据**）
+
+| 判据来源 | 是否真被强制执行 | 证据 |
+|---|---|---|
+| 计划 §7.4「**写盘必须原子**」（BS1） | ✅ 真强制 | 三个故障注入点（`_fsync` / `_replace` / 写到一半）→ **原文件 sha256 逐字节不变** · 目录无残骸 · 500 + `annotations_write_failed` |
+| 计划 §7.4「**强拍同步**」（BS2） | ✅ 真强制 | 前端产物 → 真后端 **200** · 落盘 `downbeats=[0.0,2.1,4.0]` · `⊆ beats` ✅ |
+| 后端硬校验 ⑫（`downbeats ⊆ beats`） | ✅ **未放松** | 手造不一致 → **400 + `annotations_inconsistent`** · 原字节不变 · `_validate_downbeats` 一字未改 |
+| 计划 §7.4 / schema `end = beats[beat_end+1]`（BS3） | ✅ 前端侧真强制 | 拖下一组首拍 → 组1.end / 组2.start **都**重算 · 组3 不动 · 端到端落盘自洽 |
+| schema `end` 关系「**不单独校验**」 | ⚠️ **写入侧无牙**（**留白** · schema 明写的取舍） | 手造陈旧 `end` → **200 落盘** → 自相矛盾**不报错** |
+| 计划 §7.4 段落标签「**取值以 `GET /api/section-labels` 为准**」（BS4） | ✅ 真强制 | schema 枚举 == 端点返回 == 计划 §7.4 三方**逐字一致** |
+| 计划 §7.3「8 拍分组 = **交替底色** + 编号」/「队形变化点 = **菱形标记**」（BS5） | 🚧 **规则在位**（样式**没人眼**） | CSS 两段规则 + `eightCountClassName` 奇偶实测 |
+| 计划 §7.3 交互 / §7.4 持久化 / §7.5 快捷键 / §7.8 DoD（BS6） | ✅ 明文逐条达标 | `useEditorState.ts:155` 真调 PATCH · `shortcuts.ts` 11 键 · 未关闭清单**不列 T23** ∧ `[x] T23` |
+| `AGENTS.md` §11 变更三步 | ❌ **第 1 步缺失** | 代码已改（第 3 步）· `实施方案.md` 未改 · **只登记** → **BT1** |
+| `AGENTS.md` §3.5 / §3.4（数据契约零变化） | ✅ | 受保护路径 diff 空 · `schema_version` 仍 1 |
+
+### 0.91.10 未验证项与已知留白（**如实登记** —— 不许把没验的说成验过）
+
+**未验证项**：
+
+1. **前端界面未在浏览器人工看过**（浏览器 MCP 本轮不可用）→ **拖拽手感**与**两个视觉规格**（交替底色 / 菱形标记）**无人眼确认** → **BS5 的结论只到「规则在位」**。
+2. **组件本体无单测**（本仓**无 jsdom**）→ 可测的那一半已抽成纯函数（`timeline-edit.ts` / `shortcuts.ts` / `undo-stack.ts`）。
+3. **真实素材的手性仍未验证**（门禁 ⑫ **层 2 未启用**：需 `DANCETOOL_RUN_MIRROR_GUARD_TESTS=1` + MediaPipe 权重 + 真实源视频）。
+4. **多成员 / `start_index > 0` 的真实包**未在工具端前端跑过。
+5. **长素材扫描耗时**未实测。
+6. **门禁 ⑬ 不覆盖 `tool-web/*.html` 内联脚本**（只扫 `tool-web/src`）。
+7. **BS1 只覆盖「写到一半失败」** → **未覆盖 fsync 前断电**（`_fsync_directory()` 在 Windows 上是 no-op → 「原子替换」的**持久性**那一半在 Windows 上**不成立**）。
+8. **本轮未做变异实验**（没有改被审文件）→ 「这些用例能不能抓住回归」**未验**（实施方自称 7 条变异全被抓到 · **未采信**）。
+9. **未验证**：`README.md` / 计划头部「下一棒」指针**尚未**登记本轮结论（审计方**不改**这两处 —— 与上一轮审计提交的先例一致 · `6f7cecb` **只改** `AUDIT.md`）→ 由实施方在下一批同批更新。
+
+**已知留白**：
+
+1. **写入侧对 `eight_counts.end` 无牙** —— schema 明写「不单独校验」→ 任何**别的**写者（脚本 / 管线重算 / 另一个客户端）仍能**静默**落盘陈旧的 `end`（探针实测 **200** 落盘）→ **下一棒若新增 8 拍组的写者，必须自带重算**（或在写入侧加校验 —— 但那是**契约变更**，须走 §11）。
+2. **并发丢更新** —— `write_annotations()` 是「读 → 合并 → 写」的**无锁**流程 → 两次并发 PATCH **后写者胜**（前一次的改动丢失）→ 单人本机工具（R16）下可接受；若将来有多窗口 / 多进程写同素材 → 需要 **ETag / 版本号** 守卫。
+3. **临时文件清理失败会留残骸**（**BT2**）→ 素材目录守卫会把 `.tmp` 判成「无法判定的文件」。
+4. **组包写盘非原子**（**BT3**）。
+5. **段落标签的显示名映射表不存在** → 界面**直接显示存储值**（`intro` / `verse` …）→ 这是**已登记的取舍**（计划 §7.4），不是缺陷。
+
+### 0.91.11 `AUDIT.md` 字节级校验（**只追加**）
+
+| 项 | 实测 |
+|---|---|
+| 实施方本批对 `AUDIT.md` 的改动 | **只追加** `§7BR` + `附录 ZAX`（`git show --stat 2f53fd4 -- AUDIT.md` → `143 insertions(+)` · **0 deletions**） |
+| blob 头段一致 | `head[:len(base)] == base` → **True**（base **2806775** 字节 / head **2821977** 字节） |
+| `§0.84 ~ §0.90` **七段逐字节** | **全部 identical=True**（长度逐段相等） |
+| 工作树行尾 | **2844838** 字节 · CRLF **22861** · **孤立 LF 0** · 无 BOM |
+| `U+FFFD` | **恰好 2 枚**（基线既有 · **未被"修掉"**） |
+| 段号占用 | `7BR` / `ZAX`（实施方）唯一 · `7BS` / `ZAY`（本轮）**全仓扫描 0 次** → 未占用 |
+| 本轮写入 | **只追加**（§0.91 + §7BS + 附录 ZAY）· 写前 / 写后**各做一次**字节级校验（见 **附录 ZAY.4**） |
+
+### 0.91.12 结论 · 下一棒任务书边界
+
+**结论：🚧 有条件通过** —— **BS1 / BS2 / BS3 / BS4 / BS6 真闭环**（审计方自造 **12 条**探针实测）· **BS5 闭环到「规则在位」**（没人眼）· **T23 的 `[x]` 站得住**；**新开 1 条 P2（BT1）+ 3 条 P3（BT2 / BT3 / BT4）**。
+
+**下一棒开工前必须先清的条件**：
+
+- **BT1〔P2〕** —— **上游散文必须改**：`实施方案.md` §5.5.2 ⑥ 按 **§11 第 1 步**改齐（措辞见 §0.91.6）→ **同批**同步计划 §7.4 / §7.10 + `README.md`（§11 规则 5）。
+  **判定：这一条**（文档层）**不阻断** T24 / T25 / T26 的**代码**开工（本批代码已按 schema 走）→ **但建议在下一批**（无论做哪一棒）**同批清掉** —— 越晚改，越可能有人照散文做错。
+- **BT2 / BT3 / BT4〔P3〕** —— 不阻断开工；建议**同批**清（BT3 与 BS1 同族 → 建议把原子写**下沉**到 `pipeline` 一处）。
+
+**任务级结论**：
+
+| 任务 | 结论 | 说明 |
+|---|---|---|
+| **T23** | ✅ **通过** | 四条明文（§7.3 交互 / §7.4 持久化 / §7.5 快捷键 / §7.8 DoD）逐条达标 · 机器可读清单双向一致 · `[x]` **保留** |
+| **T24** | ✅ **可开工** | `src/tool` 仍是空壳 → 其「红线复验」**就是 T24 本体的活**（不是被别的任务挡住）· **必须带**：T24 内复验 `src/tool` 的红线（门禁 ⑬ / ⑭ / ⑯ 的三个子路径） |
+| **T25** | ✅ **可开工**（前置已解除） | 共享层 `drawFormation`（+Z 在下 / +X 在右 / 非镜像）· ⚠️ 若 T25 要写 `eight_counts`（人工队形标注与拍点无关 → 预期不写）→ 必自带重算（留白 1） |
+| **T26** | ✅ **可开工**（前置已解除） | 候选抽屉（接受 / 改后接受 / 拒绝 + 人工耗时统计）· 生成逻辑属 T26 本体 |
+| **T27** | 🚧 **前置未解除** | 导出处理器未实现 → **不可开工** |
+
+**下一棒任务书边界（审计方给实施方）**：
+
+1. **先清 BT1**（文档同步 · §11 第 1 步 + 规则 5）—— 或与下一棒**同批**清。
+2. **T24 可直接开工**；开工时**必须**把「`src/tool` 的红线复验」纳入本体（这是 T22 前置清单第 2 条的落点）。
+3. **T25 / T26 可直接开工**（前置已解除）。
+4. **T27 仍不可开工**。
+5. 本轮**不改动任何受保护路径**（审计方只写 `AUDIT.md`）。
+## 7BS 审计方**闭环台账**（第七十一轮实施审计 · 编号段 `BT` · 2026-12-29）
+
+### 7BS.1 范围 · 纪律
+
+- **被审计批次**：提交 **`2f53fd4`**（基线 **`6f7cecb`**）—— **BS1 ~ BS6 整改批**。
+- **被审对象**：① BS1 写盘原子化 ② BS2 前端同步 `downbeats` ③ BS3 相邻组 `end` 重算 ④ BS4 计划 §7.4 段落标签枚举 ⑤ BS5 交替底色 + 菱形标记 ⑥ BS6 附录 B 的 `[x] T23` 复核。
+- **不采信实施方的自检结论**（它自称「7 条变异全部被抓到、端到端三项自洽检查全 True」）→ 本轮 **12 条**判定**全部**由审计方**自造探针**实测（后端 4 个 `.py` + 前端 1 个 `.ts`）。
+- **注入一律 monkeypatch**（**零**文件改动 · **零** `git checkout -- .`）→ 还原风险为零；**探针全在 `workspace/audit_bs/`**（gitignore 内）→ 提交后 `git status --short --untracked-files=all` **空**。
+- **审计方不改实现代码**：本轮**只**写 `AUDIT.md`（与上一轮审计提交 `6f7cecb` 的先例一致）。
+- **本轮新开缺陷编号段 = `BT`**（全仓扫描确认未占用）。
+
+### 7BS.2 逐条闭环状态（**审计方判定**）
+
+| 编号 | 上一轮判定（§7BQ.2） | 实施方整改 | **审计方实测** | 状态 |
+|---|---|---|---|---|
+| **BS1**〔P2〕 | 写盘**非原子**（原 625 字节被截成 360 字节 → JSON 解析失败 → 裸 500 无拒因码） | 同目录临时文件 → `fsync` → `os.replace()` + 拒因码 `annotations_write_failed` | **自造 7 例**：`_fsync` / `_replace` / **写到一半** 三处注入 → **sha256 逐字节不变** · **目录无残骸** · **HTTP 500 + `{detail, reason}`** · 并发两次 PATCH → 落盘**非半截** | ✅ **已闭环**（尾项见 **BT2**） |
+| **BS2**〔P2〕 | 拖**强拍**必被后端 400 拒 | 前端 `setBeatTime()` 同步 `downbeats` | 真前端产物 → **真后端 200** · 落盘 `downbeats=[0.0,2.1,4.0]` · `⊆ beats` ✅ · **数目守恒** · 映射按**拍序号** → 不错位 · 手造不一致 → **400 + `annotations_inconsistent`**（**后端未放松**） | ✅ **已闭环** |
+| **BS3**〔P2〕 | 8 拍组 `end` **漏重算** → 后端 200 **静默落盘自相矛盾的包** | 重算范围 = 所属组 ∪ 相邻组 | 拖**下一组首拍**（非强拍）→ **组1.end / 组2.start 都重算** · 组3 **未动** · 拍序号不变 · **端到端落盘自洽**（`组1.end == 组2.start == beats[8]`） | ✅ **已闭环**（写入侧留白见 §0.91.10） |
+| **BS4**〔P3〕 | 计划 §7.4 枚举与 schema 不一致 | 只改计划 §7.4 | schema == 端点 == 计划 §7.4 **三方逐字一致** · schema / 后端**未动** | ✅ **已闭环**（尾留白 **BT4**） |
+| **BS5**〔P3〕 | 「交替底色」「菱形标记」未实现 | `editor.css` + `TimelinePane.tsx` | CSS 规则**在位**（两个底色不同 · `--alt` 层叠在后）· 菱形 = 8×8 + `rotate(45deg)` + 无圆角 · **基类无 `transform`** → 覆盖不破坏居中 · 奇偶实测 0/1/2/3/4 → 相间 | 🚧 **已闭环（只到「规则在位」· 没人眼）** |
+| **BS6**〔P3〕 | 附录 B `[x] T23` **勾选过早** | 复核后保留 `[x]` | 四条明文逐条核（§7.3 交互 / §7.4 持久化 · **真的调 PATCH** / §7.5 快捷键 11 键 / §7.8 DoD 数据层）· 未关闭清单**不列 T23** ∧ `[x] T23` → **双向一致** | ✅ **已闭环** |
+
+### 7BS.3 本轮**新开缺陷**落点表（编号段 `BT`）
+
+| 编号 | 级别 | 落点（改哪个文件 / 哪一节 / 为什么） |
+|---|---|---|
+| **BT1** | **P2** | **`实施方案.md` §5.5.2 ⑥（`:2475-2476`）** —— 把「下游只有这一个组受影响」改齐为「**所属组与相邻组都要重算**」（措辞见 §0.91.6）→ 因为**下一棒照散文实现就会重犯 BS3**（落盘自相矛盾且不报错）→ **同批**按 §11 规则 5 同步计划 §7.4（去掉「措辞差异」的登记，改成「已按 §11 第 1 步同步」）/ §7.10 + `README.md`；`AGENTS.md` §2/§3 **不动**（§11 第 2 步不触发）→ §12 变更记录留痕 |
+| **BT2** | P3 | **`services/tool-api/src/tool_api/annotation_write.py:170-175`** —— 临时文件**清理失败不许静默**：把残留文件名写进拒因正文；并考虑把 `.tmp` 登记进 `MATERIAL_ALLOWED_SUFFIXES`（`services/pipeline/src/pipeline/store.py:166`）或加一条残留清理入口 → 因为残留的 `.tmp` 会被素材目录守卫判成「无法判定的文件」→ **该素材目录此后导不进去 / 发不出去** |
+| **BT3** | P3 | **`services/pipeline/src/pipeline/assemble.py:551`** —— 组包写盘改**原子**（建议把原子写**下沉**到 `pipeline`（如 `pipeline/store.py` 提供 `atomic_write_bytes()`）→ 工具端 `annotation_write` **复用同一份**）→ 因为它是**同一个 `package.json`** 的**另一条非原子路径**（BS1 同族） |
+| **BT4** | P3 | **`后台工具实施计划.md` §5.3 ⑪（`:5203`）** —— 「歌曲段落（Verse / Pre-Chorus / …）」改成「取值机 = `GET /api/section-labels` · 落包值 = schema 枚举」→ 因为 BS4 只清了 §7.4 → 同一份计划**两处枚举写法不一致** |
+
+### 7BS.4 判据核对表（**判据来源 → 是否真被强制执行 → 证据**）
+
+| 判据 | 强制执行 | 证据（探针 / 命令） |
+|---|---|---|
+| 写盘原子（BS1） | ✅ | `p1_atomic.py` · 7 例 |
+| 拒因码 + 状态码（BS1） | ✅ | `p1_atomic.py` · `HTTP__fsync` / `HTTP__replace` → 500 + `annotations_write_failed` |
+| 强拍同步（BS2） | ✅ | `fe-probe.test.ts` + `p2_e2e.py` · `E2E_BS2` |
+| 后端 ⑫ 不放松（BS2） | ✅ | `p2_e2e.py` · `REJECT_inconsistent` → 400 |
+| 相邻组重算（BS3） | ✅（前端侧） | `fe-probe.test.ts`（`BS3` 段）+ `p2_e2e.py` · `E2E_BS3` |
+| 段落标签单一真相源（BS4） | ✅ | `p3_docs.py` · 三方比对 |
+| 视觉规格在位（BS5） | 🚧（没人眼） | 静态读 `editor.css` + `eightCountClassName` 奇偶实测 |
+| T23 四条明文（BS6） | ✅ | `useEditorState.ts:155` · `shortcuts.ts:82-113` · 计划 `:6334` / `:7003` |
+| §11 三步 | ❌ | `实施方案.md:2475-2476` **未改** → **BT1** |
+| 契约零变化 | ✅ | 受保护路径 diff **空** · `schema_version` = 1 |
+
+### 7BS.5 下一棒任务书边界（**审计方给实施方 / 全局审计方**）
+
+- **T23**：✅ **通过**（`[x]` 保留）。
+- **T24**：✅ **可开工**（`src/tool` 仍空壳 → 其红线复验**属 T24 本体**）。
+- **T25 / T26**：✅ **可开工**（前置已解除）。
+- **T27**：🚧 **前置未解除**（导出处理器未实现）。
+- **必须清**：**BT1〔P2〕**（上游散文同步 · §11 第 1 步 + 规则 5）→ 建议**与下一批同批**清；**BT2 / BT3 / BT4〔P3〕** 建议同批清。
+
+### 7BS.6 审计方**未验证项**（回指 §0.91.10）
+
+- **前端界面未在浏览器人工看过**（浏览器 MCP 本轮不可用）→ **拖拽手感**与**两个视觉规格**无人眼确认（BS5 只到「规则在位」）。
+- **组件本体无单测**（无 jsdom）· **真实素材的手性仍未验**（门禁 ⑫ 层 2 未启用）· **多成员 / `start_index > 0` 真实包未跑过** · **长素材扫描耗时未实测** · **门禁 ⑬ 不覆盖 `tool-web/*.html` 内联脚本**。
+- **BS1 只覆盖「写到一半失败」** → **未覆盖 fsync 前断电**（Windows 上 `_fsync_directory` 是 no-op → 持久性那一半不成立）。
+- **本轮未做变异实验**（不改被审文件）→ 「用例能否抓住回归」未验（实施方的 7 条变异结论**未采信**）。
+- **写入侧对 `eight_counts.end` 无牙**（schema 明写不校验）→ 手造陈旧 `end` 仍 **200 落盘**（**留白 1**）。
+- **并发丢更新**（读-改-写无锁 · 后写者胜）→ **留白 2**。
+## 附录 ZAY：**本轮实施审计 · 取证记录**（第七十一轮 · 2026-12-29）
+
+### ZAY.1 探针清单（**全部在 `workspace/audit_bs/` · gitignore 内 · 不入库**）
+
+| 文件 | 形态 | 用途 | 判据条数 |
+|---|---|---|---|
+| `p1_atomic.py` | Python · **monkeypatch**（零文件改动） | BS1 原子写：`_fsync` / `_replace` / **「写到一半」** 三处故障注入 + 真端点 HTTP 层 + 成功路径 + **两线程并发** | **7** |
+| `fe-probe.test.ts` | TypeScript · **vitest**（`vitest run --dir workspace/audit_bs` → **探针不进 `tool-web/test/`**） | 用**真前端源码**产出 patch（拖强拍 / 拖非强拍 / 映射 / `isAffectedByBeat` / `eightCountClassName`）→ 落盘 `fe_patch.json` | 1（产出物） |
+| `p2_e2e.py` | Python | **端到端**：前端产物 → **真后端** → 落盘自洽 + `validate_package` + 真不一致 → 400 + 陈旧 `end` 的行为 | **5** |
+| `p3_docs.py` | Python | `AUDIT.md` **字节级**（只追加 / 七段逐字节 / CRLF / `U+FFFD`）+ 段号占用 + **段落标签枚举三方比对** | 2 组 |
+| `p4_tmp.py` | Python | 临时文件**清理失败**（`unlink` 抛）→ 残留 `.tmp` → **素材目录守卫**是否判废 | 1 |
+| `p5_stale.py` | Python | **真的陈旧 `end`**（组1.`end` = 4.0 而 `beats[8]` = 4.2）→ 后端收不收 | 1 |
+
+### ZAY.2 原始输出摘录（**审计方实跑**）
+
+```text
+[PASS] CASE__fsync :: reason=annotations_write_failed status=500 sha256_before=78f952436ef2 sha256_after=78f952436ef2 same_bytes=True dir_before=[package.json] dir_after=[package.json] injected_calls=1
+[PASS] CASE__replace :: reason=annotations_write_failed status=500 sha256_before=78f952436ef2 sha256_after=78f952436ef2 same_bytes=True dir_before=[package.json] dir_after=[package.json] injected_calls=1
+[PASS] CASE_half_write :: reason=annotations_write_failed same_bytes=True dir_after=[package.json]
+[PASS] HTTP__fsync :: status=500 body={"detail": "...原文件保持原样...", "reason": "annotations_write_failed"} same_bytes=True
+[PASS] HTTP__replace :: status=500 body={"detail": "...原文件保持原样...", "reason": "annotations_write_failed"} same_bytes=True
+[PASS] CASE_concurrent :: statuses=[200, 200] parseable=True bytes=1111
+
+[PASS] E2E_BS3 :: status=200 validate_package 通过 groups=[{index:1, ok_start:true, ok_end:true, start:0.0, end:4.2}, {index:2, ok_start:true, ok_end:true, start:4.2, end:8.0}, {index:3, ok_start:true, ok_end:true, start:8.0, end:12.0}] adjacent_ok=True downbeats_subset=True
+[PASS] E2E_BS2 :: status=200 validate_package 通过 downbeats=[0.0, 2.1, 4.0] subset_ok=True groups_ok=True
+[PASS] REJECT_inconsistent :: status=400 reason=annotations_inconsistent same_bytes=True detail=downbeats[1] = 2.05 不是 beats[] 中的一项（⑫：落包的是吸附后的拍时间）
+[PASS] REJECT_unknown_field :: status=400 reason=annotations_unknown_field same_bytes=True
+
+# 前端产物（fe_patch.json · 审计方自跑）
+BS3: beats8_after=4.2 · group1.end=4.2 · group2.start=4.2 · group3_untouched=true · beat_indices_unchanged=true · 三组 self_consistent 全 true
+BS2: downbeats_before=[0,2,4] -> downbeats_after=[0,2.1,4] · downbeat_count_kept=true · 三组 self_consistent 全 true
+mapping: beforeMap=[0,4,8,12] -> afterMap=[0,4,8,12] · same_mapping=true · count_kept=true · later_beats_moved=false
+sync: hit=[0,2.5,4] · miss=[0,2,4] · count_kept=true
+affected: g1_by_8=true · g2_by_8=true · g1_by_3=true · g2_by_3=false · g1_by_7=true · g1_by_9=false
+className: 0=无 alt · 1=有 alt · 2=无 · 3=有 · 4=无
+
+# 文档 / 字节级
+only_append = True · crlf = 22861 · lone_lf = 0 · bom = False · u_fffd = 2
+§0.84 ~ §0.90 七段：identical=True（逐段）
+7BR: 8 次（实施方）· 7BS: 0 次 · ZAX: 6 次（实施方）· ZAY: 0 次 · ZAW: 11 次（审计方上轮）
+schema = api = [intro, verse, pre_chorus, chorus, post_chorus, bridge, dance_break, outro] · schema == api: True · schema ⊆ plan: True
+
+# 临时文件残留（p4_tmp.py）
+status = 500 · reason = annotations_write_failed
+material dir entries = [license, package.json, package.json.iuwdnyf6.tmp]
+find_disallowed_artifacts = [package.json.iuwdnyf6.tmp]  -> 残留会被素材目录守卫判废
+
+# 真的陈旧 end（p5_stale.py）
+status = 200 · beats[8] = 4.2 · 组1.end = 4.0 · 组2.start = 4.0
+组1.end == beats[beat_end+1] ? False   组1.end == 组2.start ? True   -> 写入侧无牙（留白 1）
+
+# 门禁 / 回归
+node scripts/check.mjs -> 21 通过 / 2 跳过 / 0 失败（跳过项均打印原因）· 门禁 ⑲ = 17 道 · 门禁 ⑳ = 353 个二级标题
+uv run --no-sync pytest -q -> 938 passed, 5 skipped
+uv run --no-sync ruff format --check services scripts -> 94 files already formatted
+uv run --no-sync ruff check services scripts -> All checks passed!
+pnpm -r typecheck -> EXIT=0
+pnpm -r test -> @material/material: 16 files / 312 tests · tool-web: 16 files / 151 tests
+git diff --name-status 6f7cecb 2f53fd4 -- schema packages/material/src packages/material/fixtures services/pipeline/src/pipeline/generated uv.lock pnpm-lock.yaml AGENTS.md 实施方案.md -> (空)
+```
+
+### ZAY.3 注入实验纪律
+
+- **本轮零变异**：**没有改任何被审文件** → 全部故障注入用 **monkeypatch**（`annotation_write._fsync` / `_replace` / `Path.write_bytes` / `Path.unlink`）在**探针进程内**完成 → **不存在**「改坏仓库再还原」的风险 → **从未**使用 `git checkout -- .`。
+- 前端探针用 `vitest run --dir D:/dancetool/workspace/audit_bs` → **探针文件不在 `tool-web/test/` 内** → 仓库**零污染**（`pnpm -r test` 的计数不受影响：16 文件 / 151 例）。
+- 探针目录 `workspace/audit_bs/` **在 `.gitignore` 内** → **不入库**。
+- 提交后实测：`git status --short --untracked-files=all` → **空**（见 §0.91.8）。
+
+### ZAY.4 `AUDIT.md` 字节级校验（**只追加**）
+
+**写前**（基线 = `2f53fd4` 的 blob）：工作树 **2844838** 字节 · CRLF **22861** · **孤立 LF 0** · 无 BOM · `U+FFFD` **2** 枚 · blob base **2806775** / head **2821977** 字节（`head[:len(base)] == base` → **True**）。
+
+**写后**（本轮追加 `§0.91` + `§7BS` + `附录 ZAY`）：**只追加**（原内容**逐字节不变**）· 全 CRLF · **孤立 LF 0** · 无 BOM · `U+FFFD` **仍为 2 枚**（**没有引入新的坏字符**）· 新增段号 `7BS` / `ZAY` 各 **1** 次（门禁 ⑳ 的「按完整标识分组」不判重名）。
+
+**中文写入方式**：三段内容先由 `write` 工具写成 **UTF-8（LF）** 临时文件（`workspace/audit_bs/sec_*.md`）→ 再由 **Python 按字节** 追加到 `AUDIT.md`（**统一转 CRLF**）→ **不经过 PowerShell 的 `Get-Content` / `Set-Content`**（PS 5.1 默认 ANSI → 会毁中文）→ 写完**立刻**自查坏字符（`U+FFFD` 计数 + 孤立 LF）。
