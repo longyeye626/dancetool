@@ -14,6 +14,7 @@
 | 音频 + 节拍 | `jobs/<job_id>/audio.wav` + `jobs/<job_id>/beats.json` |
 | 姿态 | `jobs/<job_id>/pose.json` |
 | 候选 | `jobs/<job_id>/candidates.json` |
+| **导出**（**T27**） | `staging/<material_id>/`（双版本 mp4 + `formation.png` + `cover.jpg`） |
 
 ⚠️ **中间产物只在 `jobs/`**（**不进包**、**不进 CDN** · R7）。
 """
@@ -38,6 +39,11 @@ from pipeline.audio import extract_audio
 from pipeline.beats import build_beat_grid, read_beat_job, write_beat_job
 from pipeline.candidates import build_candidates
 from pipeline.confidence import run_self_consistency_checks
+from pipeline.export import (
+    EXPORT_ARTIFACTS,
+    export_artifact_paths,
+    export_staging_dir,
+)
 from pipeline.facing import resolve_facing
 from pipeline.formation import (
     PIXEL_PROXY_SOURCE,
@@ -49,7 +55,7 @@ from pipeline.ingest import SourceSpec, download_file, ingest
 from pipeline.joints import JOINT_NAMES, JointFrame, JointReading
 from pipeline.pose import extract_pose, write_pose_job
 from pipeline.stage_rotation import apply_stage_rotation
-from pipeline.store import atomic_write_bytes
+from pipeline.store import Workspace, atomic_write_bytes
 from pipeline.transform import compute_hip_height, compute_scale, to_world
 from tool_api import db, repository
 from tool_api.stages import CONTENT_KINDS, assert_material_status_transition
@@ -59,11 +65,12 @@ from .contracts import (
     StageConflictError,
     StageHandler,
     StageInputMissingError,
-    StageNotImplementedError,
 )
+from .export_runner import run_export
 
 __all__ = [
     "DEFAULT_MEMBER_ID",
+    "artifact_base_dir",
     "build_default_handlers",
     "handle_assemble",
     "handle_beats",
@@ -113,6 +120,10 @@ _STAGE_ARTIFACTS: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "beats": (("beats", BEATS_FILENAME),),
     "pose": (("pose", POSE_FILENAME),),
     "candidates": (("candidates", CANDIDATES_FILENAME),),
+    # ⚠️ **导出那一格**（**T27** · 实施计划 §11）：产物落 **`staging/<material_id>/`**
+    #   （**不是** `jobs/`、**不是** `materials/`）→ 那一格的产物目录由
+    #   `handlers.artifact_base_dir` **唯一**判定（不许各算各的）。
+    "export": EXPORT_ARTIFACTS,
 }
 
 #: **产物类别 → 产出它的那一格**（断点续跑判据的**反查表**）。
@@ -121,14 +132,43 @@ ARTIFACT_HANDLERS: Final[dict[str, str]] = {
 }
 
 
-def stage_artifacts(handler: str, job_dir: Path) -> tuple[tuple[str, Path], ...]:
+def stage_artifacts(handler: str, base: Path) -> tuple[tuple[str, Path], ...]:
     """**某一格产出哪些文件**（**产物清单** · 断点续跑判据用）。
 
-    :param handler: 处理器键（`ingest` / `beats` / `pose` / `candidates`）
-    :param job_dir: 作业目录
+    ⚠️ **`base` = 这一格的产物目录**（**由调用方按 `artifact_base_dir` 给**）
+    → 绝大多数格子落 `jobs/<job_id>/`；**导出那一格**落 `staging/<material_id>/`
+    → **不许**在这里假定目录（假定 = 两处各说各话）。
+
+    :param handler: 处理器键（`ingest` / `beats` / `pose` / `candidates` / `export`）
+    :param base: 这一格的产物目录
     :returns: （产物类别 · 路径）元组
     """
-    return tuple((kind, job_dir / filename) for kind, filename in _STAGE_ARTIFACTS.get(handler, ()))
+    return tuple((kind, base / filename) for kind, filename in _STAGE_ARTIFACTS.get(handler, ()))
+
+
+def artifact_base_dir(
+    *,
+    handler: str,
+    workspace: Workspace,
+    material_id: str | None,
+    job_dir: Path,
+) -> Path:
+    """**这一格的产物目录**（**唯一**判定点）。
+
+    ⚠️ **导出那一格**落 `staging/<material_id>/`（计划 §5.3 + §11.5）→ **不碰** `materials/`
+    → **不许**把它当作业目录处理（`jobs/` 用完即删 → 登记的路径会指向已删的文件）。
+
+    :param handler: 处理器键
+    :param workspace: 工作区
+    :param material_id: 关联的素材 id（可空）
+    :param job_dir: 作业目录
+    :returns: 产物目录
+    """
+    if handler == "export":
+        if material_id is None or material_id == "":
+            return job_dir
+        return export_staging_dir(workspace, material_id)
+    return job_dir
 
 
 def build_default_handlers() -> dict[str, StageHandler]:
@@ -633,19 +673,70 @@ def _date_part(value: Any) -> str | None:
 
 
 def handle_export(context: JobContext) -> None:
-    """**导出**（方案 §5.5 ⑧ 导出轨）—— **本棒未实现**（属 **T27**）。
+    """**导出**（实施计划 **§11** · 阶段 ⑧ · **T27**）。
 
-    ⚠️ **明确失败，不许假装做完**：渲染 / ffmpeg 合成 / 队形图 / 封面**都还没写**
-    → 标成「完成」= **撒谎**（且**不报错**）→ 这里抛 `StageNotImplementedError`
-    → worker 把它写进 `error` → 用户看得见。
+    ⚠️ **产物落点 = `workspace/staging/<material_id>/`**（计划 §5.3 + §11.5）
+    → **不碰** `materials/<id>/`（那是**发布后**的形态）→ 发布属 **T28**（本棒**不碰**）。
+
+    ⚠️ **画面必须走共享渲染器**（`AGENTS.md` §7.2 · R10）
+    → 本处理器**只**起**导出驱动**（Node + Playwright + `@material/player`）→ **不另写**离屏渲染。
+
+    ⚠️ **状态位**（既有状态机）：`reviewed → exported`
+    → 跳级 / 回退**一律被拒**（`assert_material_status_transition`）；
+    → 推进走**既有状态机入口**（`repository.set_material_status`）
+    → ⚠️ **不是** `compare_and_set_material_status`（那个入口**只许**推进到 `reviewed`）。
+
+    ⚠️ **失败不许静默**：驱动跑不起来 / 产物不齐 → **明确失败**（作业 `failed` + 留痕）
+    → 绝不把「没导出」标成「导出完成」。
 
     :param context: 阶段上下文
-    :raises StageNotImplementedError: **总是**（本棒未实现）
+    :raises StageInputMissingError: 作业没关联素材 / 素材不在 / 包不在位 / 产物不齐时
+    :raises StageConflictError: 状态位被别人改过时
     """
-    raise StageNotImplementedError(
-        "导出阶段（渲染 / ffmpeg 合成 / 队形图 / 封面）尚未实现 —— 属 T27；"
-        "本棒只交导出轨的领取与调度骨架"
-    )
+    material_id = context.job.get("material_id")
+    if not isinstance(material_id, str) or material_id == "":
+        raise StageInputMissingError("这条作业没有关联素材 → 无从导出（素材 id 由作业行带）")
+    with db.session(context.db_path) as conn:
+        material = repository.get_material(conn, material_id)
+    if material is None:
+        raise StageInputMissingError(f"素材不存在：{material_id}")
+    current_status = str(material["status"])
+    # ⚠️ **状态位先判**（既有状态机）：`draft → exported` 是**跳级** → **当场拒**。
+    #   `exported → exported` = **幂等重导出** → 合法（状态位不变）。
+    assert_material_status_transition(current_status, "exported")
+
+    material_dir = context.workspace.materials_root / material_id
+    if not (material_dir / "package.json").is_file():
+        raise StageInputMissingError(f"素材包里没有 package.json：{material_dir}")
+
+    # ⚠️ **跑导出**（驱动 → 共享渲染器 → ffmpeg · 产物落 staging）。
+    run_export(workspace=context.workspace, material_id=material_id)
+
+    # ⚠️ **产物齐全吗**（**四件**：双版本视频 + 队形图 + 封面）
+    # → 缺一即**明确失败**（不谎报完成 · 也不让「产物缺失」静默溜过去）。
+    missing = [
+        kind
+        for kind, path in export_artifact_paths(context.workspace, material_id)
+        if not path.is_file()
+    ]
+    if missing:
+        raise StageInputMissingError(f"导出产物不齐（缺 {missing}）→ 明确失败（不谎报完成）")
+
+    if current_status == "exported":
+        # ⚠️ **幂等重导出**：状态位**已经是** `exported` → **不许**再迁移（也不回退）。
+        return
+    # ⚠️ **状态推进走既有状态机**（`repository.set_material_status`
+    #   → 内含 `assert_material_status_transition`）
+    # → 跳级 / 回退**当场拒**（上面已经先判过一次 → 这里再判一次是**双保险**：
+    #   两次判之间状态可能被别人改过）。
+    with db.session(context.db_path) as conn:
+        repository.set_material_status(
+            conn,
+            material_id,
+            "exported",
+            context.now,
+            workspace=context.workspace,
+        )
 
 
 def load_joint_frames(pose_path: Path) -> tuple[tuple[JointFrame, ...], int]:

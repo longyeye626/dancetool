@@ -26290,3 +26290,114 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 - **探针在 `workspace/audit_t78/`**（`workspace/` 已 gitignore）→ **不进版本库**。
 - **只 commit、未 push**（推送由项目作者做 —— `AGENTS.md` §7.2「发布前必须人工确认」）。
 - **本轮问题编号沿用未占用字母段 `CA`**（已用到 `X` / `Y` / `Z` / `AA` ~ `BZ`；**全仓扫描确认 `\bCA\d*\b` 命中 0 处**）。
+## 7CH 实施方**闭环台账**（第七十九轮 `CA1` / `CA4` + **CA3 导出侧** + **T27 落地** · 2026-12-30）
+
+⚠️ **本段是「实施方自报」**（**不是审计方的复审结论**）→ 审计方**不采信**本段的自检结论，
+**须自行实测**（自建探针 / 自建变异）后另出结论。
+
+| 任务号 | 级别 | 落点 | 判据（**分型**） | 实测 |
+|---|---|---|---|---|
+| **CA1** | P3 | `services/tool-api/src/tool_api/candidates.py`（`candidate_edit_keys()` · **派生自** `_EDIT_KEYS_BY_KIND`）· `models.py`（`CandidateEditKeysOut`）· `app.py`（`GET /api/candidates/edit-keys`）· `tool-web/src/api/client.ts`（`listCandidateEditKeys()`）· `tool-web/src/editor/candidates.ts`（`buildEditKeyMap()` / `resolveEditFields()`）· `tool-web/src/panes/CandidateDrawer.tsx`（`editKeys` 形参）· `tool-web/src/views/EditorView.tsx`（接线） | **许可型**（端点返回的键集 == 守卫源）· **拒绝型**（前端**不许**自带「每类支持哪些键」的清单 —— 三种形态 + 负控制）· **拒绝型**（清单外的键**不渲染**） | `services/tool-api/tests/test_candidate_edit_keys.py` + `tool-web/test/editor-candidate-edit-keys.test.ts` **全过** |
+| **CA4** | P3 | `services/tool-api/src/tool_api/candidates.py`（模块 docstring 的守卫键）· `app.py`（决策端点 docstring）· `db.py`（建表数抬头） | **许可型**（**从代码里抽出**守卫键与建表语句数 → 再与注释比对 —— **不锁措辞**） | `services/tool-api/tests/test_source_doc_consistency.py` **全过** |
+| **CA3**（导出侧） | P3 | `services/tool-worker/src/tool_worker/handlers.py`（`_STAGE_ARTIFACTS["export"]` · `ARTIFACT_HANDLERS` · `handle_export`）· `runner.py`（`_register_artifacts` 按 `artifact_base_dir` 取 base）· `services/pipeline/src/pipeline/export.py` | **许可型**（产物**全登记**进 `job_files` · **含「应有却没有」的那一件**）· **拒绝型**（产物不齐 → **明确失败**，不谎报完成） | `services/tool-worker/tests/test_worker_export.py`（**8 例**）**全过** |
+| **T27** | — | 见 **附录 ZBN.1** 的逐条落点 | **公式型**（帧循环**上界开区间** · ffmpeg 参数**逐字**）· **拒绝型**（画与读**同一个 rAF 回调** · 队形图**必须**走共享层 `drawFormation` · 导出页**零内联脚本**）· **许可型**（**跨层**：Python 真相源 ↔ TS 消费方**逐条**一致） | 前端 **26 例** + worker **8 例** + 跨层 **8 例** + **可选集成测试 1 例（真跑通过）**；变异 **7 条 → 全红**（还原 sha256 逐字节一致） |
+
+⚠️ **如实登记（本批没做 / 没验）**：**发布（`publish.py`）仍属 T28** → `published` **仍不可达** ·
+**像素级 parity（导出画面 vs 实时播放）未做** · **封面只有纯函数判据**、无人眼看过 ·
+**真跑导出只在 fixture 上做过**（本机无 MediaPipe 权重）→ 逐条见 **附录 ZBN.5**。
+
+## 附录 ZBN：**实施方执行记录**（第七十九轮 `CA1` / `CA4` + **CA3 导出侧** + **T27 落地** · 2026-12-30）
+
+### ZBN.1 落点清单（逐条 · `file:line`）
+
+**T27 本体（导出处理器）**
+
+- `services/pipeline/src/pipeline/export.py:73`（`export_staging_dir`）· `:85`（`export_artifact_paths`）
+  · `EXPORT_ASPECT_ORDER` / `EXPORT_ASPECT_SIZES`（1920×1080 · 1080×1920）/ `EXPORT_VIDEO_FILENAMES` /
+  `EXPORT_FORMATION_FILENAME` / `EXPORT_COVER_FILENAME` / `EXPORT_ARTIFACTS`（**四类**）
+  —— **Python 侧「导出产出哪些文件」的唯一真相源**；
+- `services/tool-worker/src/tool_worker/export_runner.py:108`（`build_export_command` · **纯函数**）·
+  `:141`（`run_export` · 起子进程 · 非零退出 / 超时 → `ExportRunnerError`）· `:49` / `:62` / `:74` / `:91`
+  （`repo_root` / `export_script_path` / `node_executable` / `ffmpeg_executable`）；
+- `services/tool-worker/src/tool_worker/handlers.py:114`（`_STAGE_ARTIFACTS["export"]`）· `:130`
+  （`ARTIFACT_HANDLERS` · **反查表**）· `:135`（`stage_artifacts`）· `:149`（`artifact_base_dir` ·
+  **产物目录的唯一判定点**）· `:675`（`handle_export` · **真实现**：前置校验 → 状态机 → 跑导出 →
+  **四件产物齐全校验** → `reviewed → exported`）；
+- `services/tool-worker/src/tool_worker/runner.py:316`（`_register_artifacts`）· `:341`（按 `artifact_base_dir` 取 base）；
+- `tool-web/src/export/plan.ts:34`（双版本尺寸与文件名）· `:54`（产物清单）· `:71`（`frameIndices` ·
+  **上界开区间**）· `:85`（`frameTime`）· `:102`（`buildFfmpegArgs` · **逐字**含 `-an` / bt709 / yuv420p）；
+- `tool-web/src/export/pixels.ts:25`（`flipRowsVertically`）· `:49`（`toBase64` · 逐块不爆栈）；
+- `tool-web/src/export/cover.ts:63`（`selectCoverFrame`）· `cover-metrics.ts:23` / `:62`
+  （`buildCoverCandidates` / `pickCoverFrame`）；· `params.ts:35`（`parseExportParams`）·
+  `bridge.ts:10`（`ExportBridge`）；
+- `tool-web/src/export/main.ts`（导出页逻辑：`readMaterial` → `createPlayer` → `setRenderSize` →
+  **「画」与「读」在同一个 rAF 回调** → `formationDataUrl`（**共享层 `drawFormation`**）→ `coverDataUrl`）·
+  `tool-web/export.html`（**零内联脚本**）· `tool-web/scripts/export/{paths,build,render}.ts`（构建 + 驱动）；
+- **判据**：`services/tool-worker/tests/test_worker_export.py`（**8 例**）·
+  `services/tool-worker/tests/test_worker_export_integration.py`（**可选集成测试** · 默认 skip 并打印原因）·
+  `services/pipeline/tests/test_export_cross_layer.py`（**8 例**）· `services/pipeline/tests/probes/export-plan-probe.mjs` ·
+  `tool-web/test/export-plan.test.ts`（**21 例**）· `tool-web/test/export-page-guards.test.ts`（**5 例**）。
+
+**CA1 / CA4（同批清）**
+
+- `services/tool-api/src/tool_api/candidates.py`（`candidate_edit_keys()` + 模块 docstring 的守卫键订正）·
+  `models.py`（`CandidateEditKeysOut`）· `app.py`（`GET /api/candidates/edit-keys` + 决策端点 docstring）·
+  `db.py`（建表数抬头）；前端 `tool-web/src/api/client.ts` · `tool-web/src/editor/candidates.ts` ·
+  `tool-web/src/panes/CandidateDrawer.tsx` · `tool-web/src/views/EditorView.tsx`；
+- 判据：`services/tool-api/tests/test_candidate_edit_keys.py` · `services/tool-api/tests/test_source_doc_consistency.py` ·
+  `tool-web/test/editor-candidate-edit-keys.test.ts`。
+
+### ZBN.2 验收实测数字（本批 · **亲自跑**）
+
+- `node scripts/check.mjs` → **21 通过 / 2 跳过 / 0 失败**（两条 skip **都打印了原因**：跨宿主 parity 与线上渲染器校验
+  —— **依赖未就位**，产品端尚未实现）；
+- `uv run --no-sync pytest -q -rs` → **1092 passed / 6 skipped**（6 条 skip **都打印了原因**：
+  ffmpeg 集成 / MediaPipe 集成 / 镜像守门层 2 / **导出集成（默认不跑 · 需 `DANCETOOL_RUN_EXPORT_TESTS=1`）**）；
+- `pnpm -r test` → `@material/material` **20 文件 / 377 例** + `tool-web` **24 文件 / 260 例**；
+- `pnpm -r typecheck` → 退出码 **0**；`uv run ruff format --check services scripts` 与 `uv run ruff check services scripts` → **全过**；
+- **真跑导出**（真起浏览器 + 真调 ffmpeg · `v1-full` fixture）→ **EXIT=0**，四件产物齐全；
+  核验（PyAV）：`landscape.mp4` = **1920×1080 / 120 帧 / 30 fps / h264 / 只有视频流（无音轨 · R7）** ·
+  `portrait.mp4` = **1080×1920 / 120 帧 / 30 fps** → **帧数 == `choreo.frame_count`(120)** · **帧率 == `choreo.fps`(30)** ·
+  **双版本尺寸对（R14）**；
+- **可选集成测试真跑**（`DANCETOOL_RUN_EXPORT_TESTS=1`）→ **1 passed in 85.61s**。
+
+### ZBN.3 变异实测（注入 → 判据变红 → **备份式还原 + sha256 逐字节一致** · **不用** `git checkout -- .`）
+
+| 变异 | 注入 | 落点 | 判据 | 结果 | 还原 |
+|---|---|---|---|---|---|
+| **M1** | 帧循环的上界写成**闭区间**（多渲一帧） | `tool-web/src/export/plan.ts` | 帧循环用例 | 🔴 **红** | sha256 **一致** |
+| **M2** | ffmpeg 参数**去掉 `-an`**（R7 · 视频带音轨） | `tool-web/src/export/plan.ts` | ffmpeg 参数用例 | 🔴 **红** | sha256 **一致** |
+| **M3** | ffmpeg 参数**去掉 bt709**（偏色） | `tool-web/src/export/plan.ts` | ffmpeg 参数用例 | 🔴 **红** | sha256 **一致** |
+| **M4** | **「画」与「读」拆到两个 rAF 回调**（黑屏视频） | `tool-web/src/export/main.ts` | 源码级守门（同一回调） | 🔴 **红** | sha256 **一致** |
+| **M5** | 队形图**不走共享层 `drawFormation`**（R10） | `tool-web/src/export/main.ts` | Python 侧源码级用例 | 🔴 **红** | sha256 **一致** |
+| **M6** | **导出那一格不进 `_STAGE_ARTIFACTS`**（产物不登记 · CA3） | `services/tool-worker/src/tool_worker/handlers.py` | worker 导出用例 | 🔴 **红** | sha256 **一致** |
+| **M7** | 产物**落 `materials/` 而不是 `staging/`**（提前发布） | `services/pipeline/src/pipeline/export.py` | worker 导出用例 | 🔴 **红** | sha256 **一致** |
+
+⚠️ **锚点纪律**：每处注入的锚点**恰命中 1 次**（否则脚本直接报错退出 · 不静默跳过）。
+
+### ZBN.4 字节级校验（`AUDIT.md` 只追加）
+
+- 追加前：字节数 = **3291950** · sha256 = `5568439f2561d4f011cf6737e68092a7f02e2b5c29403a77f7fd997f6c3cb5da` · **U+FFFD 计数 = 2**（基线既有 · **不许修**）；
+- 追加后实测：**旧内容逐字节仍是前缀**（前缀 sha256 与上面一致）· **全 CRLF** · **孤立 LF = 0** ·
+  **U+FFFD 计数仍 = 2**（**没有新增**）→ 本文件**只追加**、旧段落**一字未改**。
+
+### ZBN.5 未做 / 未验（如实登记 · 不装作审过）
+
+- **发布（`scripts/publish.py`）仍属 T28** → `published` **仍不可达**（本棒**不碰**发布）；
+- **落到 `staging/` 的是「四件导出产物」** —— **包与 motion 的搬运属发布那一格**（T28）；
+- **像素级 parity**（导出画面 vs 实时播放截图比对 · §11.6 第 2 条）**未做**；
+- **队形图 PNG 背景透明 / 浅灰文字在白底上偏淡** —— 与工具台**同一份呈现参数**（发布端的合成底色留给 **T28**）；
+- **封面挑选只有纯函数判据**（无人眼看过成品）；
+- **真跑导出只在 fixture（`v1-full`）上做过** —— **真实素材未跑**（本机**无 MediaPipe 权重**）；
+- **导出页没在浏览器里人工看过**（本机浏览器 MCP 不可用 → 只有**纯逻辑单测 + 类型检查 + 真跑产物核验**三项证据）；
+- **门禁 ② / ③ 仍跳过**（产品端尚未实现 · 依赖未就位）→ **跨宿主 parity 与线上渲染器校验未验**。
+
+### ZBN.6 交付纪律
+
+- **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/src/core/**` **一行未改** ·
+  `packages/material/fixtures/**` **未动** · `schema_version` **仍为 1** · **未新增依赖**（`uv.lock` / `pnpm-lock.yaml` **未动**）·
+  `AGENTS.md` **一行未改**（本棒**不触红线、不触 §3 数据契约** → `AGENTS.md` §11 的第 2 步**不触发**）；
+- **规格顺序**：本棒**未改规格** → `实施方案.md` **未动**；同批同步了 `后台工具实施计划.md`（§6.2 / §6.3 / §11.6 / §11.8 /
+  附录 B / 机器可读未关闭清单）与 `README.md`（§11 的现状段）；
+- **只 commit、未 push**（推送由项目作者做 —— `AGENTS.md` §7.2「发布前必须人工确认」）；
+- **探针与临时脚本都在 `workspace/`**（已 gitignore）→ **不进版本库**。

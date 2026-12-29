@@ -21,9 +21,12 @@
 → `jobs/<job_id>/` 只留中间产物与代理视频。
 
 ⚠️ **导出轨从 `reviewed` 起跑**（它的素材已经过人工审核）→ 导出作业**由谁创建、
-从哪一格起跑**属 **T21** —— ⚠️ **端点已实现**（`POST /api/materials/{id}/export` · T21 落地）。
-⚠️ **但导出的「处理器」尚未实现**（属 **T27**）：`handle_export` 仍抛 `StageNotImplementedError`
-→ 撞上**明确失败并留痕**（**不谎报完成**）—— 这两件事**分开**记，别混成「导出端点还没做」。
+从哪一格起跑**属 **T21** —— **端点已实现**（`POST /api/materials/{id}/export` · T21 落地）。
+⚠️ **导出的「处理器」已实现**（**T27** · 实施计划 §11）：`handle_export` 起**导出驱动**
+（Node + Playwright → **共享渲染器** → ffmpeg）→ 产物落 **`staging/<material_id>/`**
+（`landscape.mp4` + `portrait.mp4` + `formation.png` + `cover.jpg`）
+→ 素材状态位走**既有状态机** `reviewed → exported`（跳级 / 回退**一律被拒**）。
+⚠️ **发布仍是 T28**（本棒**不碰**）：导出产物**待人工确认后** publish。
 """
 
 from __future__ import annotations
@@ -69,7 +72,8 @@ INFERENCE_STEPS: tuple[StageStep, ...] = (
 
 #: **导出轨**的阶段计划（方案 §5.2「export 队列 = 渲染 → ffmpeg 合成 → 队形图 → 封面」）。
 #:
-#: ⚠️ **处理器本棒未实现**（属 **T27**）→ 撞上就**明确失败**（`StageNotImplementedError`）。
+#: ⚠️ **处理器已实现**（**T27** · 实施计划 §11）：渲染 / ffmpeg 合成 / 队形图 / 封面
+#:   → 产物落 **`staging/<material_id>/`** → 素材状态位 `reviewed → exported`（既有状态机）。
 EXPORT_STEPS: tuple[StageStep, ...] = (StageStep("reviewed", "exported", "export"),)
 
 #: **队列 → 阶段计划**（两条轨**各领各的** · 方案 §5.2「分轨必须真的有并发」）。

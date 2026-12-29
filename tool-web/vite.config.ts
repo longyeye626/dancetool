@@ -98,6 +98,9 @@ export default defineConfig({
       input: {
         main: join(TOOL_WEB_DIR, 'index.html'),
         harness: join(TOOL_WEB_DIR, 'harness.html'),
+        // ⚠️ **导出页**（实施计划 §11 · 阶段 ⑧）：与工具页**共用同一个 @material/player**
+        // → 导出与实时播放**必然一致**（R10）。
+        export: join(TOOL_WEB_DIR, 'export.html'),
       },
     },
   },

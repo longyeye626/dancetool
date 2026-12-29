@@ -32,7 +32,12 @@ from tool_api import db, repository
 from tool_api.clock import Clock, SystemClock, iso_timestamp
 
 from .contracts import JobContext, JobOutcome, StageHandler
-from .handlers import ARTIFACT_HANDLERS, build_default_handlers, stage_artifacts
+from .handlers import (
+    ARTIFACT_HANDLERS,
+    artifact_base_dir,
+    build_default_handlers,
+    stage_artifacts,
+)
 from .stages import StageStep, step_index_for_stage, steps_for
 
 __all__ = ["Worker", "WorkerConfig"]
@@ -329,16 +334,28 @@ class Worker:
         :param job_dir: 作业目录
         :param job: 作业行
         """
-        artifacts = list(stage_artifacts(handler, job_dir))
-        if handler == "assemble":
-            material_id = job.get("material_id")
-            if isinstance(material_id, str) and material_id != "":
-                artifacts.append(
-                    ("package", self._workspace.materials_root / material_id / "package.json")
-                )
+        material_id = job.get("material_id")
+        material_key = material_id if isinstance(material_id, str) and material_id != "" else None
+        # ⚠️ **产物目录由一处判定**（`artifact_base_dir`）：绝大多数格子落 `jobs/<job_id>/`；
+        #   **导出那一格**落 `staging/<material_id>/`（`jobs/` 用完即删 → 登记会指向已删的文件）。
+        base = artifact_base_dir(
+            handler=handler,
+            workspace=self._workspace,
+            material_id=material_key,
+            job_dir=job_dir,
+        )
+        artifacts = list(stage_artifacts(handler, base))
+        if handler == "assemble" and material_key is not None:
+            artifacts.append(
+                ("package", self._workspace.materials_root / material_key / "package.json")
+            )
         with db.session(self._db_path) as conn:
             for kind, path in artifacts:
-                if not path.is_file():
+                # ⚠️ **导出那一格：「该格应有却没有的产物」也登记**（审计 **CA3** 的导出侧）
+                #   → 断点续跑判据**看得见**那一格缺了 → **先补跑那一格**
+                #   （旧写法「文件不在就跳过」→ 那一格在 `job_files` 里**没有登记**
+                #   → 续跑**分不开**「本来就没产物」与「产物被人删了」→ **白跑一遍** · 不报错）。
+                if not path.is_file() and handler != "export":
                     continue
                 repository.write_job_file(
                     conn,

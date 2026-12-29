@@ -138,13 +138,15 @@ def test_the_real_export_handler_fails_loudly_instead_of_faking_success(
 
     ⚠️ **为什么必须用真处理器**（`build_default_handlers()`）：仓里原来那条用例
     「阶段不属于本轨 → 明确失败」用的是**记录型假处理器** → **碰不到**真处理器
-    → 把 `handle_export` 的 `raise StageNotImplementedError(...)` 换成
-    「写个空产物就返回」（**假装做完**）→ **仓内全部测试仍全绿**
-    → 导出轨作业被标成 `status='done'` + `stage='exported'`
+    → 把 `handle_export` 换成「写个空产物就返回」（**假装做完**）
+    → **仓内全部测试仍全绿** → 导出轨作业被标成 `status='done'` + `stage='exported'`
     → **界面显示「导出完成」而其实什么都没导出** → **谎报完成**（**不报错**）。
 
+    ⚠️ **这一条现在考的是「前置条件不满足」**（**T27 已落地**）：作业**没关联素材**
+    → 真处理器**当场拒** → 明确失败 + 留痕 + **stage 不许推进**。
+
     ⚠️ **反例 ①**：把 `handle_export` 换成「写个空产物就返回」→ 本用例**红**。
-    ⚠️ **反例 ②**：把那个异常**吞掉**（`except StageNotImplementedError: pass`）
+    ⚠️ **反例 ②**：把那个异常**吞掉**（`except StageInputMissingError: pass`）
     → 本用例**红**。
     ⚠️ **反例 ③**：让失败**不留痕**（不写 `job_logs` 的 error 行）→ 本用例**红**。
     """
@@ -159,7 +161,7 @@ def test_the_real_export_handler_fails_loudly_instead_of_faking_success(
     outcome = worker.run_once()
     assert outcome is not None
     assert outcome.result == "failed"
-    assert "尚未实现" in (outcome.error or ""), outcome.error
+    assert "没有关联素材" in (outcome.error or ""), outcome.error
 
     with db.session(db_path) as conn:
         job = repository.get_job(conn, "job_export")
@@ -167,7 +169,7 @@ def test_the_real_export_handler_fails_loudly_instead_of_faking_success(
     assert job is not None
     assert job["status"] == "failed", "导出轨谎报完成（审计 BF5）"
     assert job["stage"] == "reviewed", "stage 不许被推进到 exported（审计 BF5）"
-    assert "尚未实现" in str(job["error"])
+    assert "没有关联素材" in str(job["error"])
     assert any(log["level"] == "error" for log in logs), "失败没有留痕（审计 BF5）"
 
     # **没有产物被写成「已完成」**

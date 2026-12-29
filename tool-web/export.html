@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DanceTool 导出页（export）</title>
+    <style>
+      /* ⚠️ 画布**不缩放**（CSS 尺寸 = 属性尺寸 = 目标分辨率）。
+         背景色只是给人看的（渲染器本身**不画背景**，R13「背景 none」）。 */
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #14161a;
+        overflow: hidden;
+      }
+      #stage {
+        display: block;
+        width: max-content;
+        height: max-content;
+      }
+      canvas {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 画布挂载点（尺寸由 JS 按 URL 参数设定）。 -->
+    <div id="stage"></div>
+    <!--
+      ⚠️ **不许内联脚本**（实施计划 §11.2 · 红线 §9）：
+      内联脚本**不受门禁 ⑬ 的扫描覆盖** → 读时钟 / 持久化 / 自己画渲染
+      都会**静默溜过去** → 所以本页**一个内联脚本都没有**
+      （全部逻辑在 `/src/export/main.ts` 里 · 由模块脚本加载）。
+    -->
+    <script type="module" src="/src/export/main.ts"></script>
+  </body>
+</html>
