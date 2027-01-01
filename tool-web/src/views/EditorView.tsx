@@ -50,6 +50,7 @@ import {
   type FormationDragCommit,
 } from '../editor/formation-edit';
 import { commitFormationFacing } from '../editor/formation-commit';
+import { toPlainText } from '../editor/plainText';
 import { frameRangeOfGroup, groupAt } from '../editor/motion-edit';
 import { buildEditorTimeline, loadEditorMaterial, readFormationEntries } from '../editor/material-source';
 import { resolveShortcut, type ShortcutAction } from '../editor/shortcuts';
@@ -541,8 +542,8 @@ export function EditorView({ materialId, onClose }: Props) {
         motion={motion}
         motionRange={motionRange}
       />
-      {error === null ? null : <div className="app__error">{error}</div>}
-      {notice === null ? null : <div className="app__notice">{notice}</div>}
+      {error === null ? null : <div className="app__error">{toPlainText(error)}</div>}
+      {notice === null ? null : <div className="app__notice">{toPlainText(notice)}</div>}
       <div className={'editor__grid editor__grid--' + viewMode}>
         <div className="editor__slot editor__slot--source">
           <SourceVideoPane materialId={materialId} session={session} />

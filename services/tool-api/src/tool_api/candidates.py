@@ -535,7 +535,7 @@ def _write_back(
         changed = event not in events
         return (
             {"formation_events": [*events, event]},
-            "写进 **choreo.formation_events[]**（包内唯一合法位置）",
+            "写进 choreo.formation_events[]（包内唯一合法位置）",
             changed,
             {"start": start},
         )
@@ -555,7 +555,7 @@ def _write_back(
         changed = cue not in cues
         return (
             {"cues": [*cues, cue]},
-            "写进 **annotations.cues[]**（⚠️ 不是 sections —— facing_block 只说 8 点方位）",
+            "写进 annotations.cues[]（⚠️ 不是 sections —— facing_block 只说 8 点方位）",
             changed,
             {"start": start},
         )
@@ -568,7 +568,7 @@ def _write_back(
         if "eight_counts" not in annotation_write.ALLOWED_PATCH_FIELDS:
             return (
                 {},
-                "eight_counts **不在**写回允许集里 → 只标记已处理（**不写包**）",
+                "eight_counts 不在写回允许集里 → 只标记已处理（不写包）",
                 False,
                 {},
             )
@@ -585,7 +585,7 @@ def _write_back(
         ):
             return (
                 {},
-                "候选里没有 8 拍组的序号信息 → 只标记已处理（**不写包**）",
+                "候选里没有 8 拍组的序号信息 → 只标记已处理（不写包）",
                 False,
                 {},
             )
@@ -662,7 +662,7 @@ def _write_back(
         changed = replaced != groups
         return (
             {"eight_counts": replaced},
-            "写进 **beats.eight_counts[]**（beats 块的写回通道）",
+            "写进 beats.eight_counts[]（beats 块的写回通道）",
             changed,
             {"start": start_value, "end": end_value},
         )
@@ -670,14 +670,14 @@ def _write_back(
     if kind == CANDIDATE_LOW_CONFIDENCE:
         return (
             {},
-            "低置信度段 = 「去修」的提示 → **没有写回落点**（接受 = 标记已处理）",
+            "低置信度段 = 「去修」的提示 → 没有写回落点（接受 = 标记已处理）",
             False,
             {},
         )
 
     return (
         {},
-        f"未知的候选类别 {kind!r} → 只标记已处理（**不写包**）",
+        f"未知的候选类别 {kind!r} → 只标记已处理（不写包）",
         False,
         {},
     )
@@ -800,7 +800,7 @@ def decide_candidate(
             _READ_BEFORE_WRITE_HOOK()
 
         if decision == DECISION_REJECT:
-            reject_note = "拒绝 → 记进 rejected 列表（**不许**下次又冒出来）"
+            reject_note = "拒绝 → 记进 rejected 列表（不许下次又冒出来）"
             decided = {
                 **record,
                 "decision": DECISION_REJECT,
@@ -834,12 +834,12 @@ def decide_candidate(
             except annotation_write.AnnotationWriteError as exc:
                 raise _reject(
                     REASON_WRITE_FAILED,
-                    f"写回素材包失败（**没有落盘**）：{exc.detail}",
+                    f"写回素材包失败（没有落盘）：{exc.detail}",
                     status_code=exc.status_code,
                 ) from exc
             package_updated = True
         elif patch and not changed:
-            note = note + "（**包里已经是这个值** → 包未变）"
+            note = note + "（包里已经是这个值 → 包未变）"
 
         # ⚠️ **留痕记的是「实际写回的那份值」**（审计 **BZ4 · P2**）
         #   → 留痕与包**逐字一致** → 事后查得出「这条到底写进去了什么」

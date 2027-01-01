@@ -6,6 +6,7 @@
  */
 
 import type { Job, JobStatusRules } from '../api/client';
+import { toPlainText } from '../editor/plainText';
 import { canCancel, canRetry } from './jobStatus';
 
 interface Props {
@@ -53,7 +54,7 @@ export function JobQueue({ jobs, collapsed, rules, onToggle, onRetry, onCancel }
                   {percent}% · 世代 {job.lease_epoch} · 更新于 {job.updated_at}
                   {job.material_id ? ' · 素材 ' + job.material_id : ''}
                 </div>
-                {job.error ? <div className="job__error">{job.error}</div> : null}
+                {job.error ? <div className="job__error">{toPlainText(job.error)}</div> : null}
                 <div className="job__meta">
                   <button
                     type="button"

@@ -568,15 +568,15 @@ def handle_assemble(context: JobContext) -> None:
             expected_digests=result.pre_existing_digests,
         )
         note = (
-            "组包写完，但**素材状态位已被别人改过**"
-            f"（期望 {current_status!r}）→ **已回滚本次写过的文件**"
-            "（目录回到失败前的状态：新旧混合的不一致目录**不会**留下 · 审计 BW4 / BX3）"
+            "组包写完，但素材状态位已被别人改过"
+            f"（期望 {current_status!r}）→ 已回滚本次写过的文件"
+            "（目录回到失败前的状态：新旧混合的不一致目录不会留下 · 审计 BW4 / BX3）"
         )
         if report.problems:
-            note += f"；⚠️ **回滚不完整** → {list(report.problems)}（需要人工核对）"
+            note += f"；⚠️ 回滚不完整 → {list(report.problems)}（需要人工核对）"
         if report.content_mismatch:
             note += (
-                "；⚠️ **目录里有文件的内容与失败前不一致**（文件在、但内容变了）"
+                "；⚠️ 目录里有文件的内容与失败前不一致（文件在、但内容变了）"
                 f"→ {list(report.content_mismatch)}（需要人工核对）"
             )
         if report.leftover:
@@ -586,18 +586,16 @@ def handle_assemble(context: JobContext) -> None:
             ]
             if pure_leftover:
                 note += (
-                    "；⚠️ **目录里有残留**（本次没写过、但失败前不存在）"
+                    "；⚠️ 目录里有残留（本次没写过、但失败前不存在）"
                     f"→ {pure_leftover}（需要人工核对）"
                 )
         if report.missing:
             note += (
-                "；⚠️ **目录里少了文件**（失败前存在、回滚后不见了）"
+                "；⚠️ 目录里少了文件（失败前存在、回滚后不见了）"
                 f"→ {list(report.missing)}（需要人工核对）"
             )
         if report.is_clean:
-            note += (
-                "；**目录现状已逐文件核对 = 失败前的状态**（无残留 · 无丢失 · **内容逐字节一致**）"
-            )
+            note += "；目录现状已逐文件核对 = 失败前的状态（无残留 · 无丢失 · 内容逐字节一致）"
         raise StageConflictError(note)
 
 
@@ -637,7 +635,7 @@ def _source_block(material: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(content_kind, str) or content_kind == "":
         raise StageInputMissingError(
             "素材没有登记内容类型（`source.kind`）→ 无从组包"
-            "（审计 BV1：`source.kind` 是**登记真值**（`AGENTS.md` §5 规则 4）"
+            "（审计 BV1：`source.kind` 是登记真值（`AGENTS.md` §5 规则 4）"
             "→ 不许按 `version_type` 推导、不许写默认值）"
         )
     if content_kind not in CONTENT_KINDS:
@@ -766,8 +764,8 @@ def handle_export(context: JobContext) -> None:
         )
     if not advanced:
         raise StageConflictError(
-            "导出跑完了，但**素材状态位已被别人改过**"
-            f"（期望 {current_status!r}）→ **不许覆盖**别人的状态（审计 CC3）"
+            "导出跑完了，但素材状态位已被别人改过"
+            f"（期望 {current_status!r}）→ 不许覆盖别人的状态（审计 CC3）"
             "→ 产物留在 staging 里（人工确认后再决定用哪一份）"
         )
 

@@ -29,6 +29,7 @@ import {
   type CandidateEditKeyMap,
   type CollectedDecidedCandidates,
 } from '../editor/candidates';
+import { toPlainText } from '../editor/plainText';
 
 interface Props {
   /** 候选列表（**真实数据** · 从后端取）。 */
@@ -190,7 +191,7 @@ export function CandidateDrawer({
                 <span className="candidates__label">
                   {candidate.label} · {candidate.start.toFixed(2)}s
                 </span>
-                <span className="candidates__reason">{candidate.reason}</span>
+                <span className="candidates__reason">{toPlainText(candidate.reason)}</span>
                 {editable.fields.includes('start') ? (
                   <label className="candidates__edit">
                     起始（秒）
@@ -285,8 +286,10 @@ export function CandidateDrawer({
                   <span className="candidates__label">
                     {item.label} · {item.start.toFixed(2)}s
                   </span>
-                  <span className="candidates__reason">{describeDecision(item)}</span>
-                  {detail === '' ? null : <span className="candidates__reason">{detail}</span>}
+                  <span className="candidates__reason">{toPlainText(describeDecision(item))}</span>
+                  {detail === '' ? null : (
+                    <span className="candidates__reason">{toPlainText(detail)}</span>
+                  )}
                 </li>
               );
             })}
