@@ -36,7 +36,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -71,6 +71,8 @@ __all__ = [
     "dispose_original",
     "find_disallowed_artifacts",
     "find_video_files",
+    "has_audio_track",
+    "is_published_export_video",
     "job_dir",
     "license_dir",
     "license_file",
@@ -314,6 +316,118 @@ def _looks_like_mpeg_transport_stream(head: bytes) -> bool:
     return True
 
 
+def _iter_boxes(data: bytes, start: int, end: int) -> Iterator[tuple[bytes, int, int]]:
+    """遍历 `[start, end)` 区间里的 **ISO-BMFF 盒子**（类型 · 载荷起点 · 载荷终点）。
+
+    ⚠️ **为什么自己走盒子**：媒体容器的结构信息（音轨 / 视频轨）在 `moov` 里
+    → 只看后缀或文件名**判不出**「有没有音轨」。
+
+    :param data: 文件内容
+    :param start: 区间起点
+    :param end: 区间终点
+    :returns: （盒子类型 · 载荷起点 · 载荷终点）的迭代器
+    """
+    offset = start
+    while offset + 8 <= end:
+        size = int.from_bytes(data[offset : offset + 4], "big")
+        kind = data[offset + 4 : offset + 8]
+        payload = offset + 8
+        if size == 1:
+            # 64 位长度：后面还有 8 字节的 `largesize`。
+            if offset + 16 > end:
+                return
+            size = int.from_bytes(data[offset + 8 : offset + 16], "big")
+            payload = offset + 16
+        elif size == 0:
+            # 长度 0 = 「一直到文件末尾」。
+            size = end - offset
+        if size < payload - offset:
+            return
+        yield kind, payload, min(offset + size, end)
+        offset += size
+
+
+def has_audio_track(path: Path) -> bool:
+    """这个媒体文件**有没有音轨**（**内容判据** · R7）。
+
+    ⚠️ **为什么要有它**（R7 + **T28** 发布）：发布的视频**必须无声**
+    （导出走 `ffmpeg -an`）→ 「有没有音轨」是**内容**上的事
+    → 不看后缀、不看文件名。
+
+    ⚠️ **两层判据**（先精确后兜底）：
+
+    1. **盒子解析**（ISO-BMFF：`moov` → `trak` → `mdia` → `hdlr`）→ **精确**；
+    2. **盒子解析不出来**（不是 ISO-BMFF / 文件损坏 / 读不出）→ 退到**字节启发**
+       （全文找音轨的处理器类型 `soun`）→ **可能误判**（把偶然出现的字节当成音轨）
+       → 误判方向是「更严」（宁可当成有音轨）→ **不会漏放**。
+
+    :param path: 待判定的文件
+    :returns: 有音轨时为 `True`
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if len(data) < 8:
+        return False
+    for kind, payload, end in _iter_boxes(data, 0, len(data)):
+        if kind != b"moov":
+            continue
+        for trak_kind, trak_payload, trak_end in _iter_boxes(data, payload, end):
+            if trak_kind != b"trak":
+                continue
+            for mdia_kind, mdia_payload, mdia_end in _iter_boxes(data, trak_payload, trak_end):
+                if mdia_kind != b"mdia":
+                    continue
+                for hdlr_kind, hdlr_payload, hdlr_end in _iter_boxes(data, mdia_payload, mdia_end):
+                    if hdlr_kind != b"hdlr":
+                        continue
+                    # `hdlr` 载荷 = version+flags（4） + pre_defined（4） + handler_type（4）
+                    if hdlr_payload + 12 > hdlr_end:
+                        continue
+                    if data[hdlr_payload + 8 : hdlr_payload + 12] == b"soun":
+                        return True
+    # 兜底：盒子解析不出来（不是 ISO-BMFF / 损坏）→ 全文找处理器类型。
+    return b"soun" in data
+
+
+def is_published_export_video(path: Path, relative: Path) -> bool:
+    """这个文件是不是**已发布的导出产物**（双版本视频）。
+
+    ⚠️ **口径（三条同时成立才放行）**：
+
+    1. **文件名** = 导出那两个固定名字（`landscape.mp4` / `portrait.mp4`）
+       —— 真相源 = `pipeline.export`（**不许另抄一份**）；
+    2. **位置** = **直属素材目录**（`materials/<material_id>/<name>` · 深度恰好 2）
+       —— 不许藏在更深的地方；
+    3. **无音轨**（R7：发布的视频**无声**）→ 绝大多数源片**有声音**
+       → 这一条把「**改名的源片**」挡住。
+
+    ⚠️ **为什么要有这个豁免**（**T28 发布**）：发布会把四件导出产物搬进
+    `materials/<material_id>/`（计划 §11.6 的 DoD）→ 而本守卫原本把
+    `materials/` 下的**任何**视频都当成源片 → **发布完的素材会让下一次导入直接炸**
+    （`SourceLeakError`）→ 工具不可用。
+    → 现在只对「**这两个固定文件名 + 直属素材目录 + 无音轨**」放行 → 其余视频**照旧被拒**。
+
+    ⚠️ **已知残留**（**如实登记**）：一段**无声**的源片若被改名成 `landscape.mp4`
+    放进素材目录 → 本守卫**放行** → 只能靠**发布前的必检项**（逐条核对产物来源）
+    与**人工确认**（`AGENTS.md` §7.2）兜住。
+
+    :param path: 文件路径
+    :param relative: 相对 `materials/` 根目录的路径
+    :returns: 是已发布的导出产物时为 `True`
+    """
+    # ⚠️ **局部导入**：`pipeline.export` 在模块层导入 `pipeline.store`
+    # → 这里再模块层导入就成环 → 只在**函数体内**导入（真相源仍是 export 那一份）。
+    from pipeline.export import EXPORT_VIDEO_FILENAMES
+
+    if len(relative.parts) != 2:
+        return False
+    if relative.name not in set(EXPORT_VIDEO_FILENAMES.values()):
+        return False
+    return not has_audio_track(path)
+
+
 def find_disallowed_artifacts(root: Path) -> list[Path]:
     """找出 `root` 下**不是已知制品**的文件（**无法判定 ⇒ 拒绝放行**）。
 
@@ -331,6 +445,9 @@ def find_disallowed_artifacts(root: Path) -> list[Path]:
             continue
         relative = path.relative_to(root)
         if LICENSE_DIR_NAME in relative.parts[:-1]:
+            continue
+        # ⚠️ **已发布的导出产物**（T28）→ 放行（口径见 `is_published_export_video`）。
+        if is_published_export_video(path, relative):
             continue
         if path.suffix.lower() not in MATERIAL_ALLOWED_SUFFIXES:
             offenders.append(path)
@@ -876,7 +993,10 @@ def find_video_files(root: Path) -> list[Path]:
     return sorted(
         path
         for path in root.rglob("*")
-        if path.is_file() and (path.suffix.lower() in VIDEO_SUFFIXES or looks_like_video(path))
+        if path.is_file()
+        and (path.suffix.lower() in VIDEO_SUFFIXES or looks_like_video(path))
+        # ⚠️ **已发布的导出产物**（T28）→ 不算源片（口径见 `is_published_export_video`）。
+        and not is_published_export_video(path, path.relative_to(root))
     )
 
 

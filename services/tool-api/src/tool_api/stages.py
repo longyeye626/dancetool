@@ -291,6 +291,11 @@ STAGES: Final[tuple[str, ...]] = (
 #: → 它在状态机里**出现在每一个未终态的出边上** → 写多处 = 几处各说各话。
 MATERIAL_STATUS_TAKEDOWN: Final[str] = "taken_down"
 
+#: **「已发布」状态位**（**唯一出处** · 发布那一格 · **T28**）。
+#: ⚠️ **为什么要单独登记**：发布是**阶段 ⑧ 的最后一格** → 它在发布脚本、
+#:   状态机、文档里都要出现 → 写多处 = 几处各说各话。
+MATERIAL_STATUS_PUBLISHED: Final[str] = "published"
+
 #: `materials.status` 的取值机。
 MATERIAL_STATUSES: Final[tuple[str, ...]] = (
     "draft",
