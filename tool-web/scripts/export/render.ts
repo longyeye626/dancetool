@@ -15,9 +15,8 @@
  *   `buildFfmpegArgs` 产出（**页与驱动共用同一份**）。
  */
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import { extname, join, normalize, resolve } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 import { chromium, type Browser, type Page } from 'playwright-core';
 
@@ -35,12 +34,14 @@ import { BROWSER_ARGS, edgeTriedPaths, findEdge } from '../visual/paths.ts';
 import { ensureExportBuild } from './build.ts';
 import {
   createFfmpegFailureGuard,
-  detectFfmpegFailure,
+  FatalStderrError,
   type FfmpegFailureGuard,
+  type FfmpegFailureVerdict,
+  resolveFfmpegFailure,
   writeWithBackpressure,
 } from './ffmpeg-guard.ts';
 import { EXPORT_BUILD_DIR } from './paths.ts';
-import { isInsideDirectory } from './safe-path.ts';
+import { startServer } from './static-server.ts';
 
 /** 驱动的入参。 */
 interface DriverOptions {
@@ -81,97 +82,6 @@ function parseArgs(argv: readonly string[]): DriverOptions {
     workspaceRoot: root,
     outDir: resolve(map.get('out') ?? join(root, 'staging', materialId)),
     ffmpeg: map.get('ffmpeg') ?? 'ffmpeg',
-  };
-}
-
-/**
- * **猜一个 MIME 类型**（够用即可：html / js / css / json / bin / png / jpg）。
- *
- * @param file 文件名
- * @returns MIME 类型
- */
-function mimeOf(file: string): string {
-  switch (extname(file).toLowerCase()) {
-    case '.html':
-      return 'text/html; charset=utf-8';
-    case '.js':
-      return 'text/javascript; charset=utf-8';
-    case '.css':
-      return 'text/css; charset=utf-8';
-    case '.json':
-      return 'application/json; charset=utf-8';
-    case '.png':
-      return 'image/png';
-    case '.jpg':
-    case '.jpeg':
-      return 'image/jpeg';
-    default:
-      return 'application/octet-stream';
-  }
-}
-
-/**
- * **起一个静态服务**（导出页 + 这条素材的包）。
- *
- * ⚠️ **只监听 127.0.0.1**（R16：工具是私有生产工具）。
- * ⚠️ **素材目录不许越出**（路径穿越防护）。
- *
- * @param options 素材目录
- * @returns 服务句柄
- */
-async function startServer(options: {
-  readonly materialDir: string;
-  readonly buildDir: string;
-}): Promise<{ readonly baseUrl: string; readonly close: () => Promise<void> }> {
-  const materialDir = resolve(options.materialDir);
-  const buildDir = resolve(options.buildDir);
-  const server: Server = createServer((req, res) => {
-    const url = (req.url ?? '/').split('?')[0] ?? '/';
-    let file: string | undefined;
-    if (url.startsWith('/material/')) {
-      const rest = url.slice('/material/'.length);
-      const slash = rest.indexOf('/');
-      const relative = normalize(slash >= 0 ? rest.slice(slash + 1) : '');
-      const target = join(materialDir, relative);
-      // ⚠️ **目录边界按【路径段】判**（审计 **CC6 · P3**）：前缀比较会把
-      //   「**兄弟目录同前缀**」（`.../abc` 与 `.../abc_secret`）**放行**
-      //   → 目录穿越防护**形同虚设**（审计方实测：兄弟同前缀 → 200 且送出了文件内容）。
-      if (isInsideDirectory(materialDir, target)) file = target;
-    } else {
-      const relative = normalize(
-        decodeURIComponent(url === '/' ? '/export.html' : url),
-      );
-      const target = join(buildDir, relative);
-      // ⚠️ **同上**（审计 **CC6 · P3**）：build 目录也按【路径段】判边界。
-      if (isInsideDirectory(buildDir, target)) file = target;
-    }
-    if (file === undefined || !existsSync(file) || !statSync(file).isFile()) {
-      res.statusCode = 404;
-      res.end('not found');
-      return;
-    }
-    res.setHeader('Content-Type', mimeOf(file));
-    createReadStream(file).pipe(res);
-  });
-
-  await new Promise<void>((done) => {
-    server.listen(0, '127.0.0.1', () => {
-      done();
-    });
-  });
-  const address = server.address();
-  if (address === null || typeof address === 'string') {
-    throw new Error('静态服务没有拿到端口');
-  }
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    close: () =>
-      new Promise<void>((done, fail) => {
-        server.close((error) => {
-          if (error !== undefined && error !== null) fail(error);
-          else done();
-        });
-      }),
   };
 }
 
@@ -250,6 +160,8 @@ async function renderAspect(options: {
   });
   // ⚠️ **子进程提前退出** → 往**已经死掉**的管道写 → EPIPE → **当场失败**（不许挂死）。
   child.stdin?.on('error', (error: Error) => {
+    // ⚠️ **致命行已经记下** → 这次 EPIPE 是**后果**不是根因 → **不抢裁决权**（审计 **CF2 · P3**）
+    if (guard.fatalReason() !== null) return;
     guard.fail(`ffmpeg 的 stdin 提前断开（${options.output}）：${error.message}`);
   });
   const finished = new Promise<number>((done) => {
@@ -265,6 +177,8 @@ async function renderAspect(options: {
   const indices = frameIndices(options.frameCount);
   try {
     for (const index of indices) {
+      // ⚠️ **致命行已出现** → **不再喂帧**（子进程自己已经报错了）→ 交给**退出码**裁决（审计 **CF2 · P3**）
+      if (guard.fatalReason() !== null) break;
       const t = frameTime(index, options.fps);
       const base64 = await options.page.evaluate(
         (time: number) => {
@@ -281,19 +195,25 @@ async function renderAspect(options: {
           `第 ${index} 帧的像素长度不对：期望 ${expected} 字节，实得 ${bytes.length} 字节`,
         );
       }
-      await writeToStream(child.stdin, bytes, guard);
+      try {
+        await writeToStream(child.stdin, bytes, guard);
+      } catch (error) {
+        // ⚠️ **致命行**（软信号）→ **中止喂帧** → **不抢裁决权**（审计 **CF2 · P3**）
+        if (error instanceof FatalStderrError) break;
+        throw error;
+      }
     }
     child.stdin.end();
     // ⚠️ **失败信号与退出码**竞速 → 子进程死了就**当场**失败（**不许挂死**）。
     const code = await Promise.race([finished, guard.failure]);
     // ⚠️ **失败不靠退出码判**（审计 **CC1 · P1**）：stderr 里的致命字样**当场**判失败
     //   （ffmpeg 拒覆盖时**退出码是 0** → 只看退出码**抓不到**）。
-    const fatal = detectFfmpegFailure(guard.stderr());
-    if (fatal !== null) {
-      throw new Error(`ffmpeg 失败：${fatal}（${options.output}）：${guard.stderrTail()}`);
-    }
-    if (code !== 0) {
-      throw new Error(`ffmpeg 退出码 ${code}（${options.output}）：${guard.stderrTail()}`);
+    // ⚠️ **收尾裁决：退出码优先**（审计 **CF2 · P3**）
+    //   → **退出码非 0 → 走退出码那一路**（致命行**不抢**裁决权）；
+    //   → **只有退出码是 0**（ffmpeg 拒覆盖却报 0 的那一路）才去看致命行。
+    const verdict = resolveFfmpegFailure(code, guard.stderr());
+    if (verdict !== null) {
+      throw new Error(formatFfmpegFailure(verdict, options.output, guard.stderrTail()));
     }
   } catch (error) {
     // ⚠️ **失败时把子进程收掉**（不许它拿着管道继续挂着占住机器）。
@@ -301,6 +221,25 @@ async function renderAspect(options: {
     throw error;
   }
   return options.output;
+}
+
+/**
+ * **把裁决结果写成报错正文**（**纯函数**）。
+ *
+ * @param verdict 裁决结果
+ * @param output 产物路径
+ * @param stderrTail stderr 尾部
+ * @returns 报错正文
+ */
+function formatFfmpegFailure(
+  verdict: FfmpegFailureVerdict,
+  output: string,
+  stderrTail: string,
+): string {
+  if (verdict.kind === 'exit_code') {
+    return `ffmpeg 退出码 ${verdict.exitCode}（${output}）：${stderrTail}`;
+  }
+  return `ffmpeg 失败：${verdict.reason}（${output}）：${stderrTail}`;
 }
 
 /**
