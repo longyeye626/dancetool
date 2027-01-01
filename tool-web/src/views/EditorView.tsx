@@ -29,6 +29,7 @@ import {
   patchMaterialMemberFacing,
   patchMaterialMemberRoot,
 } from '../api/client';
+import { memberLabel, memberLabelMap } from '../editor/member-labels';
 import {
   buildCandidateDecision,
   buildEditKeyMap,
@@ -187,7 +188,15 @@ export function EditorView({ materialId, onClose }: Props) {
   /** **队形图的成员**（身份来自包内 `choreo.tracks[]`）。 */
   const formationMembers = useMemo<readonly FormationMember[]>(() => {
     if (material === null) return [];
-    return material.tracks.map((track) => ({ memberId: track.memberId }));
+    // ⚠️ **显示名与工具条同一份口径**（审计 **CB5 · P3**）：队形图与下拉**不许**各写各的
+    //   → 曾经一处显示「成员A」、另一处显示「center」→ **同一个成员两套叫法**。
+    const names = memberLabelMap(material.choreo.members ?? []);
+    return material.tracks.map((track) => {
+      const label = names.get(track.memberId);
+      return label === undefined
+        ? { memberId: track.memberId }
+        : { memberId: track.memberId, label };
+    });
   }, [material]);
 
   /** **队形图的走位轨**（有关键点用关键点；没有就用**当前帧**的走位）。 */
@@ -388,16 +397,11 @@ export function EditorView({ materialId, onClose }: Props) {
   /** **成员列表**（下拉用；显示名来自 `choreo.members[]`）。 */
   const members = useMemo<readonly ToolbarMember[]>(() => {
     if (material === null) return [];
-    const names = new Map<string, string>();
-    for (const member of material.choreo.members ?? []) {
-      // ⚠️ **成员名可缺省**（schema 里 `name` 是可选的）→ 缺了就退回成员 id。
-      if (typeof member.name === 'string' && member.name !== '') {
-        names.set(member.member_id, member.name);
-      }
-    }
+    // ⚠️ **显示名映射 = 队形图用的那一份**（审计 **CB5 · P3** · 唯一口径）。
+    const names = memberLabelMap(material.choreo.members ?? []);
     return material.tracks.map((track) => ({
       id: track.memberId,
-      label: names.get(track.memberId) ?? track.memberId,
+      label: memberLabel(track.memberId, names),
     }));
   }, [material]);
 

@@ -26467,3 +26467,68 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 - `AGENTS.md` **一行未改**（本棒**不触红线、不触 §3 数据契约** → `AGENTS.md` §11 的第 2 步**不触发**）；
 - **规格顺序**：本棒**未改规格** → `实施方案.md` **未动**；同批同步了 `后台工具实施计划.md`（**§7.14** + 头部本批横幅）与本文件（**§7CJ / 附录 ZBP**）；
 - 探针与临时脚本都在 `workspace/`（已 gitignore）→ **不进版本库**。
+
+## 7CL 实施方**闭环台账**（**CB4 ~ CB6 整改** · 2027-01-02 · **订正 §7CJ**）
+
+⚠️ **本段是「实施方自报」**（**不是审计方的复审结论**）→ 审计方**不采信**本段的自检结论，
+**须自行实测**（自建探针 / 自建变异）后另出结论。
+
+⚠️ **为什么单独一段**：§7CJ 写的是「CB4 / CB5 / CB6 未清」→ 那三条**随后同批清完了**
+→ 按「`AUDIT.md` **只追加**」的纪律，**不改原文**（审计方的原文与既有段落一律不许改写）
+→ 订正写在这里。
+
+| 任务号 | 级别 | 落点 | 判据（**分型**） | 实测 |
+|---|---|---|---|---|
+| **CB4** | P3 | `tool-web/src/app/editor.css`（`.editor__grid--source` / `--figure` → `grid-template-columns: 1fr`） | **拒绝型**（「单屏显示」**必须**是真单屏 —— 三列固定 + `display:none` → 面板只占 1/3） | 真浏览器实测：按 **2**（人偶单屏）→ 人偶面板 **284 → 1226 px**；按 **1**（源视频单屏）→ 人偶面板 **0**（隐藏）；页面错误 **0** |
+| **CB5** | P3 | `tool-web/src/editor/member-labels.ts`（**新** · `memberLabelMap` / `memberLabel`）· `tool-web/src/views/EditorView.tsx`（**两处**都走它）· `tool-web/test/member-labels.test.ts`（**新** · 4 例） | **拒绝型**（**不许另写一件**显示名映射 · 源码级：EditorView 里**不许**出现第二个 `new Map<string, string>()`）· **许可型**（显示名**按 `member_id`** 对齐，不按数组下标） | `tool-web` **26 文件 / 268 例** 全过；真浏览器：队形图标签由 **left / center / right** 变成 **成员A / 成员B / 成员C**（与工具条下拉**一致**） |
+| **CB6** | P3 | `tool-web/src/app/editor.css`（第三列下限 `minmax(240px,1fr)` → `minmax(360px,1fr)`） | **拒绝型**（队形图画布**不许**横向溢出 —— 画布固定 320px，命中测试按画布像素算 → **不许缩放显示** → 列宽必须 ≥ 342px） | 真浏览器实测：整页横向溢出 **9 → 0 px**；队形图面板列宽 **360 px** · 画布 **320×320** **完整可见** |
+
+⚠️ **如实登记（仍未清）**：**CB2〔P2〕**（队形图 PNG 背景透明 → 白底不可读）**本批未清**
+→ 归 **T28** 的**合成底色**（与 **ZBN.5** 同一登记）→ 见 **§7CJ**。
+
+## 附录 ZBQ：**实施方执行记录**（**CB4 ~ CB6 整改** · 2027-01-02 · **订正附录 ZBP**）
+
+### ZBQ.1 落点清单（逐条 · `file:line`）
+
+- `tool-web/src/app/editor.css` —— **CB4**：`.editor__grid--source` / `.editor__grid--figure` → `grid-template-columns: 1fr`（**单屏显示是真单屏**）· **CB6**：第三列下限 **240px → 360px**（队形图画布 320px + 面板内边距边框 22px → 列宽 ≥ 342px）；
+- `tool-web/src/editor/member-labels.ts`（**新**）—— **CB5**：成员显示名的**唯一口径**（`memberLabelMap` / `memberLabel`）；
+- `tool-web/src/views/EditorView.tsx` —— **CB5**：**工具条**与**俯视队形图**两处都走 `memberLabelMap`（队形图的成员现在带 `label`）；
+- `tool-web/test/member-labels.test.ts`（**新** · 4 例）—— 显示名口径的**许可型 + 拒绝型**判据；
+- `scripts/gate-baseline.json` —— `tool-web` **25 → 26** 文件 / **264 → 268** 例（**逐字节定点替换 + 往返比对**）。
+
+### ZBQ.2 验收实测数字（本批 · **亲自跑** · 真浏览器）
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| 整页横向溢出 | **9 px** | **0 px** |
+| 队形图面板列宽 | 284 px（画布被裁） | **360 px**（画布 **320×320** 完整可见） |
+| 「单屏显示 2」人偶面板宽 | 284 px | **1226 px** |
+| 队形图成员标签 | `left` / `center` / `right` | **成员A / 成员B / 成员C**（与工具条一致） |
+| 页面错误 | 0 | **0** |
+
+### ZBQ.3 门禁 / 回归（**本棒自己跑的**）
+
+- `node scripts/check.mjs` → **21 通过 / 2 跳过 / 0 失败**（EXIT 0）；
+- `pnpm -F tool-web test` → **26 文件 / 268 例**（全过）· `tsc --noEmit` → **EXIT 0**；
+- `uv run --no-sync pytest -q` → **1092 passed / 6 skipped**（与基线一致）；
+- `uv run ruff format --check` / `ruff check` → **117 files already formatted** / **All checks passed!**；
+- **受保护路径 diff 空**（`schema/` · `packages/material/fixtures/` · `packages/material/src/core/**` · `services/pipeline/src/pipeline/generated/` · `uv.lock` · `pnpm-lock.yaml` · `AGENTS.md`）。
+
+### ZBQ.4 字节级校验（`AUDIT.md` 只追加）
+
+- 追加前：字节数 **3310476** · sha256 `e62dfc19ec00e16847b2c4e7515f2f541637eb917b86686891146fa20c7291ad` · **U+FFFD = 2**（基线既有 · **不许修**）；
+- 追加后实测：**旧内容逐字节仍是前缀** · **全 CRLF** · **U+FFFD 仍 = 2**（**没有新增**）→ 本文件**只追加**、旧段落**一字未改**。
+
+### ZBQ.5 未做 / 未验（如实登记 · 不装作审过）
+
+- **CB2〔P2〕未清**（队形图 PNG 背景透明 → 白底不可读）→ 归 **T28**；
+- **真实素材端到端未跑**（本机**无 MediaPipe 权重**）· **关节手柄拖动 / 候选三动作**未逐项人眼试；
+- **像素级 parity**（导出画面 vs 编辑台实时播放）**未做**；
+- 门禁 ② / ③ 仍跳过（产品端尚未实现）。
+
+### ZBQ.6 交付纪律
+
+- **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/src/core/**` **一行未改** · `packages/material/src/player/**` **一行未改** · `schema_version` **仍为 1** · **未新增依赖**；
+- `AGENTS.md` **一行未改**（**不触红线、不触 §3 数据契约** → §11 第 2 步**不触发**）；
+- **规格顺序**：本棒**未改规格** → `实施方案.md` **未动**；同批同步了 `后台工具实施计划.md`（**§7.14** + 头部横幅）与本文件（**§7CL / 附录 ZBQ**）；
+- 探针与临时脚本都在 `workspace/`（已 gitignore）→ **不进版本库**。
