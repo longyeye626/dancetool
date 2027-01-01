@@ -94,6 +94,7 @@ __all__ = [
     "claim_next_job",
     "clear_job_error",
     "compare_and_set_material_status",
+    "compare_and_set_material_status_to_exported",
     "create_export_job",
     "create_import",
     "create_job",
@@ -1422,6 +1423,47 @@ def compare_and_set_material_status(
     cursor = conn.execute(
         "UPDATE materials SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
         (new_status, now, material_id, expected_status),
+    )
+    return cursor.rowcount > 0
+
+
+def compare_and_set_material_status_to_exported(
+    conn: sqlite3.Connection,
+    material_id: str,
+    *,
+    expected_status: str,
+    now: str,
+) -> bool:
+    """**条件更新**素材的状态位到 `exported`（CAS · 审计 **CC3 · P3**）。
+
+    ⚠️ **为什么单独开一个入口**（而不是把 `compare_and_set_material_status` 放宽）：
+    那一个入口的**范围**是「推进到 `reviewed`」（组包完成）→ 它的**契约**写死了
+    「只许 `reviewed`」→ 放宽它 = 两件事混成一件。
+    → 导出这一格**另开一条**：**目标状态写死 `exported`** · **期望状态必须逐字是 `reviewed`**。
+
+    ⚠️ **为什么必须是条件更新**：导出要跑**几分钟**（渲染 + ffmpeg）→ 这段时间里
+    素材的状态**可能被别人改掉**（例如 `PATCH /api/materials/{id}/status` → `taken_down`）
+    → 旧写法「跑完再**无条件** UPDATE」= **TOCTOU** → 我们的写**把别人的决定盖回去**
+    （**不报错**）。
+    → 现在写成**一条带条件的 UPDATE**（`WHERE id = ? AND status = <期望值>`）
+    → **受影响行数为 0** = 状态**已被别人改过** → 调用方**明确失败**（不许覆盖）。
+
+    ⚠️ **不许**用「再读一次状态」来代替条件更新（那还是 TOCTOU）。
+
+    :param conn: 数据库连接
+    :param material_id: 素材 id
+    :param expected_status: **期望的旧状态**（只许 `reviewed`）
+    :param now: 时间戳（**由调用方注入** → 不引入第二个时间源）
+    :returns: 是否真的改到了（`False` = 状态已被别人改过 → 调用方必须明确失败）
+    :raises ValueError: 期望状态不是 `reviewed` 时
+    """
+    if expected_status != "reviewed":
+        raise ValueError(
+            f"导出这一格只许从 'reviewed' 推进（收到 {expected_status!r}） —— 状态机不许跳级 / 回退"
+        )
+    cursor = conn.execute(
+        "UPDATE materials SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+        ("exported", now, material_id, expected_status),
     )
     return cursor.rowcount > 0
 

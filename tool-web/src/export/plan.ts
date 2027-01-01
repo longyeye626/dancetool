@@ -87,14 +87,21 @@ export function frameTime(index: number, fps: number): number {
 }
 
 /**
- * **ffmpeg 的参数**（**逐字**按计划 §11.2）。
+ * **ffmpeg 的参数**（**逐字**按计划 §11.2 + **审计 CC1 · P1** 的两条补丁）。
  *
  * ⚠️ **逐字对**：
- * `-f rawvideo -pix_fmt rgba -s WxH -r <fps> -i - -c:v libx264 -pix_fmt yuv420p -an
+ * `-y -nostdin -f rawvideo -pix_fmt rgba -s WxH -r <fps> -i - -c:v libx264 -pix_fmt yuv420p -an
  *  -color_primaries bt709 -color_trc bt709 -colorspace bt709 <输出>`
  *
  * ⚠️ **`-an`**（**无声** · R7）；⚠️ **bt709 显式指定**（浏览器 sRGB → ffmpeg 默认转换会偏色）；
  * ⚠️ **`-pix_fmt yuv420p`**（兼容手机浏览器 · §11.7）。
+ *
+ * ⚠️ **`-y`（审计 CC1 · P1 · 承重的一条）**：**对同一素材重导出**时输出文件**已存在**
+ *   → ffmpeg **拒覆盖**（stderr 打印 `already exists. Exiting.`）**却报告退出码 0**
+ *   → 旧产物冒充新产物（状态位说谎 · **不报错**）+ 驱动写 stdin 时**挂死**。
+ *   → `-y` = **不许交互地覆盖**（重导出因此**真的会重导**）。
+ * ⚠️ **`-nostdin`**：ffmpeg 的**键盘交互**会从 stdin 读字节 → 我们的 stdin 正在喂
+ *   **原始像素** → 交互读会**偷走视频数据** → 加它把交互**彻底关掉**（实测：管道输入照常工作）。
  *
  * @param options 参数（输出路径 / 宽 / 高 / 帧率）
  * @returns argv 片段（**不含**可执行文件名）
@@ -106,6 +113,10 @@ export function buildFfmpegArgs(options: {
   readonly fps: number;
 }): string[] {
   return [
+    // ⚠️ **`-y`**（审计 CC1 · P1）：输出已存在时**覆盖**（不许静默拒写）。
+    '-y',
+    // ⚠️ **`-nostdin`**：关掉 ffmpeg 的键盘交互（它会从 stdin 偷字节）。
+    '-nostdin',
     '-f',
     'rawvideo',
     '-pix_fmt',

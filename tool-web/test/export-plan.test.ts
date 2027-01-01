@@ -58,6 +58,11 @@ describe('ffmpeg 参数（§11.2 · 逐字）', () => {
 
   it('**逐字**按规格（顺序 + 取值）', () => {
     expect(args).toEqual([
+      // ⚠️ **`-y`**（审计 CC1 · P1）：重导出时输出**已存在** → 必须**覆盖**
+      //   （否则 ffmpeg 拒写却报退出码 0 → 旧产物冒充新产物）。
+      '-y',
+      // ⚠️ **`-nostdin`**：关掉 ffmpeg 的键盘交互（它会从 stdin 偷字节）。
+      '-nostdin',
       '-f',
       'rawvideo',
       '-pix_fmt',
@@ -85,6 +90,14 @@ describe('ffmpeg 参数（§11.2 · 逐字）', () => {
 
   it('**无声**（`-an` · R7）', () => {
     expect(args).toContain('-an');
+  });
+
+  it('**`-y`**（审计 CC1 · P1）：输出**已存在**时**覆盖**（重导出必须真的重导）', () => {
+    expect(args).toContain('-y');
+  });
+
+  it('**`-nostdin`**：关掉 ffmpeg 的键盘交互（它会从 stdin **偷字节**）', () => {
+    expect(args).toContain('-nostdin');
   });
 
   it('**色彩空间显式 bt709**（浏览器 sRGB → ffmpeg 默认转换会偏色）', () => {

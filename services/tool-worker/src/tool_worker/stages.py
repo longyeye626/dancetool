@@ -12,7 +12,7 @@
 | `inference` | `beats_done` → `pose_done` | ④ 姿态（MediaPipe VIDEO 模式） |
 | `inference` | `pose_done` → `candidates_done` | ⑤ ~ ⑪ 转换 / 朝向 / 走位 / 舞台对齐 / 候选 |
 | `inference` | `candidates_done` → `reviewed` | ⑫ **组包**（**T21-B1**） |
-| `export` | `reviewed` → `exported` | 渲染 / 合成 / 队形图 / 封面（**T27** · 本棒**未实现**） |
+| `export` | `reviewed` → `exported` | 渲染 / 合成 / 队形图 / 封面（**T27** · ✅ **已实现**） |
 
 ⑫ 这一格 = **组包**：产物落 `materials/<material_id>/`
 （`package.json` + `motion/*.bin`）

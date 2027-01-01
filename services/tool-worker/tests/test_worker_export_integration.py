@@ -102,3 +102,52 @@ def test_the_real_export_produces_the_four_products(tmp_path: Path) -> None:
         assert rate is not None and float(rate) == float(expected_fps), (
             f"{filename} 的帧率不对：{rate} ≠ {expected_fps}（= choreo.fps）"
         )
+
+
+@pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
+def test_a_second_real_export_succeeds_and_rewrites_the_products(tmp_path: Path) -> None:
+    """**对同一素材第二次导出** → **成功** · 产物**被重写** · **不挂死**（审计 **CC1 · P1**）。
+
+    ⚠️ **为什么必须真跑**：ffmpeg **拒覆盖已存在的输出文件**时
+    **stderr 打印 `already exists. Exiting.` 却报告退出码 0** → 驱动里的
+    「`code !== 0` 才算失败」**抓不到** → 旧产物冒充新产物（**不报错**）
+    → 写 stdin 时 `drain` **永不到来** → **驱动挂死**、占住导出队列。
+    → 这三件事**只有真跑才验得到**（单测够不着）。
+
+    ⚠️ **判据**：第二次导出**必须**返回（不挂死）· 四件产物的 mtime **必须**变
+    （= **真的被重写了** · 不是拿上一轮的旧文件充数）。
+
+    ⚠️ **假设**：两次真导出之间**隔着几秒** → 文件系统的时间戳粒度**不会**把两次
+    写成同一个值（真实导出要起浏览器 + 跑 ffmpeg）。
+    """
+    workspace = Workspace(root=tmp_path / "workspace")
+    workspace.ensure_layout()
+    fixture_dir = REPO_ROOT / "packages" / "material" / "fixtures" / FIXTURE
+    material_dir = workspace.ensure_material(MATERIAL_ID)
+    for item in fixture_dir.rglob("*"):
+        if not item.is_file():
+            continue
+        target = material_dir / item.relative_to(fixture_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target)
+
+    staging = export_staging_dir(workspace, MATERIAL_ID)
+    stamps: list[dict[str, int]] = []
+    for round_index in (1, 2):
+        try:
+            run_export(workspace=workspace, material_id=MATERIAL_ID, timeout_seconds=900.0)
+        except ExportRunnerError as exc:
+            pytest.fail(f"第 {round_index} 次导出跑不起来：{exc}")
+        stamps.append(
+            {
+                filename: (staging / filename).stat().st_mtime_ns
+                for _kind, filename in EXPORT_ARTIFACTS
+            }
+        )
+
+    first, second = stamps
+    for filename, before in first.items():
+        after = second[filename]
+        assert after > before, (
+            f"{filename} 的 mtime 没有变 → 第二次导出**没有重写**它（旧产物冒充新产物 · 审计 CC1）"
+        )

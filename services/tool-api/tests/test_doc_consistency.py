@@ -158,6 +158,29 @@ def test_the_worker_never_claims_the_export_endpoint_is_unimplemented() -> None:
         )
 
 
+def test_the_worker_never_claims_the_export_handler_is_unimplemented() -> None:
+    """**worker 的注释不许说「导出处理器未实现」**（审计 **CC4 · P3**）。
+
+    ⚠️ **病灶**：`stages.py` 的模块 docstring **表格**里那行写着
+    「T27 · 本棒**未实现**」，而**同一文件下方**的正文已经写着「已实现」
+    → **同一文件自相矛盾** → 下一棒读这份表会得到「导出处理器还没做」的错误印象
+    → 正是 **CA4** 要清的那类**旧口径**。
+
+    ⚠️ **反例**：把那一行改回「T27 · 本棒未实现」→ 本用例**红**。
+    """
+    source = (
+        REPO_ROOT / "services" / "tool-worker" / "src" / "tool_worker" / "stages.py"
+    ).read_text(encoding="utf-8")
+    for number, line in enumerate(source.splitlines(), start=1):
+        if "T27" not in line:
+            continue
+        assert "未实现" not in line, (
+            f"worker/stages.py 第 {number} 行说导出处理器「未实现」—— "
+            "审计 CC4：处理器**已于 2026-12-30 落地**（T27）→ "
+            "同一文件里「表格说未实现 / 正文说已实现」= **自相矛盾**"
+        )
+
+
 def test_the_scheme_section_5_4_matches_the_wired_assembly_facts() -> None:
     """**方案 §5.4 不许再说「组包尚未接线」**（审计 **BV2** · **P2**）。
 

@@ -17,7 +17,10 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from conftest import make_worker, seed_job
@@ -26,6 +29,7 @@ from pipeline.store import Workspace
 from tool_api import db, repository
 from tool_api.clock import FixedClock
 from tool_worker import handlers
+from tool_worker.export_runner import ExportRunnerError, node_executable, run_export
 
 #: 素材 id（**格式**由 schema 的 `id` 约束）。
 MATERIAL_ID: str = "cam_song__music_show__edit01"
@@ -310,6 +314,41 @@ def test_the_export_refuses_when_the_package_is_missing(
     assert outcome.result == "failed", "没有素材包**不许**导出成功"
 
 
+def test_the_driver_failure_message_is_not_lost(
+    tmp_path: Path,
+    workspace: Workspace,
+) -> None:
+    """**驱动失败的中文报错不许丢**（编码口径 · 审计 **CC1 · P1** 的连带病灶）。
+
+    ⚠️ **病灶**：`subprocess.run(..., text=True)` 不带 `encoding`
+    → 用的是**系统默认编码**（本机 = GBK）→ 驱动写的 **UTF-8** 中文报错**解不出来**
+    → 读取线程崩 → `completed.stderr` 变成 `None` → 报错正文**整个丢掉**
+    → 只剩一句 `AttributeError: 'NoneType' object has no attribute 'strip'`
+    → **看不出真因**（与「失败不许静默」直接冲突）。
+
+    ⚠️ **反例**：把 `encoding="utf-8"` 删掉 → 本用例**红**。
+    """
+    if shutil.which("node") is None:
+        pytest.skip("本机没有 node（导出驱动要用它跑）")
+    script = tmp_path / "fake_driver.mjs"
+    script.write_text(
+        "process.stderr.write('导出失败：输出文件已存在\\n');\nprocess.exit(1);\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    with pytest.raises(ExportRunnerError) as caught:
+        run_export(
+            workspace=workspace,
+            material_id=MATERIAL_ID,
+            script=script,
+            node=node_executable(),
+            ffmpeg="ffmpeg",
+        )
+    assert "导出失败" in str(caught.value), (
+        f"驱动的中文报错**必须**原样带出来（现在只有：{caught.value}）"
+    )
+
+
 def test_the_formation_png_goes_through_the_shared_draw_formation() -> None:
     """**`formation.png` 走共享层的 `drawFormation`**（R10 · **第二个消费者**）。
 
@@ -325,3 +364,152 @@ def test_the_formation_png_goes_through_the_shared_draw_formation() -> None:
     assert "from '@material/material/player'" in page, (
         "导出页**必须**从共享层导入（不许自己另画一份）"
     )
+
+
+#: **「上一轮」产物的时间戳**（很早 → 模拟「重导出时旧产物留在原地」）。
+OLD_TIMESTAMP: float = 1_600_000_000.0
+
+
+def _write_stale_products(workspace: Workspace, material_id: str) -> None:
+    """写下**上一轮**的四件产物（**旧时间戳**）。
+
+    ⚠️ **为什么必须把 mtime 调到很早**：文件系统的时间戳**有粒度**
+    （Linux 的 inode 时间戳按 tick 更新）→ 「刚刚写下的旧文件」与「本轮写的文件」
+    可能落在**同一个 tick** → 判据分不出来 → 这里把旧产物的 mtime **调到很早**。
+
+    :param workspace: 工作区
+    :param material_id: 素材 id
+    """
+    target = export_staging_dir(workspace, material_id)
+    target.mkdir(parents=True, exist_ok=True)
+    for _kind, filename in EXPORT_ARTIFACTS:
+        path = target / filename
+        path.write_bytes(b"previous-round\n")
+        os.utime(path, (OLD_TIMESTAMP, OLD_TIMESTAMP))
+
+
+def test_the_export_refuses_products_that_are_not_from_this_run(
+    db_path: Path,
+    workspace: Workspace,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**旧产物冒充新产物** → **明确失败**（审计 **CC1 · P1** · 拒绝型）。
+
+    ⚠️ **病灶**：重导出时 ffmpeg **拒覆盖**（还报退出码 0）→ 旧产物**原地不动**
+    → 「四件产物齐全」这条判据对着**上一轮**的文件**照样通过**
+    → 素材状态位被推进到 `exported`，而内容**根本没重导**（**不报错**）。
+
+    ⚠️ **反例**：把「产物新鲜度」这条判据去掉 → 本用例**红**。
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    _write_package(workspace, MATERIAL_ID)
+    _write_stale_products(workspace, MATERIAL_ID)
+
+    def no_op_export(**_kwargs: Any) -> None:
+        """**什么都不产出**的导出（模拟「ffmpeg 拒覆盖 · 驱动却「成功」」）。"""
+        return
+
+    monkeypatch.setattr(handlers, "run_export", no_op_export)
+    seed_job(
+        db_path, job_id="job_export", queue="export", stage="reviewed", material_id=MATERIAL_ID
+    )
+    worker = make_worker(db_path=db_path, workspace=workspace, clock=clock, queue="export")
+    outcome = worker.run_once()
+    assert outcome is not None
+    assert outcome.result == "failed", "旧产物冒充新产物 → 作业**必须**明确失败"
+
+    with db.session(db_path) as conn:
+        material = repository.get_material(conn, MATERIAL_ID)
+    assert material is not None
+    assert str(material["status"]) == "reviewed", "没真导出 → 状态位**不许**推进"
+
+
+def test_a_second_export_of_the_same_material_succeeds_and_rewrites_the_products(
+    db_path: Path,
+    workspace: Workspace,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**对同一素材第二次导出** → **成功** · 产物**被重写**（审计 **CC1 · P1** · 许可型）。
+
+    ⚠️ **这是仓里原先没有的那条守门**：第一次导出能过，**不代表「重导出」能过**
+    → 「登记了 ≠ 会被做 ≠ 会被验」的第三格。
+
+    ⚠️ **反例**：去掉 ffmpeg 的 `-y`（或去掉新鲜度判据）→ 第二次导出**拿不到新产物**
+    → 本用例**红**。
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    _write_package(workspace, MATERIAL_ID)
+    rounds: list[int] = [0]
+
+    def counting_export(**kwargs: Any) -> None:
+        """**每轮写不同内容**的导出（用来证明产物**真的被重写**了）。"""
+        rounds[0] += 1
+        target = export_staging_dir(
+            cast(Workspace, kwargs["workspace"]), cast(str, kwargs["material_id"])
+        )
+        target.mkdir(parents=True, exist_ok=True)
+        for _kind, filename in EXPORT_ARTIFACTS:
+            (target / filename).write_bytes(f"round-{rounds[0]}\n".encode())
+
+    monkeypatch.setattr(handlers, "run_export", counting_export)
+    staging = export_staging_dir(workspace, MATERIAL_ID)
+    snapshots: list[bytes] = []
+    for job_id in ("job_export_1", "job_export_2"):
+        seed_job(db_path, job_id=job_id, queue="export", stage="reviewed", material_id=MATERIAL_ID)
+        worker = make_worker(db_path=db_path, workspace=workspace, clock=clock, queue="export")
+        outcome = worker.run_once()
+        assert outcome is not None
+        assert outcome.result == "done", f"第 {job_id} 次导出**必须**成功"
+        snapshots.append((staging / "landscape.mp4").read_bytes())
+
+    assert snapshots[0] != snapshots[1], "第二次导出**必须**重写产物（不许拿旧的充数）"
+
+    with db.session(db_path) as conn:
+        material = repository.get_material(conn, MATERIAL_ID)
+    assert material is not None
+    assert str(material["status"]) == "exported", "导出成功后状态位**必须**是 exported"
+
+
+def test_the_status_advance_refuses_to_overwrite_a_concurrent_change(
+    db_path: Path,
+    workspace: Workspace,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**导出期间状态被别人改掉** → **不许覆盖**（审计 **CC3 · P3** · 拒绝型）。
+
+    ⚠️ **病灶**：导出跑几分钟 → 这段时间里状态被别人改成 `taken_down`
+    → 旧写法「无条件 UPDATE」把别人的决定**盖回** `exported`（**不报错**）。
+
+    ⚠️ **反例**：把状态推进改回「无条件 UPDATE」→ 本用例**红**。
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    _write_package(workspace, MATERIAL_ID)
+
+    def export_then_take_down(**kwargs: Any) -> None:
+        """导出**之后**把素材下架（模拟「导出期间别人改了状态位」）。"""
+        _fake_export(cast(Workspace, kwargs["workspace"]), cast(str, kwargs["material_id"]))
+        with db.session(db_path) as conn:
+            repository.set_material_status(
+                conn,
+                MATERIAL_ID,
+                "taken_down",
+                clock.now().isoformat(),
+                workspace=workspace,
+            )
+
+    monkeypatch.setattr(handlers, "run_export", export_then_take_down)
+    seed_job(
+        db_path, job_id="job_export", queue="export", stage="reviewed", material_id=MATERIAL_ID
+    )
+    worker = make_worker(db_path=db_path, workspace=workspace, clock=clock, queue="export")
+    outcome = worker.run_once()
+    assert outcome is not None
+    assert outcome.result == "failed", "状态被别人改过 → 作业**必须**明确失败"
+
+    with db.session(db_path) as conn:
+        material = repository.get_material(conn, MATERIAL_ID)
+    assert material is not None
+    assert str(material["status"]) == "taken_down", "**不许**把别人的状态盖回去"

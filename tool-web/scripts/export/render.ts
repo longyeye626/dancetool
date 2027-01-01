@@ -33,7 +33,14 @@ import type { ExportBridge } from '../../src/export/bridge.ts';
 import { BROWSER_ARGS, edgeTriedPaths, findEdge } from '../visual/paths.ts';
 
 import { ensureExportBuild } from './build.ts';
+import {
+  createFfmpegFailureGuard,
+  detectFfmpegFailure,
+  type FfmpegFailureGuard,
+  writeWithBackpressure,
+} from './ffmpeg-guard.ts';
 import { EXPORT_BUILD_DIR } from './paths.ts';
+import { isInsideDirectory } from './safe-path.ts';
 
 /** 驱动的入参。 */
 interface DriverOptions {
@@ -126,13 +133,17 @@ async function startServer(options: {
       const slash = rest.indexOf('/');
       const relative = normalize(slash >= 0 ? rest.slice(slash + 1) : '');
       const target = join(materialDir, relative);
-      if (target.startsWith(materialDir)) file = target;
+      // ⚠️ **目录边界按【路径段】判**（审计 **CC6 · P3**）：前缀比较会把
+      //   「**兄弟目录同前缀**」（`.../abc` 与 `.../abc_secret`）**放行**
+      //   → 目录穿越防护**形同虚设**（审计方实测：兄弟同前缀 → 200 且送出了文件内容）。
+      if (isInsideDirectory(materialDir, target)) file = target;
     } else {
       const relative = normalize(
         decodeURIComponent(url === '/' ? '/export.html' : url),
       );
       const target = join(buildDir, relative);
-      if (target.startsWith(buildDir)) file = target;
+      // ⚠️ **同上**（审计 **CC6 · P3**）：build 目录也按【路径段】判边界。
+      if (isInsideDirectory(buildDir, target)) file = target;
     }
     if (file === undefined || !existsSync(file) || !statSync(file).isFile()) {
       res.statusCode = 404;
@@ -190,21 +201,22 @@ async function waitForReady(page: Page): Promise<ExportBridge> {
 }
 
 /**
- * **把一段字节写进子进程的 stdin**（**等背压**）。
+ * **把一段字节写进子进程的 stdin**（**等背压** · **感知子进程提前退出**）。
+ *
+ * ⚠️ **为什么不能只等 `drain`**（审计 **CC1 · P1**）：子进程**已经死掉**时
+ *   `drain` **永不到来** → 驱动**挂死** → 占住导出队列。
+ * → 判据交给 `writeWithBackpressure`（**drain / 失败信号 / 背压超时** 三路竞速）。
  *
  * @param stream 子进程 stdin
  * @param chunk 字节
+ * @param guard 失败信号（子进程提前退出时由它**当场**判失败）
  */
 async function writeToStream(
   stream: NodeJS.WritableStream & { write(chunk: Uint8Array): boolean },
   chunk: Uint8Array,
+  guard: FfmpegFailureGuard,
 ): Promise<void> {
-  if (stream.write(chunk)) return;
-  await new Promise<void>((done) => {
-    stream.once('drain', () => {
-      done();
-    });
-  });
+  await writeWithBackpressure(stream, chunk, guard);
 }
 
 /**
@@ -229,40 +241,64 @@ async function renderAspect(options: {
     fps: options.fps,
   });
   const child = spawn(options.ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'] });
-  let stderr = '';
+  // ⚠️ **失败信号**（审计 **CC1 · P1**）：ffmpeg **拒覆盖已存在的输出文件**时
+  //   stderr 打印 `already exists. Exiting.` **却报告退出码 0**
+  //   → 失败**不许只靠退出码判**（那一条在「重导出」这条路径上**没有牙**）。
+  const guard = createFfmpegFailureGuard();
   child.stderr?.on('data', (chunk: Buffer) => {
-    stderr += chunk.toString('utf8');
+    guard.observeStderr(chunk.toString('utf8'));
+  });
+  // ⚠️ **子进程提前退出** → 往**已经死掉**的管道写 → EPIPE → **当场失败**（不许挂死）。
+  child.stdin?.on('error', (error: Error) => {
+    guard.fail(`ffmpeg 的 stdin 提前断开（${options.output}）：${error.message}`);
   });
   const finished = new Promise<number>((done) => {
     child.on('close', (code) => {
       done(code ?? -1);
+      // ⚠️ **非零退出**同样算失败（与 stderr 判据**并列**，不是替代）。
+      if (code !== null && code !== 0) {
+        guard.fail(`ffmpeg 退出码 ${code}（${options.output}）`);
+      }
     });
   });
 
   const indices = frameIndices(options.frameCount);
-  for (const index of indices) {
-    const t = frameTime(index, options.fps);
-    const base64 = await options.page.evaluate(
-      (time: number) => {
-        const bridge = (window as unknown as { __export?: ExportBridge }).__export;
-        if (bridge === undefined) throw new Error('导出页没有暴露 window.__export');
-        return bridge.renderFrame(time);
-      },
-      t,
-    );
-    const bytes = Buffer.from(base64, 'base64');
-    const expected = options.width * options.height * 4;
-    if (bytes.length !== expected) {
-      throw new Error(
-        `第 ${index} 帧的像素长度不对：期望 ${expected} 字节，实得 ${bytes.length} 字节`,
+  try {
+    for (const index of indices) {
+      const t = frameTime(index, options.fps);
+      const base64 = await options.page.evaluate(
+        (time: number) => {
+          const bridge = (window as unknown as { __export?: ExportBridge }).__export;
+          if (bridge === undefined) throw new Error('导出页没有暴露 window.__export');
+          return bridge.renderFrame(time);
+        },
+        t,
       );
+      const bytes = Buffer.from(base64, 'base64');
+      const expected = options.width * options.height * 4;
+      if (bytes.length !== expected) {
+        throw new Error(
+          `第 ${index} 帧的像素长度不对：期望 ${expected} 字节，实得 ${bytes.length} 字节`,
+        );
+      }
+      await writeToStream(child.stdin, bytes, guard);
     }
-    await writeToStream(child.stdin, bytes);
-  }
-  child.stdin.end();
-  const code = await finished;
-  if (code !== 0) {
-    throw new Error(`ffmpeg 退出码 ${code}（${options.output}）：${stderr.slice(-800)}`);
+    child.stdin.end();
+    // ⚠️ **失败信号与退出码**竞速 → 子进程死了就**当场**失败（**不许挂死**）。
+    const code = await Promise.race([finished, guard.failure]);
+    // ⚠️ **失败不靠退出码判**（审计 **CC1 · P1**）：stderr 里的致命字样**当场**判失败
+    //   （ffmpeg 拒覆盖时**退出码是 0** → 只看退出码**抓不到**）。
+    const fatal = detectFfmpegFailure(guard.stderr());
+    if (fatal !== null) {
+      throw new Error(`ffmpeg 失败：${fatal}（${options.output}）：${guard.stderrTail()}`);
+    }
+    if (code !== 0) {
+      throw new Error(`ffmpeg 退出码 ${code}（${options.output}）：${guard.stderrTail()}`);
+    }
+  } catch (error) {
+    // ⚠️ **失败时把子进程收掉**（不许它拿着管道继续挂着占住机器）。
+    child.kill();
+    throw error;
   }
   return options.output;
 }

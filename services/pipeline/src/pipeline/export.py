@@ -33,7 +33,10 @@ __all__ = [
     "EXPORT_FORMATION_FILENAME",
     "EXPORT_VIDEO_FILENAMES",
     "export_artifact_paths",
+    "export_run_stamp_path",
     "export_staging_dir",
+    "find_stale_export_artifacts",
+    "touch_export_run_stamp",
 ]
 
 #: **两个版本的顺序**（导出顺序）。
@@ -94,3 +97,67 @@ def export_artifact_paths(
     """
     base = export_staging_dir(workspace, material_id)
     return tuple((kind, base / filename) for kind, filename in EXPORT_ARTIFACTS)
+
+
+def export_run_stamp_path(workspace: Workspace, job_id: str) -> Path:
+    """「**本次导出开始**」的戳文件（**落在专用临时目录** · **不进产物目录**）。
+
+    ⚠️ **为什么要有它**（审计 **CC1 · P1**）：导出产物**已存在**时（重导出）
+    → ffmpeg 拒覆盖 → **旧产物冒充新产物** → 素材状态位被推进到 `exported`
+    而内容根本没重导（**不报错**）→ 「四件产物齐全」这条判据**抓不到**。
+    → 判据改成「产物**是不是本次导出的**」→ 需要一个「本次导出开始」的**参照时刻**。
+
+    ⚠️ **为什么落在 `.tmp/`**：产物目录**只许有那四件**（审计 T27 的 T7 判据）
+    → 戳**不许**落进产物目录；作业目录也**不许**留东西（审计 BF5）。
+
+    :param workspace: 工作区
+    :param job_id: 作业 id
+    :returns: 戳文件路径
+    """
+    return workspace.tmp_root / f"export_run_{job_id}.stamp"
+
+
+def touch_export_run_stamp(workspace: Workspace, job_id: str) -> Path:
+    """写下「**本次导出开始**」的戳（**文件系统时间戳** = 现在）。
+
+    ⚠️ **为什么用文件系统时间戳、而不是业务时钟**：业务时钟是**注入**的
+    （`tool_api.clock` · 测试里固定在某个假时刻）→ 与磁盘上的时间戳**不可比**；
+    而「产物是不是本次导出的」这个问题**本来就是文件系统的问题**。
+
+    :param workspace: 工作区
+    :param job_id: 作业 id
+    :returns: 戳文件路径
+    """
+    path = export_run_stamp_path(workspace, job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+    return path
+
+
+def find_stale_export_artifacts(
+    workspace: Workspace,
+    material_id: str,
+    *,
+    reference_mtime_ns: int,
+) -> tuple[str, ...]:
+    """**哪些产物不是本次导出的**（缺失 / 比「导出开始」还旧）。
+
+    ⚠️ **判据分型**：**拒绝型**（这些形态**必须**判成不合格 → 作业**明确失败**）。
+    ⚠️ **为什么比「文件在不在」更强**：重导出时旧文件**照样在**
+    → 「在不在」这条判据对着**上一轮**的旧产物**照样通过** → 状态位说谎（**不报错**）。
+
+    :param workspace: 工作区
+    :param material_id: 素材 id
+    :param reference_mtime_ns: 「本次导出开始」的文件系统时间戳（纳秒）
+    :returns: 不合格的类别（**空元组** = 四件都是本次导出的）
+    """
+    stale: list[str] = []
+    for kind, path in export_artifact_paths(workspace, material_id):
+        try:
+            stat = path.stat()
+        except OSError:
+            stale.append(kind)
+            continue
+        if stat.st_mtime_ns < reference_mtime_ns:
+            stale.append(kind)
+    return tuple(stale)

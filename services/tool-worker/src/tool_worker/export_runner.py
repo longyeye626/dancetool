@@ -178,6 +178,14 @@ def run_export(
             command,
             capture_output=True,
             text=True,
+            # ⚠️ **编码必须写死 utf-8**（审计 **CC1 · P1** 的连带病灶）：
+            #   `text=True` 不带 `encoding` → 用的是**系统默认编码**（本机 = GBK）
+            #   → 驱动写的 **UTF-8** 中文报错**解不出来** → 读取线程崩
+            #   → `completed.stderr` 变成 `None` → 报错正文**整个丢掉**
+            #   → 只剩一句 `AttributeError: 'NoneType' object has no attribute 'strip'`
+            #   （**看不出真因** · 与「失败不许静默」直接冲突）。
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_seconds,
             check=False,
         )

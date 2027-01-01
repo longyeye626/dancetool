@@ -43,6 +43,8 @@ from pipeline.export import (
     EXPORT_ARTIFACTS,
     export_artifact_paths,
     export_staging_dir,
+    find_stale_export_artifacts,
+    touch_export_run_stamp,
 )
 from pipeline.facing import resolve_facing
 from pipeline.formation import (
@@ -683,11 +685,16 @@ def handle_export(context: JobContext) -> None:
 
     ⚠️ **状态位**（既有状态机）：`reviewed → exported`
     → 跳级 / 回退**一律被拒**（`assert_material_status_transition`）；
-    → 推进走**既有状态机入口**（`repository.set_material_status`）
-    → ⚠️ **不是** `compare_and_set_material_status`（那个入口**只许**推进到 `reviewed`）。
+    → 推进走**条件更新（CAS）**（`repository.compare_and_set_material_status_to_exported`
+    → **一条带 `AND status` 的 UPDATE** → **受影响行数为 0** = 状态**已被别人改过**
+    → **明确失败** · **不许覆盖别人的决定**（审计 **CC3 · P3** · TOCTOU 窗口）。
 
-    ⚠️ **失败不许静默**：驱动跑不起来 / 产物不齐 → **明确失败**（作业 `failed` + 留痕）
-    → 绝不把「没导出」标成「导出完成」。
+    ⚠️ **产物新鲜度**（审计 **CC1 · P1**）：「四件产物齐全」这条判据**抓不到重导出**
+    → 旧产物**照样在** → 状态位被推进到 `exported` 而内容根本没重导（**不报错**）
+    → 判据改成「产物**是不是本次导出的**」（导出前的戳 vs 产物的 mtime）。
+
+    ⚠️ **失败不许静默**：驱动跑不起来 / 产物不齐 / 产物不是本次导出的
+    → **明确失败**（作业 `failed` + 留痕）→ 绝不把「没导出」标成「导出完成」。
 
     :param context: 阶段上下文
     :raises StageInputMissingError: 作业没关联素材 / 素材不在 / 包不在位 / 产物不齐时
@@ -709,8 +716,23 @@ def handle_export(context: JobContext) -> None:
     if not (material_dir / "package.json").is_file():
         raise StageInputMissingError(f"素材包里没有 package.json：{material_dir}")
 
-    # ⚠️ **跑导出**（驱动 → 共享渲染器 → ffmpeg · 产物落 staging）。
-    run_export(workspace=context.workspace, material_id=material_id)
+    # ⚠️ **产物新鲜度**（审计 **CC1 · P1**）：导出前先落一个「本次导出开始」的戳
+    #   （**文件系统时间戳** · 落在 `.tmp/` · **不进产物目录**）
+    #   → 导出后逐件核对「**是不是本次导出的**」
+    #   → 「旧产物冒充新产物」（状态位说谎 · **不报错**）这条路**被堵死**。
+    stamp = touch_export_run_stamp(context.workspace, context.job_id)
+    reference_mtime_ns = stamp.stat().st_mtime_ns
+    try:
+        # ⚠️ **跑导出**（驱动 → 共享渲染器 → ffmpeg · 产物落 staging）。
+        run_export(workspace=context.workspace, material_id=material_id)
+        stale = find_stale_export_artifacts(
+            context.workspace,
+            material_id,
+            reference_mtime_ns=reference_mtime_ns,
+        )
+    finally:
+        # ⚠️ **戳用完即删**（不许留在工作区里当残骸）。
+        stamp.unlink(missing_ok=True)
 
     # ⚠️ **产物齐全吗**（**四件**：双版本视频 + 队形图 + 封面）
     # → 缺一即**明确失败**（不谎报完成 · 也不让「产物缺失」静默溜过去）。
@@ -721,21 +743,32 @@ def handle_export(context: JobContext) -> None:
     ]
     if missing:
         raise StageInputMissingError(f"导出产物不齐（缺 {missing}）→ 明确失败（不谎报完成）")
+    if stale:
+        raise StageInputMissingError(
+            f"导出产物不是本次导出的（{list(stale)}）→ 旧产物冒充新产物"
+            " → 明确失败（不谎报完成 · 审计 CC1）"
+        )
 
     if current_status == "exported":
         # ⚠️ **幂等重导出**：状态位**已经是** `exported` → **不许**再迁移（也不回退）。
         return
-    # ⚠️ **状态推进走既有状态机**（`repository.set_material_status`
-    #   → 内含 `assert_material_status_transition`）
-    # → 跳级 / 回退**当场拒**（上面已经先判过一次 → 这里再判一次是**双保险**：
-    #   两次判之间状态可能被别人改过）。
+    # ⚠️ **状态推进 = 条件更新（CAS）**（审计 **CC3 · P3**）：
+    #   旧写法「跑完导出再**无条件** UPDATE」= **TOCTOU** → 导出那几分钟里
+    #   状态被别人改掉（如 `taken_down`）→ 我们的写**把别人的决定盖回去**（**不报错**）。
+    # → 现在写成**一条带条件的 UPDATE**（`WHERE id = ? AND status = <期望值>`）
+    #   → **受影响行数为 0** = 状态**已被别人改过** → **明确失败**（不覆盖别人的决定）。
     with db.session(context.db_path) as conn:
-        repository.set_material_status(
+        advanced = repository.compare_and_set_material_status_to_exported(
             conn,
             material_id,
-            "exported",
-            context.now,
-            workspace=context.workspace,
+            expected_status=current_status,
+            now=context.now,
+        )
+    if not advanced:
+        raise StageConflictError(
+            "导出跑完了，但**素材状态位已被别人改过**"
+            f"（期望 {current_status!r}）→ **不许覆盖**别人的状态（审计 CC3）"
+            "→ 产物留在 staging 里（人工确认后再决定用哪一份）"
         )
 
 
