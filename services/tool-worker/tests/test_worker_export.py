@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -386,6 +387,109 @@ def _write_stale_products(workspace: Workspace, material_id: str) -> None:
         path = target / filename
         path.write_bytes(b"previous-round\n")
         os.utime(path, (OLD_TIMESTAMP, OLD_TIMESTAMP))
+
+
+def _write_products_not_older_than_the_run(workspace: Workspace, material_id: str) -> None:
+    """写下「上一轮」的四件产物，但把 mtime 设到**未来**（= **不早于**导出开始）。
+
+    ⚠️ **为什么必须造出「不早于」**：旧的新鲜度判据是「产物的 mtime **早于**戳」
+      → mtime **不早于**戳时（旧判据**分不出来**的那一类）→ 旧判据**放行**
+      → **旧产物冒充新产物**（状态位说谎 · **不报错**）。
+      「**同一粒度**」（≈ 1 ms · 审计 **CF1 · P3**）是这一类的**特例**
+      → 用「未来时间戳」把这一类**确定地**造出来（不靠运气碰粒度）。
+
+    :param workspace: 工作区
+    :param material_id: 素材 id
+    """
+    target = export_staging_dir(workspace, material_id)
+    target.mkdir(parents=True, exist_ok=True)
+    future = time.time() + 3600.0
+    for _kind, filename in EXPORT_ARTIFACTS:
+        path = target / filename
+        path.write_bytes(b"previous-round\n")
+        os.utime(path, (future, future))
+
+
+def test_the_export_refuses_products_that_are_not_older_than_the_run_start(
+    db_path: Path,
+    workspace: Workspace,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**旧产物的 mtime 不早于导出开始** → **必须**判失败（审计 **CF1 · P3** · 拒绝型）。
+
+    ⚠️ **病灶**：新鲜度判据原来靠「产物的 mtime **早于**戳」比较
+      → **漏过窗口 = 一个 mtime 粒度**（≈ **1 ms**）→ 旧产物与戳**同粒度**时
+      **判成新鲜** → **旧产物冒充新产物**（状态位说谎 · **不报错**）。
+    → 现在**导出前先删**四件产物 → 导出后「**在不在**」=「**是不是本轮的**」。
+
+    ⚠️ **反例**：去掉「导出前先删产物」这一步 → 本用例**红**。
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    _write_package(workspace, MATERIAL_ID)
+    _write_products_not_older_than_the_run(workspace, MATERIAL_ID)
+
+    def no_op_export(**_kwargs: Any) -> None:
+        """**什么都不产出**的导出（模拟「驱动没写出东西」）。"""
+        return
+
+    monkeypatch.setattr(handlers, "run_export", no_op_export)
+    seed_job(
+        db_path, job_id="job_export", queue="export", stage="reviewed", material_id=MATERIAL_ID
+    )
+    worker = make_worker(db_path=db_path, workspace=workspace, clock=clock, queue="export")
+    outcome = worker.run_once()
+    assert outcome is not None
+    assert outcome.result == "failed", (
+        "旧产物冒充新产物（mtime 不早于导出开始）→ 作业**必须**明确失败（审计 CF1）"
+    )
+
+    with db.session(db_path) as conn:
+        material = repository.get_material(conn, MATERIAL_ID)
+    assert material is not None
+    assert str(material["status"]) == "reviewed", "没真导出 → 状态位**不许**推进"
+
+
+def test_the_previous_products_are_removed_before_the_export_runs(
+    db_path: Path,
+    workspace: Workspace,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**导出开始时上一轮的产物已经不在了**（审计 **CF1 · P3** · 拒绝型）。
+
+    ⚠️ **为什么要有这一条**：判据的**承重**在「**导出前先删**」
+      → 不许只靠「导出后看 mtime」（那有一条 **≈ 1 ms** 的漏过窗口）。
+    → 替身导出在**开跑那一刻**检查产物目录 → 断言**上一轮的产物已经不在**。
+
+    ⚠️ **反例**：去掉「导出前先删产物」这一步 → 本用例**红**。
+    """
+    _seed_material(db_path, MATERIAL_ID)
+    _write_package(workspace, MATERIAL_ID)
+    _write_stale_products(workspace, MATERIAL_ID)
+    present_at_start: list[bool] = []
+
+    def probing_export(**kwargs: Any) -> None:
+        """记录「开跑那一刻产物在不在」，再写出本轮的四件产物。"""
+        target = export_staging_dir(
+            cast(Workspace, kwargs["workspace"]), cast(str, kwargs["material_id"])
+        )
+        present_at_start.append(
+            any((target / filename).exists() for _kind, filename in EXPORT_ARTIFACTS)
+        )
+        _fake_export(cast(Workspace, kwargs["workspace"]), cast(str, kwargs["material_id"]))
+
+    monkeypatch.setattr(handlers, "run_export", probing_export)
+    seed_job(
+        db_path, job_id="job_export", queue="export", stage="reviewed", material_id=MATERIAL_ID
+    )
+    worker = make_worker(db_path=db_path, workspace=workspace, clock=clock, queue="export")
+    outcome = worker.run_once()
+    assert outcome is not None
+    assert outcome.result == "done", "本轮真产出了产物 → 作业**必须**成功"
+    assert present_at_start == [False], (
+        f"导出开始时**上一轮的产物必须已经不在**（审计 CF1 · P3）—— 实测在不在 = {present_at_start}"
+    )
 
 
 def test_the_export_refuses_products_that_are_not_from_this_run(

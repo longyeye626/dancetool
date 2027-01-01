@@ -41,6 +41,7 @@ from pipeline.candidates import build_candidates
 from pipeline.confidence import run_self_consistency_checks
 from pipeline.export import (
     EXPORT_ARTIFACTS,
+    delete_export_artifacts,
     export_artifact_paths,
     export_staging_dir,
     find_stale_export_artifacts,
@@ -714,8 +715,21 @@ def handle_export(context: JobContext) -> None:
     if not (material_dir / "package.json").is_file():
         raise StageInputMissingError(f"素材包里没有 package.json：{material_dir}")
 
-    # ⚠️ **产物新鲜度**（审计 **CC1 · P1**）：导出前先落一个「本次导出开始」的戳
-    #   （**文件系统时间戳** · 落在 `.tmp/` · **不进产物目录**）
+    # ⚠️ **导出前先删上一轮的四件产物**（审计 **CF1 · P3**）：
+    #   新鲜度判据原来靠「产物的 mtime **早于**『导出开始』的戳」
+    #   → **漏过窗口 = 一个 mtime 粒度**（本机实测 ≈ **1 ms**）
+    #   → 旧产物与戳**落在同一粒度**时**判成新鲜** → **旧产物冒充新产物**
+    #   （素材状态位说谎 · **不报错**）。
+    #   → 现在**先删** → 导出后「**在不在**」=「**是不是本轮的**」（**不看时间**）。
+    #   ⚠️ **删不掉就当场失败**（不许「删失败但继续导出」→ 旧产物原地不动 → 又被骗过）。
+    try:
+        delete_export_artifacts(context.workspace, material_id)
+    except OSError as error:
+        raise StageInputMissingError(
+            f"删不掉上一轮的导出产物 → 明确失败（不跑导出 · 审计 CF1）：{error}"
+        ) from error
+    # ⚠️ **产物新鲜度**（审计 **CC1 · P1** · **CF1 · P3** 之后是「第二道」）：
+    #   导出前先落一个「本次导出开始」的戳（**文件系统时间戳** · 落在 `.tmp/` · **不进产物目录**）
     #   → 导出后逐件核对「**是不是本次导出的**」
     #   → 「旧产物冒充新产物」（状态位说谎 · **不报错**）这条路**被堵死**。
     stamp = touch_export_run_stamp(context.workspace, context.job_id)

@@ -32,6 +32,7 @@ __all__ = [
     "EXPORT_COVER_FILENAME",
     "EXPORT_FORMATION_FILENAME",
     "EXPORT_VIDEO_FILENAMES",
+    "delete_export_artifacts",
     "export_artifact_paths",
     "export_run_stamp_path",
     "export_staging_dir",
@@ -134,6 +135,38 @@ def touch_export_run_stamp(workspace: Workspace, job_id: str) -> Path:
     return path
 
 
+def delete_export_artifacts(workspace: Workspace, material_id: str) -> tuple[str, ...]:
+    """**导出前**删掉上一轮留下的那四件产物（审计 **CF1 · P3**）。
+
+    ⚠️ **为什么要有它**（审计 **CF1 · P3** 的缝）：新鲜度判据原来靠
+      「产物的 mtime **早于**『导出开始』的戳」→ **漏过窗口 = 一个 mtime 粒度**
+      （本机实测 ≈ **1 ms**）→ 旧产物与戳**落在同一粒度**时**判成新鲜**
+      → **旧产物冒充新产物**（素材状态位说谎 · **不报错**）。
+    → 现在**导出前先删** → 导出后「**在不在**」就等于「**是不是本轮的**」
+      （**根本不看时间** → **没有粒度窗口**）。
+
+    ⚠️ **代价**（**明写** · 审计方点名过）：导出失败时**上一轮的产物没了**
+      → 但旧产物**本来就不该**被当成「本次导出的」（那正是 **CC1** 要堵的）
+      → 作业**明确失败**、素材状态位**不推进** → 操作者**重跑**即可。
+
+    ⚠️ **删不掉就当场失败**（不许「删失败但继续导出」）
+      → 否则旧产物**原地不动** → 「在不在」那条判据**又**会被旧产物骗过。
+
+    :param workspace: 工作区
+    :param material_id: 素材 id
+    :returns: 删掉的类别（**空元组** = 上一轮没有产物）
+    :raises OSError: 删不掉时（**当场失败** · 调用方**必须**转成作业失败）
+    """
+    removed: list[str] = []
+    for kind, path in export_artifact_paths(workspace, material_id):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        removed.append(kind)
+    return tuple(removed)
+
+
 def find_stale_export_artifacts(
     workspace: Workspace,
     material_id: str,
@@ -145,6 +178,11 @@ def find_stale_export_artifacts(
     ⚠️ **判据分型**：**拒绝型**（这些形态**必须**判成不合格 → 作业**明确失败**）。
     ⚠️ **为什么比「文件在不在」更强**：重导出时旧文件**照样在**
     → 「在不在」这条判据对着**上一轮**的旧产物**照样通过** → 状态位说谎（**不报错**）。
+
+    ⚠️ **它现在是「第二道」**（审计 **CF1 · P3**）：主判据已改成
+      「**导出前先删**四件产物」（`delete_export_artifacts`）→ 导出后「在不在」
+      就等于「是不是本轮的」→ **没有 mtime 粒度窗口**。
+      这一条**留着**当**兜底**（哪天删产物的动作被去掉 → 它**还能**抓住明显更旧的产物）。
 
     :param workspace: 工作区
     :param material_id: 素材 id
