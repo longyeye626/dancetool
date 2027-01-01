@@ -26871,3 +26871,279 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
 - **审计方对本轮被审代码零改动** —— 唯一的临时改动（自造 vitest 探针文件）**已移出** `tool-web/test/`；
 - 探针与临时脚本全在 `workspace/`（已 gitignore）→ **不进版本库**；
 - **只 commit · 不 push**（push 由主会话做）。
+
+## 0.100 本轮结论摘要与**施工指令**（第八十一轮 · `CB1 ~ CB8` 复审 · 2027-01-02）
+
+> ⚠️ **本批不是审计轮次开出来的** —— 缺陷由主会话第一次用真人眼看工具端界面时抓到，实施方 = 主会话本人。
+> 因此本轮**不采信**任何自报结论（`AUDIT.md` §7CJ / §7CL / §7CM 与附录 ZBP ~ ZBR = 实施方自报台账）：**全部判据由审计方自造探针 + 变异实测重做一遍**。
+
+### 0.100.0 本轮的**取证边界**（先记账，再判定）
+
+| 项 | 内容 |
+|---|---|
+| **被审批次** | `8386585`（CB1 + CB3）· `3c64218`（CB4 + CB5 + CB6）· `8f85ef2`（CB7 + CB8），父提交 `3fdcd27`；取证按**固定提交区间** `git diff 3fdcd27..8f85ef2` 做（**不把并发改动算进被审范围**） |
+| **审计时的 HEAD / 工作树** | `8df3b03`（第八十轮审计提交）· 工作树**干净** → 本轮**第一次**门禁与回归实测跑的就是**被审状态** |
+| **并发说明** | 取证期间**另一棒（`CC1` 整改实施）在并发修改** `tool-web/src/export/**` · `services/tool-worker/**` · `services/tool-api/**` · `services/pipeline/**` → **不在被审范围**；本轮所有判定一律回到**固定提交区间**取证，被审代码**零改动**（见 §0.100.6） |
+| **编号段** | **不能沿用 `CB`**（被实施方占用 · §7CJ / §7CL / §7CM）**也不能沿用 `CC`**（第八十轮）→ 本轮用 **`CD`**（全仓扫描：`CD\d` 未占用）· 段号 `§0.100` / `§7CN` / 附录 `ZBS`（**扫描确认未占用** · 门禁 ⑳ 通过） |
+| **探针** | 全部**自建**（`workspace/audit_t81/` · 已 gitignore）→ **不复用**实施方的用例 / 夹具 / 自检结论；**包内测试目录一个字节都没放探针**（第八十轮的教训：探针进 `tool-web/test/` → 污染门禁 ③ 的测试规模基线） |
+| **被审实现代码** | **零改动**（变异全部在 `workspace/audit_t81/mutant/` 的**副本**上做 —— 副本 = 被审提交 `8f85ef2` 的 `git archive` 产物；选副本是为了**不与并发批次抢 `index.lock`**、也不让临时注入混进别人的提交） |
+
+### 0.100.1 一句话结论 + **施工指令**
+
+**🚧 有条件通过。**
+
+实施方声称修掉的**七条**（CB1 / CB3 / CB4 / CB5 / CB6 / CB7 / CB8）**全部真闭环** —— 真浏览器（真 WebGL · 真 `useEditorSession` · 真 `editor.css`）+ 变异实测，**判据都有牙**。
+但本轮**新开 5 条**：**2 条 P2**（`CD1` · `CD5`）+ **3 条 P3**（`CD2` ~ `CD4`）。
+
+| 任务 | 结论 | 关键证据（审计方实测） |
+|---|---|---|
+| **CB1**（人偶出画） | ✅ **通过** | 真浏览器：容器里**恰好 1 张**画布 · 属性尺寸 **650×260 == 容器 client 尺寸** · 画布截图**非黑像素 6.64%**（人偶真的画出来了）· 顺序判据成立（`getCanvas()` 在第一次 `renderAt` 之前）· 拿不到 WebGL 时**如实报错**（文案见 §0.100.2） |
+| **CB3**（画布按容器自适应） | ✅ **通过** | 切「单屏显示 2」→ 容器 650 → **1370 px** → 画布属性尺寸**跟着变**（650×260 → 1370×260） |
+| **CB4**（真单屏） | ✅ **通过** | 单屏时人偶面板 **1370 px**（= 网格整宽 1392 − 内边距）→ **撤掉那条 CSS 规则立刻退回 314 px**（变异实测） |
+| **CB5**（成员叫法唯一口径） | ✅ **通过**（1 条 P3 留白） | `member-labels.ts` 是**唯一**映射；队形图与工具条**都**走它 · 两处都从 `material.tracks` 派生 → **顺序必然一致** · 三条变异全部变红 · 留白见 §7CN.3 |
+| **CB6**（队形图不横向溢出） | ✅ **通过** | 视口 1920 / 1440 / 1280 / 1024 / 961 / 960 / 800 → **整页横向溢出全为 0 px** → 把第三列下限退回 240px → **1280 → 5 px · 1100 → 50 px · 1024 → 67 px**（变异实测） |
+| **CB7**（会话重建摘旧画布） | ✅ **通过** | 连续 **5 次会话重建 → 画布恒为 1 张** → 把 `playerCanvas?.remove()` 去掉 → **1 张变 6 张**（变异实测）· 共享层 `dispose()` **确实不摘 DOM 节点**（已实测）· `dispose()` 之后再用播放器**抛 `disposed`** |
+| **CB8**（无限撑高） | ✅ **通过**（**归因要更正** → `CD2`） | 页面高度 3 秒内**恒为 900 px** · **单张画布**时撤掉 CSS 那条规则**也不涨**、撤掉尺寸守卫**也不涨** · **画布泄漏（≥2 张）+ 画布回到流内 → 复现爆炸**（实测冲到浏览器上限 33,554,432 px；**守卫在不在曲线完全一样** → 归因详见 `CD2`） |
+
+**施工指令（给实施方 · 最小动作清单）**：
+
+1. **`CD1`〔P2〕· 必须同批清** —— 共享层 `getCanvas()` **先挂画布、后建渲染器**（`packages/material/src/player/player.ts:419` 的 `container?.appendChild(element)` 在 `:422` 的 `new THREE.WebGLRenderer(...)` **之前**）→ 建渲染器失败时**画布已经进了容器**、而宿主侧 `playerCanvas` 仍是 `undefined`（`tool-web/src/editor/use-editor-session.ts:118`）→ 清理时 `playerCanvas?.remove()`（`:186`）**摘不掉** → **每次会话重建多留一张孤儿画布**（实测：3 次重建 → 容器里 4 张）。修法：把 `appendChild` 挪到渲染器建好**之后**（或 `catch` 里 `element.remove()`）—— **共享层一行改动即可，不触数据契约**。
+2. **`CD2`〔P3〕· 订正归因** —— `use-editor-session.ts:132-134` 与 `editor.css:85-93` 的注释、以及 §7CM / 附录 ZBR 写的「**双重保险**」**不成立**：实测「尺寸没变就返回」这条守卫对「无限撑高」**零保护**（守卫在 / 守卫不在，爆炸曲线**完全一样**）；真正的成因是**画布泄漏（CB7）× 画布参与容器高度**。不订正 → 后人以为守卫能兜住 → 删掉 CSS 那条规则就复现「页面撑到三万像素」。
+3. **`CD3`〔P3〕· 下一棒补** —— 关节手柄 overlay **挂上了但没有任何人画**（`handlePositions()` 全仓只在共享层自己的单测里被读）→ T24 的「关节修正」在界面上**不可达**（非本批引入，但现在人偶终于出画了，这是下一个会被眼睛看见的洞）。
+4. **`CD4`〔P3〕· 台账去重** —— `CB2`（P2）与第八十轮的 `CC5`（P3）是**同一个事实的两条登记**、级别还不一致 → 合并成一条，并按 §0.100.3 的裁决定级。
+5. **`CD5`〔P2〕· CB9 提级** —— 实施方登记为 P3；本轮判 **P2**（「接受但没写回」→ 请求 200 → 候选进了「已处理」→ **包里什么都没写** → 界面不显示原因 → 用户以为改好了）。
+
+### 0.100.2 判据核对表（逐条**实测** · 不采信自检）
+
+**CB1（人偶出画 · P1）**
+
+| # | 判据 | 本轮实测 | 结论 |
+|---|---|---|---|
+| A1 | 不调 `getCanvas()` → **DOM 里连 `<canvas>` 都没有**、**不报错**（根因成立） | Node 探针（假 DOM + 真 `createPlayer`）：建播放器后直接 `renderAt` → 容器子节点 **0** · 无异常 | ✅ 根因成立 |
+| A2 | 调了 `getCanvas()` → 容器里**恰好一张**画布 | 真浏览器：`.pane__stage` 子节点 **1** · `querySelectorAll('canvas').length = 1` | ✅ |
+| A3 | `getCanvas()` 必须在**第一次 `renderAt` 之前** | 源码顺序成立（`:118` 在 `:161` 之前）· 变异 M2（把整块挪到第一次 `renderAt` 之后）→ **判据变红** | ✅ |
+| A4 | **凡**建播放器的宿主**都必须**调 `getCanvas()`（逐文件通用守卫） | 仓内 `createPlayer(` 的宿主共 3 个（`tool-web/src/harness/main.ts` · `tool-web/src/editor/use-editor-session.ts` · `tool-web/src/export/main.ts`）· 变异 M8（渲染页不调）→ **判据变红** · 变异 M10（真调用换成注释）→ **3 条全红**（判据没被注释骗过） | ✅ 有牙 |
+| A5 | 拿不到 WebGL 时**如实报错**、不静默降级 | Edge 带 `--disable-webgl` 起：宿主回调收到 `人偶出画不可用（拿不到 WebGL 上下文（…THREE.WebGLRenderer: Error creating WebGL context.）…）—— 素材包与时间轴照常可用。` | ✅ |
+| A6 | 人偶**真的画出来了**（不是「有个 canvas 就算数」） | 画布截图**非黑像素 6.64%**（169,000 像素里 11,222 个非黑）→ 人偶剪影在 | ✅ |
+| A7 | 交互坐标与渲染视口**仍 1:1**（画布绝对定位后） | 画布 `getBoundingClientRect()` **== 容器 rect**（650×260 · left 383 · top 59 完全一致）→ `offsetX/offsetY` 与 `ctx.viewport` 同尺度 | ✅ |
+
+**CB3 / CB4 / CB6（CSS 与自适应 · P3）**
+
+| # | 判据 | 本轮实测 | 结论 |
+|---|---|---|---|
+| B1 | 画布**按容器尺寸**自适应 | 单屏切换 → 容器 650 → 1370 → 画布属性尺寸**同步** 650×260 → 1370×260 | ✅ |
+| B2 | 容器被隐藏时**不许**炸（`setRenderSize(0,0)` 会抛 `invalid-argument`） | 切「单屏显示 1」（人偶面板 `display:none` → client 0×0）→ 尺寸守卫先 return → **页面错误 0** | ✅ |
+| B3 | 「单屏显示」必须是**真单屏** | 单屏时人偶面板 **1370 px**（整行）→ 变异 BM9（撤掉 `grid-template-columns: 1fr`）→ **退回 314 px** | ✅ 有牙 |
+| B4 | 队形图画布**不许横向溢出** | 七个视口宽度 → 整页横向溢出**全 0 px** → 变异 BM10（第三列退回 240px）→ **5 / 50 / 67 px** | ✅ 有牙 |
+
+**CB5（成员显示名唯一口径 · P3）**
+
+| # | 判据 | 本轮实测 | 结论 |
+|---|---|---|---|
+| C1 | 显示名映射**只有一份** | `tool-web/src/editor/member-labels.ts` 是唯一实现 · `EditorView.tsx:193`（队形图）与 `:401`（工具条）**都**调它 · 全仓 `new Map<string, string>()` 在 EditorView 里**零出现** | ✅ |
+| C2 | 映射**按 `member_id`** 对齐（不按数组下标） | 变异 M9（改成按 `names.size` 下标）→ **2 条变红** | ✅ 有牙 |
+| C3 | 队形图与工具条**不许**各写各的 | 变异 M6（EditorView 里另写一件 `new Map<string, string>()`）→ 变红；变异 M7（队形图那一处不走 `memberLabelMap`）→ 变红 | ✅ 有牙 |
+| C4 | 两处的**顺序**不会不一致 | 两处都是 `material.tracks.map(...)` → **同一个数组、同一种顺序**；`drawFormation` 画的标签是 `member.label ?? member.memberId`（共享层 `formation-view.ts`）→ 与工具条同口径 | ✅ |
+
+**CB7 / CB8（画布生命周期 · P1）**
+
+| # | 判据 | 本轮实测 | 结论 |
+|---|---|---|---|
+| D1 | 会话重建时**必须**摘掉旧画布 | 连续 5 次重建 → 画布**恒 1 张** · 变异 BM3（去掉 `remove()`）→ **1 → 6 张** | ✅ 有牙 |
+| D2 | 共享层 `dispose()` **只丢引用、不摘 DOM 节点** | Node 探针：`dispose()` 之后容器里那张画布**仍在** → 宿主必须自己 `remove()` | ✅ |
+| D3 | `dispose()` 之后再用播放器**必须抛错**（不许静默） | `renderAt` / `getCanvas` 均抛 `PlayerError('disposed')` | ✅ |
+| D4 | 画布**不许**参与容器高度（否则自激） | 真浏览器 2×2 真值表：CSS 修好 → 页面高**恒 900**（撤掉尺寸守卫也一样恒 900） | ✅ |
+| D5 | 「尺寸没变就返回」这条守卫**是**自激的防线 | **不成立**：守卫在 / 守卫不在，爆炸曲线**完全一样**（见 `CD2`） | ⚠️ **归因错** |
+| D6 | 自激的**真正成因** | 泄漏 **5** 张 + 画布参与容器高度 → **冲到浏览器上限 33,554,432 px**（每轮 +260 px × 每帧一次 `resize`）· 泄漏 **0** 张 + 同样的 CSS → **恒 900 px**（不动点）→ **泄漏是必要共因** | 见 `CD2` |
+
+### 0.100.3 本轮新发现（编号段 `CD` · 5 条 · **2 条 P2 + 3 条 P3**）
+
+#### `CD1` · **P2** —— **错误路径上的画布孤儿**：`getCanvas()` **先挂画布、后建渲染器** → 建渲染器失败时画布留在容器里 → 宿主**摘不掉** → **每次会话重建多留一张**
+
+- **触发条件**：环境拿不到 WebGL 上下文（GPU 驱动被拉黑 / 远程桌面 / `--disable-webgl` / 老驱动）→ `getCanvas()` 抛 `PlayerError('webgl-unavailable')`。
+- **证据**：`packages/material/src/player/player.ts:419` 的 `container?.appendChild(element)` **在** `:422` 的 `new THREE.WebGLRenderer(...)` **之前**；抛错时 `canvas` 变量**没被赋值** → 宿主侧 `tool-web/src/editor/use-editor-session.ts:118` 的 `playerCanvas` 仍是 `undefined` → 清理时 `:186` 的 `playerCanvas?.remove()` 是**空操作**。
+  - Node 探针（假 DOM + 真 `createPlayer`）：`getCanvas()` 抛 `webgl-unavailable`，**容器子节点 = 1**（画布已经挂上去了）。
+  - 真浏览器（Edge `--disable-webgl`）：挂载后 `.pane__stage` 子节点 **1** → **3 次会话重建后 = 4** → **每重建一次多一张**。
+- **影响**：DOM 里**无界增长**的空白画布（每张 `position:absolute; inset:0` → 盖在舞台上层、挡住指针事件）；页面高度**不涨**（绝对定位不参与容器高度）→ **不报错、也不可见**。与 CB7 **同族**（画布泄漏），但落在**错误路径**上 —— 恰好是 CB7 那次修法**没覆盖到**的那条路。
+- **整改落点**：`packages/material/src/player/player.ts` 的 `getCanvas()` —— 把 `container?.appendChild(element)` **挪到渲染器建好之后**（three 的 `WebGLRenderer` 不要求 canvas 已在 DOM 里），或在 `catch` 分支里 `element.remove()` 再抛。**一行级改动，不触数据契约**（`AGENTS.md` §11 不触发）。
+
+#### `CD2` · **P3** —— CB8 的**归因不准**：「双重保险」不成立 —— 尺寸守卫对「无限撑高」**零保护**，真正的成因是**画布泄漏 × 画布参与容器高度**
+
+- **触发条件**：后来的维护者按注释里的「双重保险」理解，删掉 CSS 那条 `position: absolute`（或删掉守卫）→ 爆炸立刻回来。
+- **证据**（真浏览器，因果实验）：
+  - 泄漏 5 张 + CSS 破坏（画布回到流内）→ 页面高度 **13,104,094 → 21,340,894 → 29,577,694 → 33,554,432 px**（浏览器上限）；
+  - **再去掉「尺寸没变就返回」守卫 → 曲线完全一样** → **守卫不是防线**（尺寸每轮都在变，守卫每次都放行）；
+  - 泄漏 5 张 + **现状 CSS** → 页面高度**恒 900 px** → **CSS 那条（绝对定位）才是唯一承重的一层**；
+  - **无泄漏** + 画布回到流内 → 页面高度**恒 900 px** → 一张画布是**不动点** → **泄漏才是必要共因**。
+- **影响**：**不产生错误数据**（P3）—— 但它让一条**承重的修复**看起来像「可替换的冗余」→ 删了就复现「页面撑到三万像素、候选按钮被推到屏幕外」。
+- **整改落点**：`tool-web/src/editor/use-editor-session.ts:132-134` 与 `tool-web/src/app/editor.css:85-93` 的注释**改写**（说清「承重的是绝对定位；尺寸守卫只防重复 resize；泄漏是放大器」），并同步订正 `AUDIT.md` §7CM / 附录 ZBR 的措辞（本报告**只追加**，不改原文 → 订正写在这里）。
+
+#### `CD3` · **P3** —— **关节手柄 overlay 挂上了但没人画** → T24 的「关节修正」在界面上不可达
+
+- **触发条件**：任何一次进入编辑台（无条件）。
+- **证据**：`use-editor-session.ts:88-97` 建了 `createJointHandleOverlay` 并挂给 player；全仓 `handlePositions()` **只在共享层自己的单测**（`packages/material/test/tool-joint-handle.test.ts`）里被读 —— **工具端一处都没有**；共享层 `joint-handle.ts` 的文件头自己写着「**本模块不画**、由宿主画」→ **宿主没画**。
+- **影响**：人偶**已经出画**（本批的成果）→ 用户看到人偶、看不到关节手柄 → 「拖关节修正」这条 T24 主线**在界面上无法操作**（命中测试与拖拽回调都在，但**没有可拖的东西**）。**非本批引入**（本批之前画布都不存在），但本批之后它成了**下一个会被眼睛看见的洞**。
+- **整改落点**：`tool-web/src/editor/use-editor-session.ts`（把手柄位置画出来 —— 2D 覆盖层或共享层 scene 内绘制，**不得在工具端另写一份投影**）→ 建议与 `CD1` 同批。
+
+#### `CD4` · **P3** —— `CB2` 与第八十轮的 `CC5` 是**同一个事实的两条登记**、**级别还不一致**
+
+- **触发条件**：读者按编号找结论 → 找到两条讲同一件事、级别却不同（P2 vs P3）的条目。
+- **证据**：`AUDIT.md` §0.99.4 的 `CC5`（第八十轮 · **P3** · 「`formation.png` 是透明底 + 浅灰 / 琥珀前景 → 白底上对比度很低；但底色由 T28 决定 → 不能定级为缺陷，登记为 T28 准入条件」）与 §7CJ 的 `CB2`（本批 · **P2** · 同一事实，97.1% 像素 alpha = 0 · 前景 `#e8eaed`）—— **同一件事，两条编号，两个级别**。
+- **本轮的裁决（见 §0.100.3 的「CB2 归属」小节）**：**归属成立**（归 T28 的合成底色），**级别应回到 P3**；并把登记**合并成一条**（保留 `CC5` 或 `CB2` 其一，另一处写「见 §0.100.3」）。
+- **整改落点**：`AUDIT.md` §7CJ 的 `CB2` 行（**只追加** → 在 §0.100.3 / §7CN 里写订正）+ `后台工具实施计划.md` 头部横幅里「CB2〔P2〕」的措辞。
+
+#### `CD5` · **P2** —— CB9（「接受但没写回」的原因不可见）**提级为 P2**
+
+- **触发条件**：接受一条**没有写回落点**的候选（例如缺 8 拍组序号的 `eight_count` 候选）→ 后端返回 `written: false` + `note` → **前端只读 `package_updated`** → `note` **不进留痕、界面不显示**。
+- **证据**：`tool-web/src/api/client.ts:805` 的响应类型里**有** `note: string`、`:797` 有 `written: boolean`；`EditorView.tsx` 的 `decideCandidate` 只读 `result.package_updated`（`note` **未被任何一处消费**）→ `CandidateDrawer` 里的 `note` 是**改稿字段**（另一回事）。
+- **影响**：请求 **HTTP 200** → 候选进了「已处理」段（看起来**处理过了**）→ **包里一个字都没写** → 界面**零提示** → 用户以为修好了（**照着实现就会出错、且不报错** → 按项目口径是 **P2**，不是 P3）。
+- **整改落点**：`tool-web/src/views/EditorView.tsx` 的 `decideCandidate` —— `written === false` 时把 `result.note` **如实显示**（并**写进留痕**）；后端**已经**给了 `note` → **纯前端改动**。
+
+**「CB2 归属」的本轮裁决（实施方问的第 2 个问题）**：
+
+| 项 | 本轮结论 |
+|---|---|
+| 事实是否成立 | **成立**（按源码独立确认：`drawFormation`（`packages/material/src/player/formation-view.ts`）**从不填充背景** → 导出页 `tool-web/src/export/main.ts` 用一张**空白 canvas** 调它 → `formation.png` 必然**透明底**；前景取 `resolveFormationPresentation(resolvePresentation(…, 'high'))` → `dark` 主题 `figure = #e8eaed`（`packages/material/src/core/presentation.ts:50`）→ **近白**） |
+| 「实施方自报的 97.1% 像素 alpha = 0」 | **未复算**（我确认的是**机理**：无背景填充 + 近白前景）；像素占比**未验**（见 §0.100.5） |
+| 归属是否成立 | **成立**：PNG 是 RGBA 资产，**底色由消费端（产品端分享卡片 = T28）选** → 「登记为 **T28 的准入条件**」是**恰当**的处置 |
+| 但准入条件要**写死** | 「T28 必须为 `formation.png` 定底色」**不够** —— 前景色是**烤进 PNG** 的（消费端改不了）→ 条件必须写成「**底色必须与近白前景有足够对比**（或由导出侧烤底色）」，否则 T28 选一个浅底 → 又是一张看不见的图 |
+| 级别 | **P3**（不是 P2）—— 当前**没有任何消费端**，产物**没人看** → 属于**前置条件**而非缺陷；与第八十轮 `CC5` 的级别**一致** → 见 `CD4`（去重） |
+
+### 0.100.4 **落点台账**（本轮 · `CD1 ~ CD5`）
+
+| 编号 | 级别 | 落点（`file:line`） | 改什么 |
+|---|---|---|---|
+| **CD1** | **P2** | `packages/material/src/player/player.ts:419`（`appendChild` 在 `:422` 的渲染器创建**之前**）· `tool-web/src/editor/use-editor-session.ts:118` · `:186` | 把 `appendChild` 挪到渲染器建好之后（或 `catch` 里 `element.remove()`）→ 错误路径不再留孤儿画布 |
+| **CD2** | **P3** | `tool-web/src/editor/use-editor-session.ts:132-134` · `tool-web/src/app/editor.css:85-93` | 改写注释：承重的是**绝对定位**；尺寸守卫只防**重复 resize**；**泄漏**才是放大器 |
+| **CD3** | **P3** | `tool-web/src/editor/use-editor-session.ts:88-97` | 把关节手柄**画出来**（不得另写一份投影）→ T24 的「关节修正」可达 |
+| **CD4** | **P3** | `AUDIT.md` §7CJ（`CB2` 行）· `后台工具实施计划.md` 头部横幅 | 合并 `CB2` / `CC5` 两条登记，级别统一为 **P3**，准入条件补「**底色必须与近白前景有足够对比**」 |
+| **CD5** | **P2** | `tool-web/src/views/EditorView.tsx`（`decideCandidate`） | `written === false` → **如实显示 + 写进留痕** `result.note` |
+
+### 0.100.5 本轮**未验证项**（如实登记 · **不装作验过**）
+
+- **真实素材端到端未跑**（本机**无 MediaPipe 权重**）→ 浏览器探针用的是 `packages/material/fixtures/v1-full` fixture；
+- **像素级 parity**（编辑台实时播放 vs 导出画面）**未做**；
+- **关节手柄拖动 / 候选抽屉三动作**未逐项人眼试（本轮只做了画布级与布局级的实测）；
+- **`formation.png` 的 97.1% 透明像素占比未复算**（只按源码确认了「无背景填充 + 近白前景」的机理）；
+- **编辑台整页**（含后端 API、素材库、导入弹窗）未在浏览器里跑 —— 探针复刻的是**编辑台的 DOM 结构 + 真 CSS + 真 hook**，**不是**整页；
+- 门禁 ② / ③ 仍**跳过**（产品端尚未实现）；
+- **并发批次的改动**（`tool-web/src/export/**` · `services/**`）**未审**（不在本轮范围）。
+
+### 0.100.6 并发台账与**下一棒**的边界
+
+| 项 | 内容 |
+|---|---|
+| **并发批次** | 取证期间另一棒在改 `tool-web/src/export/**` · `services/tool-worker/**` · `services/tool-api/**` · `services/pipeline/**` → **本轮一律按固定提交区间取证**；工作树里出现的 `ruff` / `pytest` 数字差异**全部来自并发批次**（见 §7CN.4 的两组数字） |
+| **被审代码零改动** | 变异全部在 `workspace/audit_t81/mutant/`（`git archive 8f85ef2` 的副本）上做 → 每步「备份 → 注入 → 判据变红 → **备份式还原 + sha256 逐字节一致** → 还原后转绿」；**没有用过** `git checkout -- .`；`git status` 只剩并发批次自己的改动 |
+| **下一棒能不能开工** | ✅ **T28（发布）可以开工** —— 本批的 7 条声称全部真闭环，人偶**真的出画**了；T28 **必须带上**「`formation.png` 的底色要与近白前景有足够对比」这条准入条件（`CD4`） |
+| **下一棒必须同批清** | **`CD1`（P2）· `CD5`（P2）** —— 两条都在**工具端**且都在**人眼可见的主线上**（`CD1`：无 WebGL 环境下画布无界泄漏；`CD5`：接受没写回却看不见原因）；`CD2` / `CD3`（P3）建议同批；`CD4` 是台账动作 |
+## 7CN 本轮**未清项台账**（第八十一轮 · 编号段 `CD` · 2027-01-02）
+
+> ⚠️ **本段是审计方的复审结论**（**不是**实施方的自报）—— 与 §7CJ / §7CL / §7CM（实施方自报）**不是同一段**。
+
+### 7CN.1 本轮**已清项**（复审判定 · 审计方实测）
+
+| 任务号 | 级别 | 落点 | 复审判定 |
+|---|---|---|---|
+| **CB1** | **P1** | `tool-web/src/editor/use-editor-session.ts`（`getCanvas()` · `ResizeObserver` · `onError`）· `tool-web/src/views/EditorView.tsx`（`setError` 接线） | ✅ **真闭环** —— 真浏览器实测：画布 **1 张** · 属性尺寸 **== 容器尺寸** · **非黑像素 6.64%**（人偶真出画）· WebGL 不可用时**如实报错** · 三条变异（去掉调用 / 调换顺序 / 注释冒充）**全部变红** |
+| **CB3** | **P3** | 同上（`ResizeObserver` + `player.resize()`） | ✅ **真闭环** —— 容器 650 → 1370 px → 画布属性尺寸**跟着变** · 容器被隐藏时**不炸** |
+| **CB4** | **P3** | `tool-web/src/app/editor.css`（`.editor__grid--source/--figure { grid-template-columns: 1fr; }`） | ✅ **真闭环** —— 单屏 1370 px（整行）· 撤掉规则 → **314 px**（变异实测） |
+| **CB5** | **P3** | `tool-web/src/editor/member-labels.ts`（新）· `EditorView.tsx:193` / `:401` | ✅ **真闭环** —— 唯一口径 · 两条调用点顺序**同源**（`material.tracks`）· 三条变异全部变红 |
+| **CB6** | **P3** | `tool-web/src/app/editor.css`（第三列下限 240 → **360px**） | ✅ **真闭环** —— 七个视口宽度**溢出全 0** · 退回 240px → **5 / 50 / 67 px**（变异实测） |
+| **CB7** | **P1** | `tool-web/src/editor/use-editor-session.ts:185-186`（`dispose()` + `playerCanvas?.remove()`） | ✅ **真闭环** —— 5 次重建**恒 1 张** · 去掉 `remove()` → **6 张**（变异实测）· `dispose()` 不摘 DOM 节点（已实测）· `dispose()` 后再用**抛 `disposed`** |
+| **CB8** | **P1** | `tool-web/src/editor/use-editor-session.ts:135-143` · `tool-web/src/app/editor.css:85-93` | ✅ **真闭环**（**归因要更正** → `CD2`）—— 页面高度**恒定**；承重的是**绝对定位**那条；守卫不是防线 |
+
+### 7CN.2 本轮**未清项**（本轮新开 · 编号段 `CD`）
+
+| 编号 | 级别 | 一句话 | 落点 |
+|---|---|---|---|
+| **CD1** | **P2** | **错误路径上的画布孤儿**：`getCanvas()` 先挂画布后建渲染器 → 失败时画布留在容器里、宿主**摘不掉** → **每次会话重建多留一张** | `packages/material/src/player/player.ts:419` · `tool-web/src/editor/use-editor-session.ts:118` / `:186` |
+| **CD2** | **P3** | CB8 的**归因不准**：「双重保险」不成立 —— 尺寸守卫对无限撑高**零保护**；真正成因是**泄漏 × 画布参与容器高度** | `tool-web/src/editor/use-editor-session.ts:132-134` · `tool-web/src/app/editor.css:85-93` |
+| **CD3** | **P3** | **关节手柄 overlay 挂上了但没人画** → T24 的「关节修正」界面上不可达（非本批引入） | `tool-web/src/editor/use-editor-session.ts:88-97` |
+| **CD4** | **P3** | `CB2` 与第八十轮 `CC5` **同一事实两条登记**、级别冲突（P2 vs P3） → 合并 + 统一级别 | `AUDIT.md` §7CJ · `后台工具实施计划.md` 头部横幅 |
+| **CD5** | **P2** | CB9 提级：「接受但没写回」→ HTTP 200 → 候选进「已处理」→ **包里什么都没写** → 界面零提示 → **P2** | `tool-web/src/views/EditorView.tsx`（`decideCandidate`） |
+
+### 7CN.3 **留白**（已登记 · 不定级 · 不在下一棒必修）
+
+- **CB5 的守卫只钉住「映射的来源」，没钉住「缺名时的回落写法」** —— 队形图那一处写的是 `names.get(track.memberId)`（缺名 → **不带 label**），工具条那一处写的是 `memberLabel(track.memberId, names)`（缺名 → **退回 member id**）。**当前两者行为等价**（`drawFormation` 画的是 `member.label ?? member.memberId`），但**未来**任一处改写回落口径都不会被现有判据发现 → 建议下一棒把两处**都**改成 `memberLabel(...)`（同一份函数、同一份回落）· **当前不算缺陷**；
+- **CB3 的判据是「源码里有 `ResizeObserver` 或 `resize()`」**（许可型 · 存在性）→ 只能证明「写了」，不能证明「尺寸真的跟上了」；本轮用**真浏览器实测**补上了这一层，但**仓内没有**这条运行时判据（无 jsdom）→ 记为留白。
+
+### 7CN.4 **下一棒（T28 发布 / 工具端收尾）的任务书边界**
+
+1. ✅ **T28 可开工** —— 本批 7 条声称**全部真闭环**；人偶**真的出画**（非黑像素 6.64%）→ 编辑台**可以拿去做产能**了。
+2. ⚠️ **T28 必须带上的准入条件**（=`CD4` 的裁决）：`formation.png` 是**透明底 + 近白前景**（`#e8eaed`）→ 分享卡片**底色必须与近白前景有足够对比**（或由导出侧烤底色）；「定个底色」这句话**不够**。
+3. ⚠️ **必须同批清**：`CD1`（P2 · 画布孤儿）· `CD5`（P2 · 写回失败原因不可见）· 建议同批 `CD2`（归因订正）· `CD3`（关节手柄画出来 —— 否则 T24 的「关节修正」在界面上一直不可达）。
+4. ⚠️ **门禁数字要分清两组**（并发批次在途改动）：
+   - **被审状态（clean tree @ `8df3b03`，审计方亲跑）**：`node scripts/check.mjs` → **21 通过 / 2 跳过 / 0 失败**；门禁 ③ 逐包基线比对 → `@material/material` **20 文件 / 377 例** · `tool-web` **26 文件 / 271 例**（与 `scripts/gate-baseline.json` 一致）；`uv run --no-sync pytest -q` → **1092 passed / 6 skipped**（审计方在 `git worktree` 的**被审提交**上实测）；`uv run ruff format --check` → **117 files already formatted**；`uv run ruff check` → **All checks passed!**；`pnpm -r typecheck` → **EXIT 0**；
+   - **并发批次在途工作树**（**不属被审范围**）：`tool-web` 测试 → **27 文件 / 290 例**；`pytest` → **1098 passed / 7 skipped**；`ruff format --check` → **3 files would be reformatted**（`services/tool-api/src/tool_api/repository.py`）；`ruff check` → **1 error**（`services/tool-worker/src/tool_worker/stages.py:15` E501）—— **两处都在并发批次的改动集里**。
+
+## 附录 ZBS：**审计方取证记录**（第八十一轮 · `CB1 ~ CB8` 复审 · 2027-01-02）
+
+### ZBS.1 审计方**自造探针**清单（全在 `workspace/audit_t81/` · 已 gitignore · **不进版本库** · **不污染门禁 ③**）
+
+| 探针 | 手段 | 回答的问题 |
+|---|---|---|
+| **P1** `probe1-shared-player.probe.test.ts` | Node + **假 DOM** + **真** `createPlayer`（vitest，`--dir` 指向探针目录，**不在任何包的 `test/` 里**） | ① 不调 `getCanvas()` → 容器子节点 **0**、**不报错**（CB1 根因）；② 调了 → **1** 张；③ **拿不到 WebGL** → 抛 `webgl-unavailable`，**但容器里已经有一张画布**（= `CD1`）；④ `dispose()` **不摘 DOM 节点** · 之后再用**抛 `disposed`** |
+| **P2** `browser/`（vite + Edge + playwright-core） | **真** `useEditorSession`（`/@fs/` 直接引被审源码）+ **真** `editor.css` + **真** fixture（`v1-full`）+ **真 WebGL**（仓库自己的 `BROWSER_ARGS`） | CB1 出画 / CB3 自适应 / CB4 真单屏 / CB6 溢出 / CB7 泄漏 / CB8 撑高 · 画布**非黑像素占比** · 画布 rect 与容器 rect 是否 1:1 |
+| **P4** `browser/run-webgl-fail.mjs` | 同上，但**关掉 WebGL**（`--disable-webgl`） | 错误路径：① **是否如实报错**；② **是否留下孤儿画布**（= `CD1` 的浏览器侧证据） |
+| **因果实验** `browser/run-causal.mjs` | 2×2 + 泄漏因子（CSS 修/破 × 守卫在/不在 × 泄漏 0/5 张） | 「无限撑高」的**真正成因**（= `CD2`） |
+| **CB4 / CB6 变异** `browser/run-cb4cb6.mjs` · `run-cb6-narrow.mjs` | CSS 覆盖注入（`page.addStyleTag`） | CB4 / CB6 的修复**是否承重** |
+
+### ZBS.2 **变异矩阵**（审计方**自建** · 注入 → 判据变红 → **备份式还原 + sha256 逐字节一致** → 还原后转绿）
+
+**源码级**（在 `workspace/audit_t81/mutant/` = `git archive 8f85ef2` 的**副本**上做；**不碰仓库、不与并发批次抢 `index.lock`**）—— 判据 = 实施方新增的两个测试文件（`tool-web/test/editor-player-canvas.test.ts` · `member-labels.test.ts`）：
+
+| # | 注入 | 判据结果 | 还原 |
+|---|---|---|---|
+| BASE | 未注入 | ✅ 2 文件 / 11 例全绿 | — |
+| **M1** | 编辑台不调 `getCanvas()` | 🔴 **3 例红**（必须调 / 顺序 / 通用守卫） | sha256 一致 → 转绿 |
+| **M2** | `getCanvas()` 挪到第一次 `renderAt` 之后 | 🔴 **1 例红**（顺序判据） | sha256 一致 → 转绿 |
+| **M3** | 去掉 `playerCanvas?.remove()` | 🔴 **红**（CB7 例） | sha256 一致 → 转绿 |
+| **M4** | 画布 `position: absolute` → `relative` | 🔴 **1 例红**（画布不许参与容器高度） | sha256 一致 → 转绿 |
+| **M5** | 去掉「尺寸没变就返回」守卫 | 🔴 **1 例红**（RO 守卫例） | sha256 一致 → 转绿 |
+| **M6** | EditorView 里另写一件 `new Map<string, string>()` | 🔴 **1 例红**（CB5 同源例） | sha256 一致 → 转绿 |
+| **M7** | 队形图那一处不走 `memberLabelMap` | 🔴 **1 例红**（CB5 同源例） | sha256 一致 → 转绿 |
+| **M8** | **另一个**宿主（渲染页 `harness/main.ts`）不调 `getCanvas` | 🔴 **1 例红**（通用守卫例） | sha256 一致 → 转绿 |
+| **M9** | 显示名按**数组下标**对齐（不按 `member_id`） | 🔴 **2 例红** | sha256 一致 → 转绿 |
+| **M10** | 真调用换成**注释**（判据不许被骗过） | 🔴 **3 例红** | sha256 一致 → 转绿 |
+
+**运行时**（真浏览器 · 零仓库改动：CSS 用 `page.addStyleTag` 注入，TS 用 `page.route` 拦截模块请求后改写响应体）：
+
+| # | 注入 | 实测 | 读法 |
+|---|---|---|---|
+| CTRL | 未注入 | 5 次重建后画布 **1** 张 · 页面高 **恒 900 px** | 对照 |
+| **BM3** | 去掉 `playerCanvas?.remove()` | 画布 **1 → 6 张** | **CB7 的修复承重** |
+| **BM1** | 画布改回相对定位 | 页面高 **恒 900**（尺寸守卫还在） | 单层失效不炸 |
+| **BM2** | 去掉尺寸守卫 | 页面高 **恒 900**（CSS 还在） | 单层失效不炸 |
+| A/B/C/D | CSS 修/破 × 守卫在/不在（**各 1 张画布**） | 四格**全部恒 900** | **单张画布是不动点** |
+| **BM5** | 泄漏 5 张 + CSS 破 + 守卫在 | 页面高 **13,104,094 → 21,340,894 → 29,577,694 → 33,554,432 px** | **爆炸复现** |
+| **BM6** | 泄漏 5 张 + CSS 破 + **守卫去掉** | 曲线与 BM5 **完全一样** | **守卫不是防线**（= `CD2`） |
+| **BM7** | 泄漏 5 张 + **现状 CSS** | 页面高 **恒 900** | **绝对定位 = 唯一承重层** |
+| **BM8** | 无泄漏 + CSS 破 | 页面高 **恒 900** | **泄漏是必要共因** |
+| **BM9** | 撤掉 CB4 的 `grid-template-columns: 1fr` | 单屏面板 **1370 → 314 px** | **CB4 承重** |
+| **BM10** | 第三列下限退回 240px | 溢出 **1280 → 5 px · 1100 → 50 px · 1024 → 67 px**（现状全 0） | **CB6 承重** |
+
+### ZBS.3 门禁 / 回归（**审计方亲自跑** · 数字见 §7CN.4）
+
+- `node scripts/check.mjs`（**clean tree @ `8df3b03`**）→ **21 通过 / 2 跳过 / 0 失败**（跳过项：门禁 ② 跨宿主 parity、门禁 ③ 线上渲染器校验 —— 均**打印了原因**）；
+- `pnpm -r typecheck` → **EXIT 0**；
+- `pnpm -r test` → `@material/material` **20 文件 / 377 例** · `tool-web` **26 文件 / 271 例**（**被审状态**；工作树上的 27/290 是并发批次的新用例）；
+- `uv run --no-sync pytest -q` → **1092 passed / 6 skipped**（在 `git worktree` 的**被审提交**上实测）；
+- `uv run ruff format --check` → **117 files already formatted** · `uv run ruff check` → **All checks passed!**（同上，被审提交）；
+- **门禁 ⑳（段号占用自检）** 在追加本报告后仍**通过**（新段号 `0.100` / `7CN` / `附录 ZBS` / 编号段 `CD` 均**扫描确认未占用**）。
+
+### ZBS.4 `AUDIT.md` **字节级校验**（只追加 · 前缀逐字节未变）
+
+- 追加前：字节数 **3,352,529** · sha256 `67ccd2c86428074f83be25d774c19901bed955828c2a2eef1dba57b8f8bded23` · **U+FFFD = 2**（基线既有 · **不许修**）· **孤立 LF = 0**；
+- 追加后实测：**旧内容逐字节仍是前缀** · **全 CRLF** · **U+FFFD 仍 = 2**（**没有新增**）→ 本文件**只追加**、旧段落**一字未改**。
+
+### ZBS.5 本轮**未验证项**（如实登记 · **不装作审过**）
+
+- 真实素材端到端（本机**无 MediaPipe 权重**）· 像素级 parity · 关节手柄拖动与候选三动作的人眼确认 · `formation.png` 的透明像素占比复算 · 编辑台整页（带后端 API）的浏览器验证 · 门禁 ② / ③（产品端未实现）→ 详见 §0.100.5。
+
+### ZBS.6 交付纪律
+
+- **被审实现代码零改动** —— 变异全部在 `workspace/audit_t81/mutant/`（**副本**）上做；**没有** `git checkout -- .`；每步还原都做了 **sha256 逐字节校验**；
+- **探针全部在 `workspace/audit_t81/`**（已 gitignore）→ **不进版本库** · **不在任何包的 `test/` 目录里**（不污染门禁 ③ 的测试规模基线）；
+- **并发批次的改动一律不计入被审范围**；本轮**未改动** `tool-web/src/editor/**` · `tool-web/src/views/EditorView.tsx` · `tool-web/src/app/editor.css` · `packages/material/src/**`；
+- **只 commit · 不 push**（push 由主会话做）。
