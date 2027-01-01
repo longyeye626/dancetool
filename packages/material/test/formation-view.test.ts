@@ -54,12 +54,20 @@ interface RecordedCall {
   readonly text?: string;
 }
 
+/** **一次填充**（**连同当时的填充色**）。 */
+interface RecordedFill {
+  /** 填充色（**当时的 `fillStyle`**）。 */
+  readonly style: unknown;
+}
+
 /** 造一个**假 ctx**（记录每一次调用）。 */
 function createFakeContext(): {
   readonly ctx: FormationCanvasContext;
   readonly calls: RecordedCall[];
+  readonly fills: RecordedFill[];
 } {
   const calls: RecordedCall[] = [];
+  const fills: RecordedFill[] = [];
   const record = (name: string, ...args: number[]): void => {
     calls.push({ name, args });
   };
@@ -72,7 +80,12 @@ function createFakeContext(): {
     lineTo: (x, y) => record('lineTo', x, y),
     arc: (x, y, radius, start, end) => record('arc', x, y, radius, start, end),
     stroke: () => record('stroke'),
-    fill: () => record('fill'),
+    fill: () => {
+      record('fill');
+      // ⚠️ **连同当时的填充色一起记**（审计 **CB2 · P3**）：底色是**填充**出来的
+      //   → 只记「调过 fill」**证不了**「填的是哪个颜色」。
+      fills.push({ style: ctx.fillStyle });
+    },
     fillText: (text, x, y) => {
       calls.push({ name: 'fillText', args: [x, y], text });
     },
@@ -84,7 +97,7 @@ function createFakeContext(): {
     textAlign: 'start',
     textBaseline: 'alphabetic',
   };
-  return { ctx, calls };
+  return { ctx, calls, fills };
 }
 
 /** 造一个**关键点**。 */
@@ -309,6 +322,58 @@ describe('俯视队形图 · 越界信号（审计 BX5）', () => {
       viewport: VIEWPORT,
     });
     expect(report.outOfBoundsMemberIds).toEqual([]);
+  });
+});
+
+describe('俯视队形图 · 底色（审计 CB2 · P3）', () => {
+  it('给了 `background` → **先铺满整张画布**（不透明底 · 拒绝型）', () => {
+    const { ctx, calls, fills } = createFakeContext();
+    drawFormation(ctx, {
+      members: [],
+      rootTracks: [],
+      formationEvents: [],
+      time: 0,
+      presentation: PRESENTATION,
+      background: THEME_COLORS.paper.background,
+      viewport: VIEWPORT,
+    });
+    // ⚠️ **底色是**第一次**填充**（网格是描边 · 不算）。
+    expect(fills.length).toBeGreaterThanOrEqual(1);
+    expect(fills[0]?.style).toBe(THEME_COLORS.paper.background);
+    // ⚠️ **必须铺满整个视口**（少铺一块 → 边上留透明条 · 分享卡片上看得见）。
+    const firstFill = calls.findIndex((call) => call.name === 'fill');
+    expect(firstFill).toBeGreaterThan(-1);
+    const path = calls
+      .slice(0, firstFill + 1)
+      .filter((call) => call.name === 'moveTo' || call.name === 'lineTo')
+      .map((call) => [call.name, ...call.args]);
+    expect(path).toEqual([
+      ['moveTo', 0, 0],
+      ['lineTo', VIEWPORT.width, 0],
+      ['lineTo', VIEWPORT.width, VIEWPORT.height],
+      ['lineTo', 0, VIEWPORT.height],
+    ]);
+  });
+
+  it('**不给** `background` → **不铺底**（许可型 · 旧行为不变 · 别的消费者不受影响）', () => {
+    const { ctx, fills } = createFakeContext();
+    drawFormation(ctx, {
+      members: [],
+      rootTracks: [],
+      formationEvents: [],
+      time: 0,
+      presentation: PRESENTATION,
+      viewport: VIEWPORT,
+    });
+    expect(fills).toEqual([]);
+  });
+
+  it('共享层**不许写死色值**（底色**必须**由宿主注入 · R8）', () => {
+    const source = readFileSync(
+      new URL('../src/player/formation-view.ts', import.meta.url),
+      'utf8',
+    );
+    expect(source).not.toMatch(/#[0-9a-fA-F]{6}/);
   });
 });
 

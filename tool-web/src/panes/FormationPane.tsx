@@ -60,6 +60,8 @@ interface Props {
   readonly time: number;
   /** 呈现参数（**颜色 / 线宽 / 字号**全部来自它）。 */
   readonly presentation: FormationPresentation;
+  /** **底色**（**不透明** · 取自调色板 · 审计 **CB2 · P3** · 与导出端**同一份**）。 */
+  readonly background: string;
   /** **松手**时的提交回调（宿主去发请求）。 */
   readonly onCommit: (commit: FormationDragCommit) => void;
 }
@@ -120,6 +122,7 @@ export function FormationPane({
   formationEvents,
   time,
   presentation,
+  background,
   onCommit,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -162,15 +165,19 @@ export function FormationPane({
       formationEvents,
       time,
       presentation,
+      background,
       viewport: { width: CANVAS_SIZE, height: CANVAS_SIZE },
     });
+    // ⚠️ **画布自身的底色也跟主题**（审计 **CB2 · P3**）：首帧绘制前**不许**闪一下黑
+    //   → 颜色**取自同一份调色板**（**不在 CSS 里写死** · R8）。
+    canvas.style.background = background;
     // ⚠️ **越界信号**（审计 **BX5 · P3**）：夹到边缘的成员**必须被看见**。
     setOutOfBounds((current) =>
       current.join('\u0000') === report.outOfBoundsMemberIds.join('\u0000')
         ? current
         : report.outOfBoundsMemberIds,
     );
-  }, [members, rootTracks, formationEvents, time, presentation]);
+  }, [members, rootTracks, formationEvents, time, presentation, background]);
 
   useEffect(() => {
     paint();

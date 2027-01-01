@@ -116,7 +116,10 @@
   display: block;
   width: 320px;
   height: 320px;
-  background: #000;
+  /* ⚠️ **底色不在 CSS 里写死**（审计 **CB2 · P3** · R8）：队形图的底色由
+     **共享层的调色板**给出（`resolveFormationThemePresentation()`）→ 画布**自绘**不透明底
+     → 这里**不许**再写一个写死的黑底（那会让「纸底的图」先闪一下黑底 · 且**与主题分叉**）。 */
+  background: transparent;
   border-radius: 6px;
   touch-action: none;
 }

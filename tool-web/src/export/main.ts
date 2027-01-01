@@ -24,12 +24,12 @@ import {
   createPlayer,
   createViewState,
   drawFormation,
-  resolveFormationPresentation,
-  resolvePresentation,
   type FormationEvent,
   type FormationMember,
   type FormationRootTrack,
 } from '@material/material/player';
+
+import { resolveFormationThemePresentation } from '../editor/formationTheme';
 
 import { buildCoverCandidates, pickCoverFrame } from './cover-metrics';
 import { parseExportParams } from './params';
@@ -157,9 +157,12 @@ async function main(): Promise<void> {
   const fps = material.choreo.fps;
   const frameCount = material.choreo.frame_count;
   const formation = formationInputs(material);
-  // ⚠️ **呈现参数与工具台同一份推导**（`resolveFormationPresentation(resolvePresentation(...))`）
+  // ⚠️ **呈现参数与底色与工具台同一份推导**（`resolveFormationThemePresentation()`）
   // → 「同一函数、同一参数」→ 队形图**视觉一致**（R10 的第二个消费者）。
-  const formationPresentation = resolveFormationPresentation(resolvePresentation(viewState, 'high'));
+  // ⚠️ **底色不透明**（审计 **CB2 · P3**）：`formation.png` 原本**透明底**
+  //   → 落到白底上时近白前景**整体消失**（1.21:1 · 审计方实测）→ 现在**烤进**底色。
+  const formationTheme = resolveFormationThemePresentation();
+  const formationPresentation = formationTheme.presentation;
 
   // ⚠️ **封面帧**（§11.4）：point part 区间里挑一帧；**没有** point part → 全曲挑。
   const pointPart = readPointPart(material);
@@ -198,6 +201,7 @@ async function main(): Promise<void> {
         formationEvents: formation.formationEvents,
         time,
         presentation: formationPresentation,
+        background: formationTheme.background,
         viewport: { width: FORMATION_SIZE, height: FORMATION_SIZE },
       });
       return target.toDataURL('image/png');

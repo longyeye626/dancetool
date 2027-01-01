@@ -12,9 +12,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Material, Vec3 } from '@material/material/core/model';
 import {
-  createViewState,
-  resolveFormationPresentation,
-  resolvePresentation,
   type FormationKeyPoint,
   type FormationMember,
   type FormationRootTrack,
@@ -29,6 +26,7 @@ import {
   patchMaterialMemberFacing,
   patchMaterialMemberRoot,
 } from '../api/client';
+import { resolveFormationThemePresentation } from '../editor/formationTheme';
 import { memberLabel, memberLabelMap } from '../editor/member-labels';
 import {
   buildCandidateDecision,
@@ -187,11 +185,9 @@ export function EditorView({ materialId, onClose }: Props) {
     Record<string, readonly FormationKeyPoint[]>
   >({});
 
-  /** **队形图的呈现参数**（颜色 / 线宽 / 字号**全部**来自共享层的解析结果）。 */
-  const formationPresentation = useMemo(
-    () => resolveFormationPresentation(resolvePresentation(createViewState({}), 'high')),
-    [],
-  );
+  // ⚠️ **呈现参数与底色与导出端同一份推导**（审计 **CB2 · P3** · R10）
+  //   → 工具端队形图与导出的 `formation.png` **同一套颜色 + 同一块底色** → 两边**不会分叉**。
+  const formationTheme = useMemo(() => resolveFormationThemePresentation(), []);
 
   /** **队形图的成员**（身份来自包内 `choreo.tracks[]`）。 */
   const formationMembers = useMemo<readonly FormationMember[]>(() => {
@@ -557,7 +553,8 @@ export function EditorView({ materialId, onClose }: Props) {
             rootTracks={formationRootTracks}
             formationEvents={formationEvents}
             time={playheadTime}
-            presentation={formationPresentation}
+            presentation={formationTheme.presentation}
+            background={formationTheme.background}
             onCommit={onFormationCommit}
           />
         </div>

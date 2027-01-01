@@ -143,6 +143,18 @@ export interface FormationViewOptions {
   readonly time: number;
   /** 呈现参数（**颜色 / 线宽 / 字号**全部来自它）。 */
   readonly presentation: FormationPresentation;
+  /**
+   * **底色**（**可选** · **宿主注入** · 共享层**不许写死**）。
+   *
+   * ⚠️ **为什么要有它**（审计 **CB2 · P3**）：`formation.png` 原本是**透明底**
+   *   → 消费端把它放到**白底**上 → 深色主题的**近白前景**（`figure` 色）对白底只有 **1.21:1**
+   *   → **人偶与成员名整体消失**（且**不报错**）。
+   * → 现在由**宿主**把底色注入进来（**取自 `resolvePresentation` 的调色板** · R8）
+   *   → 画布**不透明** → 分享卡片上**看得见**。
+   *
+   * ⚠️ **不给就不填**（**保持旧行为**）：别的消费者（产品端分享卡片自己合成底色）不受影响。
+   */
+  readonly background?: string;
   /** 画布尺寸（**像素**）；缺省 = 从 `ctx.canvas` 读。 */
   readonly viewport?: { readonly width: number; readonly height: number };
   /** 舞台范围（**米**）；缺省 = 契约值。 */
@@ -369,6 +381,35 @@ function resolveViewport(
 }
 
 /**
+ * 画**底色**（**不透明** · 整张画布）。
+ *
+ * ⚠️ **为什么用路径而不是 `fillRect`**：本文件的画布上下文是**结构化的最小面**
+ *   （本仓**没有 jsdom** → 单测拿不出真的 `CanvasRenderingContext2D`）
+ *   → `fillRect` **不在**那个最小面里 → 用**已有的**路径接口（`beginPath/moveTo/lineTo/closePath/fill`）
+ *   → 真 ctx 与假 ctx **都能画**（不需要给最小面加方法）。
+ *
+ * @param ctx 画布上下文
+ * @param width 画布宽度（**像素**）
+ * @param height 画布高度（**像素**）
+ * @param background 底色（**由宿主注入** · 共享层**不写死**）
+ */
+function drawFormationBackground(
+  ctx: FormationCanvasContext,
+  width: number,
+  height: number,
+  background: string,
+): void {
+  ctx.fillStyle = background;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(width, 0);
+  ctx.lineTo(width, height);
+  ctx.lineTo(0, height);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/**
  * 画**舞台平面网格**（**淡**）。
  *
  * @param ctx 画布上下文
@@ -580,6 +621,10 @@ export function drawFormation(
   const mapHeight = Math.max(0, viewport.height - bandHeight);
 
   ctx.save();
+  // ⚠️ **底色先铺**（审计 **CB2 · P3**）：宿主给了底色 → **不透明** → 分享卡片上看得见。
+  if (options.background !== undefined) {
+    drawFormationBackground(ctx, viewport.width, viewport.height, options.background);
+  }
   drawStageGrid(ctx, bounds, viewport.width, mapHeight, presentation);
   const outOfBoundsMemberIds: string[] = [];
   for (const member of options.members) {
