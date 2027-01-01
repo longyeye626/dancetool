@@ -111,8 +111,11 @@ export function useEditorSession(
     //   → **人偶面板一片空白**（DOM 里连 canvas 都没有）**而且不报错**。
     //   ⚠️ 渲染页（harness/main.ts）与导出页（export/main.ts）都调了 → **只有编辑台漏了**。
     //   → 这里调一次：canvas **挂进容器** + 渲染器建起来 → 后面 renderAt 才真的出画。
+    // ⚠️ **画布引用要留着**（审计 **CB7 · P1**）：会话重建时**必须**把它从容器里摘掉
+    //   → 否则容器里**越积越多**张画布 → 人偶面板越来越高 → 页面越来越长。
+    let playerCanvas: HTMLCanvasElement | undefined;
     try {
-      createdPlayer.getCanvas();
+      playerCanvas = createdPlayer.getCanvas();
     } catch (cause) {
       // ⚠️ **不静默降级**（共享层故意抛 webgl-unavailable，而不是给一个空画布）
       //   → 这里**如实汇报**：素材包与时间轴**仍可用**（只是出不了画）。
@@ -123,8 +126,19 @@ export function useEditorSession(
     // ⚠️ **容器尺寸变了要跟上**（审计 **CB3 · P3**）：「单屏显示 1 / 2 / 3」会改布局
     //   → 容器尺寸变、画布尺寸不变 → 人偶被拉伸 / 留白。
     //   → ResizeObserver 盯着容器 → player.resize()（**共享层**按容器尺寸重设渲染尺寸）。
+    // ⚠️ **尺寸没变就不重画**（审计 **CB8 · P1**）：`resize()` 会改画布的尺寸
+    //   → 若画布的尺寸**又影响**容器尺寸 → `ResizeObserver` 再次触发 → **无限撑高**
+    //   （实测：260 → 22100 → 29900 px → 页面彻底不可用）。
+    //   → 双重保险：① 尺寸没变直接返回；② 画布**绝对定位**（CSS）→ 不参与容器高度。
+    let lastWidth = 0;
+    let lastHeight = 0;
     const resizeObserver = new ResizeObserver(() => {
-      if (container.clientWidth <= 0 || container.clientHeight <= 0) return;
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      if (width <= 0 || height <= 0) return;
+      if (width === lastWidth && height === lastHeight) return;
+      lastWidth = width;
+      lastHeight = height;
       createdPlayer.resize();
       createdPlayer.renderAt(createdTransport.time);
     });
@@ -163,6 +177,13 @@ export function useEditorSession(
       unsubscribePlay();
       unsubscribePause();
       store.detach();
+      // ⚠️ **旧画布必须摘掉 + 播放器必须释放**（审计 **CB7 · P1**）：
+      //   会话的生命周期 = 素材 + 容器 → 素材一换（候选写回后必然重载）→ **会话重建**
+      //   → 旧画布若还挂在容器里 → **画布一张张叠起来** → 人偶面板越来越高
+      //   → 页面被撑到几万像素 → **剩下的候选按钮被推到屏幕外 → 人根本点不到**。
+      //   ⚠️ 共享层的 `dispose()` 只丢引用、**不摘 DOM 节点** → 这里**必须自己摘**。
+      createdPlayer.dispose();
+      playerCanvas?.remove();
     };
   }, [material, container, store]);
 

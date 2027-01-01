@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 const TOOL_WEB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_ROOT = resolve(TOOL_WEB_ROOT, 'src');
 const SESSION_TS = resolve(SRC_ROOT, 'editor', 'use-editor-session.ts');
+const EDITOR_CSS = resolve(TOOL_WEB_ROOT, 'src', 'app', 'editor.css');
 
 /**
  * **剥掉注释**（只看真代码）。
@@ -78,5 +79,27 @@ describe('编辑台的人偶画布（审计 CB1 · P1）', () => {
 
   it('画布**必须**按容器尺寸自适应（容器变了、画布不变 = 人偶被拉伸）', () => {
     expect(code, '编辑台必须按容器尺寸自适应').toMatch(/ResizeObserver|resize\(\)/);
+  });
+});
+
+describe('画布的生命周期（审计 CB7 · P1 · 画布泄漏 / CB8 · P1 · 无限撑高）', () => {
+  const code = codeOnly(readFileSync(SESSION_TS, 'utf8'));
+  const css = readFileSync(EDITOR_CSS, 'utf8');
+
+  it('会话重建时**必须**摘掉旧画布 + 释放播放器（不摘 = 画布越积越多）', () => {
+    expect(code, '清理时必须摘掉画布').toMatch(/\.remove\(\)/);
+    expect(code, '清理时必须释放播放器').toContain('dispose()');
+  });
+
+  it('画布**不许**参与容器高度（否则 resize → 容器变高 → 无限撑高）', () => {
+    const rule = css.match(/\.pane__stage > canvas\s*\{[^}]*\}/);
+    expect(rule, '人偶画布必须有专门的 CSS 规则').not.toBeNull();
+    expect(rule?.[0], '画布必须绝对定位（不参与容器高度）').toContain('position: absolute');
+  });
+
+  it('ResizeObserver 的回调**必须**在尺寸没变时直接返回（不许每次都 resize）', () => {
+    const observer = code.match(/new ResizeObserver\(\(\) => \{[\s\S]*?\}\);/);
+    expect(observer, '必须有 ResizeObserver').not.toBeNull();
+    expect(observer?.[0], '尺寸没变就不许重画').toMatch(/width === lastWidth && height === lastHeight/);
   });
 });
