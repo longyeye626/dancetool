@@ -158,27 +158,114 @@ def test_the_worker_never_claims_the_export_endpoint_is_unimplemented() -> None:
         )
 
 
+def _stages_source() -> str:
+    """读 `worker/stages.py` 的源码。
+
+    :returns: 源码文本
+    """
+    return (REPO_ROOT / "services" / "tool-worker" / "src" / "tool_worker" / "stages.py").read_text(
+        encoding="utf-8"
+    )
+
+
+def _export_table_row(source: str) -> tuple[int, str] | None:
+    """**阶段表里 `export` 那一行**（`reviewed` → `exported`）。
+
+    ⚠️ **判据锚在这一行**（审计 **CF4 · P3**）：原来的判据是「**任意**含 `T27` 的行
+      都不许出现『未实现』」→ 将来正当写「**T28** 的处理器**未实现**」会**假红**。
+
+    :param source: `stages.py` 的源码
+    :returns: `(行号, 那一行)`（`None` = 表里**没有**这一行 → 守门**失效**）
+    """
+    for number, line in enumerate(source.splitlines(), start=1):
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if not cells or cells[0] != "`export`":
+            continue
+        if "`reviewed`" in line and "`exported`" in line:
+            return number, line
+    return None
+
+
+def _export_row_unimplemented_claim(source: str) -> int | None:
+    """**导轨那一行**里「未实现」的所在行号（`None` = 没有）。
+
+    :param source: `stages.py` 的源码
+    :returns: 行号（那一行没说「未实现」则 `None`）
+    """
+    row = _export_table_row(source)
+    if row is None:
+        return None
+    number, line = row
+    return number if "未实现" in line else None
+
+
 def test_the_worker_never_claims_the_export_handler_is_unimplemented() -> None:
-    """**worker 的注释不许说「导出处理器未实现」**（审计 **CC4 · P3**）。
+    """**worker 的阶段表不许说「导出处理器未实现」**（审计 **CC4 / CF4 · P3**）。
 
     ⚠️ **病灶**：`stages.py` 的模块 docstring **表格**里那行写着
     「T27 · 本棒**未实现**」，而**同一文件下方**的正文已经写着「已实现」
     → **同一文件自相矛盾** → 下一棒读这份表会得到「导出处理器还没做」的错误印象
     → 正是 **CA4** 要清的那类**旧口径**。
 
-    ⚠️ **反例**：把那一行改回「T27 · 本棒未实现」→ 本用例**红**。
+    ⚠️ **判据锚在「那张表的 `export` 那一行」**（审计 **CF4 · P3** 的缝）：
+      「**任意**含 `T27` 的行都不许出现『未实现』」**过宽** → 将来正当写
+      「**T28** 的处理器**未实现**」会**假红** → 判据必须**收窄到那一行**。
+
+    ⚠️ **反例**：把那一行改回「T27 · 本棒未实现」→ 本用例**红**（见下面的自证用例）。
     """
-    source = (
-        REPO_ROOT / "services" / "tool-worker" / "src" / "tool_worker" / "stages.py"
-    ).read_text(encoding="utf-8")
-    for number, line in enumerate(source.splitlines(), start=1):
-        if "T27" not in line:
-            continue
-        assert "未实现" not in line, (
-            f"worker/stages.py 第 {number} 行说导出处理器「未实现」—— "
-            "审计 CC4：处理器**已于 2026-12-30 落地**（T27）→ "
-            "同一文件里「表格说未实现 / 正文说已实现」= **自相矛盾**"
-        )
+    source = _stages_source()
+    row = _export_table_row(source)
+    assert row is not None, (
+        "worker/stages.py 的阶段表里**必须还有** `export` 那一行 —— "
+        "守门判据锚在那一行上（审计 CF4），行没了 = 守门**失效**"
+    )
+    number, line = row
+    assert "未实现" not in line, (
+        f"worker/stages.py 第 {number} 行说导出处理器「未实现」—— "
+        "审计 CC4：处理器**已实现**（T27）→ "
+        "同一文件里「表格说未实现 / 正文说已实现」= **自相矛盾**"
+    )
+
+
+def test_the_export_handler_guard_would_fail_on_the_old_wording() -> None:
+    """**自证 ①**：把那一行改回旧口径 → 守门**必须**判红（审计 **CF4 · P3**）。
+
+    ⚠️ **为什么要有这一条**：守门「有牙」不是靠**相信**，而是靠**变异实测**
+      （审计 **B4** 的做法）→ 这里把**真实文件内容**在**内存里**改回旧口径
+      → 断言判据**抓得到** → 守门**有牙**。
+
+    ⚠️ **不许**改真树（审计纪律：**变异只在副本 / 内存里**做）。
+    """
+    source = _stages_source()
+    marker = "✅ **已实现**"
+    assert source.count(marker) == 1, (
+        f"阶段表那一行的措辞变了（`{marker}` 出现 {source.count(marker)} 次）—— 自证失效"
+    )
+    mutated = source.replace(marker, "本棒**未实现**")
+    assert _export_row_unimplemented_claim(mutated) is not None, (
+        "把导轨那一行改回「未实现」→ 守门**必须**判红（审计 CF4）—— 现在它**没**判红 = 守门**没牙**"
+    )
+
+
+def test_the_export_handler_guard_does_not_flag_other_lines() -> None:
+    """**自证 ②**：别处正当写「处理器未实现」→ 守门**不许**红（审计 **CF4 · P3**）。
+
+    ⚠️ **这就是审计方指的那条缝**：原来的判据扫「**任意**含 `T27` 的行」
+      → 将来在正文里正当写「**T28** 的处理器**未实现**」→ **假红**
+      → 守门必须**只**看阶段表里 `export` 那一行。
+    """
+    source = _stages_source()
+    original = "⚠️ **导出的「处理器」已实现**（**T27** · 实施计划 §11）"
+    assert original in source, "正文那一段措辞变了 —— 自证失效"
+    mutated = source.replace(
+        original,
+        "⚠️ **导出的「处理器」未实现**（**T28** · 下一棒才做）",
+    )
+    assert _export_row_unimplemented_claim(mutated) is None, (
+        "正文里正当写「未实现」→ 守门**不许**红（审计 CF4）—— 现在它**红**了 = 判据**过宽**"
+    )
 
 
 def test_the_scheme_section_5_4_matches_the_wired_assembly_facts() -> None:
