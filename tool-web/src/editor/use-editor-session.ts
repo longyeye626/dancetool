@@ -26,6 +26,16 @@ import {
 export type { EditorSession } from './editor-session-store';
 
 /**
+ * **把异常变成一句话**（给界面看）。
+ *
+ * @param cause 异常
+ * @returns 一句话
+ */
+function describeCause(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
  * 建（并维护）编辑台会话。
  *
  * ⚠️ **会话的生命周期 = 素材 + 画布容器**：两者任一换掉 → **重建**（旧的停掉）
@@ -42,6 +52,7 @@ export function useEditorSession(
   material: Material | null,
   container: HTMLElement | null,
   onJointMoved?: (memberId: string, frame: number, joint: number, position: Vec3) => void,
+  onError?: (message: string) => void,
 ): EditorSession | null {
   // ⚠️ **载体只建一次**（`useRef` 持有）→ 会话对象**跨帧同一份**。
   const storeRef = useRef<EditorSessionStore | null>(null);
@@ -52,6 +63,11 @@ export function useEditorSession(
   useEffect(() => {
     onJointMovedRef.current = onJointMoved;
   }, [onJointMoved]);
+  // ⚠️ **错误汇报也进 ref**（同一条理由：回调身份变化**不许**让会话重建）。
+  const onErrorRef = useRef(onError);
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
   // ⚠️ **这个 state 只用来触发重渲染**（值本身不用）→ 会话里的值变了 → 界面重画。
   const [, rerender] = useState(0);
 
@@ -89,6 +105,30 @@ export function useEditorSession(
       view: { camera: 'front', aspect: 'auto', framing: 'auto' },
       ...(jointOverlay === undefined ? {} : { overlays: [jointOverlay] }),
     });
+    // ⚠️⚠️ **必须先拿一次 canvas**（审计 **CB1 · P1** · 主会话人眼 + DOM 取证）：
+    //   「getCanvas」是**唯一**创建 canvas 与 WebGL 渲染器的地方（**懒创建** · player.ts）
+    //   → 不调它 → renderAt 里「渲染器存在时才算画」**永远不成立**
+    //   → **人偶面板一片空白**（DOM 里连 canvas 都没有）**而且不报错**。
+    //   ⚠️ 渲染页（harness/main.ts）与导出页（export/main.ts）都调了 → **只有编辑台漏了**。
+    //   → 这里调一次：canvas **挂进容器** + 渲染器建起来 → 后面 renderAt 才真的出画。
+    try {
+      createdPlayer.getCanvas();
+    } catch (cause) {
+      // ⚠️ **不静默降级**（共享层故意抛 webgl-unavailable，而不是给一个空画布）
+      //   → 这里**如实汇报**：素材包与时间轴**仍可用**（只是出不了画）。
+      onErrorRef.current?.(
+        '人偶出画不可用（' + describeCause(cause) + '）—— 素材包与时间轴照常可用。',
+      );
+    }
+    // ⚠️ **容器尺寸变了要跟上**（审计 **CB3 · P3**）：「单屏显示 1 / 2 / 3」会改布局
+    //   → 容器尺寸变、画布尺寸不变 → 人偶被拉伸 / 留白。
+    //   → ResizeObserver 盯着容器 → player.resize()（**共享层**按容器尺寸重设渲染尺寸）。
+    const resizeObserver = new ResizeObserver(() => {
+      if (container.clientWidth <= 0 || container.clientHeight <= 0) return;
+      createdPlayer.resize();
+      createdPlayer.renderAt(createdTransport.time);
+    });
+    resizeObserver.observe(container);
     // ⚠️ **先出一帧**（否则画布在第一帧之前是空的 → 截图 / 观感都像「坏了」）。
     createdPlayer.renderAt(createdTransport.time);
     store.attach(createdTransport, createdPlayer, material.choreo.frame_count);
@@ -119,6 +159,7 @@ export function useEditorSession(
 
     return () => {
       clock.stop();
+      resizeObserver.disconnect();
       unsubscribePlay();
       unsubscribePause();
       store.detach();

@@ -26401,3 +26401,69 @@ services/tool-worker/src/tool_worker/handlers.py:473:        "kind": "ugc" if ve
   附录 B / 机器可读未关闭清单）与 `README.md`（§11 的现状段）；
 - **只 commit、未 push**（推送由项目作者做 —— `AGENTS.md` §7.2「发布前必须人工确认」）；
 - **探针与临时脚本都在 `workspace/`**（已 gitignore）→ **不进版本库**。
+## 7CJ 实施方**闭环台账**（CB1 ~ CB6 整改批次 · **编辑台的 3D 人偶「从未出画」** · 2027-01-02）
+
+⚠️ **本段是「实施方自报」**（**不是审计方的复审结论**）→ 审计方**不采信**本段的自检结论，
+**须自行实测**（自建探针 / 自建变异）后另出结论。
+
+⚠️ **本批与审计轮次无关**：缺陷由**主会话第一次用真人眼看工具端界面时发现**（此前「前端界面未在浏览器人工看过」长期挂着）。
+
+| 任务号 | 级别 | 落点 | 判据（**分型**） | 实测 |
+|---|---|---|---|---|
+| **CB1** | **P1** | `tool-web/src/editor/use-editor-session.ts`（`getCanvas()` · `ResizeObserver` · `onError`）· `tool-web/src/views/EditorView.tsx`（接线 `setError`）· `tool-web/src/app/editor.css`（`.pane__stage > canvas { display: block; }`） | **拒绝型**（宿主建了播放器**不许**不调 `getCanvas()` —— 不调 = **人偶永远不出画且不报错**）· **公式型**（`getCanvas()` 必须**在第一次 `renderAt` 之前**）· **许可型**（**凡** `tool-web/src/**` 里调 `createPlayer(` 的文件**都必须**调 `getCanvas(` · **逐文件**通用守卫） | `tool-web/test/editor-player-canvas.test.ts`（**4 例**）**全过**；**对照探针**（Playwright **拦截模块请求**注入一行 → 人偶立刻出现 · **零仓库改动**）；修后**真浏览器**：画布 590×260 **稳定 8 秒不增长**、单屏切换**跟着变 284×260**、页面错误 **0** |
+| **CB3** | P3 | 同上（`ResizeObserver` + `player.resize()`） | **许可型**（画布**必须**按容器尺寸自适应 —— 容器变了画布不变 = 人偶被拉伸） | 同上 |
+| **CB2** | **P2** | **未清**（共享层 `drawFormation` **本批未改**） | **公式型**（`formation.png` **97.1%** 像素 alpha = 0 · 前景 `figure=#e8eaed` 近白 → **白底不可读**） | 归 **T28** 的**合成底色**（与 **ZBN.5** 同一登记） |
+| **CB4** | P3 | **未清** | **拒绝型**（「单屏显示」**必须**是真单屏 —— 三列固定 + `display:none` → 面板只占 1/3） | 下一批 |
+| **CB5** | P3 | **未清** | **拒绝型**（成员命名**必须**只有一处口径 —— 队形图用 `member_id`、工具条用「成员A/B/C」） | 下一批 |
+| **CB6** | P3 | **未清** | **拒绝型**（队形图画布**不许**固定 320×320 → 面板列宽 ~284px → **横向溢出**） | 下一批 |
+
+⚠️ **如实登记（本批没做 / 没验）**：**真实素材未跑**（本机**无 MediaPipe 权重**）· **关节手柄拖动 / 候选三动作**未逐项人眼试 ·
+**像素级 parity 未做** · 门禁 ② / ③ 仍跳过 → 逐条见 **附录 ZBP.5**。
+
+## 附录 ZBP：**实施方执行记录**（CB1 ~ CB6 整改批次 · **编辑台的 3D 人偶「从未出画」** · 2027-01-02）
+
+### ZBP.1 落点清单（逐条 · `file:line`）
+
+- `tool-web/src/editor/use-editor-session.ts` —— **`getCanvas()`**（画布与渲染器**懒创建**的唯一入口）· **`ResizeObserver`**（容器尺寸 → `player.resize()` → 重出画）· **`onError`**（拿不到 WebGL **如实报错**，不静默降级）· 清理时 `resizeObserver.disconnect()`；
+- `tool-web/src/views/EditorView.tsx` —— `useEditorSession(..., setError)`（**出画失败在界面上看得见**）；
+- `tool-web/src/app/editor.css` —— `.pane__stage > canvas { display: block; }`（**防无限长高**）；
+- `tool-web/test/editor-player-canvas.test.ts`（**新** · **4 例**）—— 源码级通用守卫；
+- `scripts/gate-baseline.json` —— `tool-web` **24 → 25** 文件 / **260 → 264** 例（**逐字节定点替换 + 往返比对**）。
+
+### ZBP.2 验收实测数字（本批 · **亲自跑**）
+
+| 项 | 数字 |
+|---|---|
+| 门禁 `node scripts/check.mjs` | **21 通过 / 2 跳过 / 0 失败**（EXIT 0） |
+| `tool-web` 测试 | **25 文件 / 264 例**（全过） |
+| `tsc --noEmit -p tool-web/tsconfig.json` | **EXIT 0** |
+| 对照探针（改前） | `.pane__stage` 子节点 **0** · canvas **无** · 页面错误 **0** |
+| 对照探针（注入一行后） | 子节点 **1** · canvas **590×260** · 页面错误 **0** · **人偶出现** |
+| 修后稳定性 | 画布 **590×260** 在 **8 秒内零增长**（**无无限长高**） |
+| 修后自适应 | 「单屏显示 2」→ 容器 284×260 → **画布 284×260** |
+
+### ZBP.3 对照探针（**零仓库改动** · 注入 → 变好 → 不落盘）
+
+- 手法：**Playwright `page.route` 拦截模块请求** → 在浏览器里给 `use-editor-session.ts` 注入 `createdPlayer.getCanvas();` → **仓库文件一个字节都没动**；
+- 作用：**把「根因是不是这一行」从「读代码觉得是」变成「注入后现象立刻消失」**；
+- 产出：`workspace/ui_check/`（`04-editor-baseline.png` / `03-editor-fixed.png` / `05-editor-fixed-real.png` · **已 gitignore**）。
+
+### ZBP.4 字节级校验（`AUDIT.md` 只追加）
+
+- 追加前：字节数与 sha256 记于下条命令输出 · **U+FFFD 计数 = 2**（基线既有 · **不许修**）；
+- 追加后实测：**旧内容逐字节仍是前缀** · **全 CRLF** · **U+FFFD 计数仍 = 2**（**没有新增**）→ 本文件**只追加**、旧段落**一字未改**。
+
+### ZBP.5 未做 / 未验（如实登记 · 不装作验过）
+
+- **真实素材端到端未跑**（本机**无 MediaPipe 权重**）→ 界面只在**自造素材**上人眼确认过；
+- **关节手柄拖动 / 候选抽屉三动作**未逐项人眼试；
+- **像素级 parity**（导出画面 vs 编辑台实时播放）**未做**；
+- **CB2**（队形图 PNG 背景透明 → 白底不可读）**本批未清** → 归 **T28**；
+- 门禁 ② / ③ 仍跳过（产品端尚未实现）→ **跨宿主 parity 与线上渲染器校验未验**。
+
+### ZBP.6 交付纪律
+
+- **数据契约零变化**：`schema/material.schema.json` **未动** · `packages/material/src/core/**` **一行未改** · `packages/material/src/player/**` **一行未改** · `packages/material/fixtures/**` **未动** · `schema_version` **仍为 1** · **未新增依赖**（`uv.lock` / `pnpm-lock.yaml` **未动**）；
+- `AGENTS.md` **一行未改**（本棒**不触红线、不触 §3 数据契约** → `AGENTS.md` §11 的第 2 步**不触发**）；
+- **规格顺序**：本棒**未改规格** → `实施方案.md` **未动**；同批同步了 `后台工具实施计划.md`（**§7.14** + 头部本批横幅）与本文件（**§7CJ / 附录 ZBP**）；
+- 探针与临时脚本都在 `workspace/`（已 gitignore）→ **不进版本库**。

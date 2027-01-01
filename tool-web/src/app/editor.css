@@ -79,6 +79,13 @@
   overflow: hidden;
 }
 
+/* ⚠️ 人偶画布（**共享层挂进来的** · 审计 CB1）：display: block ——
+   canvas 默认是行内元素 → 基线间隙让容器高 4px → ResizeObserver → 再放大
+   → **无限长高**。 */
+.pane__stage > canvas {
+  display: block;
+}
+
 .formation__axes {
   display: flex;
   gap: 8px;

@@ -161,7 +161,8 @@ export function EditorView({ materialId, onClose }: Props) {
     [motion],
   );
 
-  const session = useEditorSession(material, container, onJointMoved);
+  // ⚠️ **出画失败要如实汇报**（审计 CB1 · P1）：共享层故意抛错而不是静默给空画布。
+  const session = useEditorSession(material, container, onJointMoved, setError);
   // ⚠️ **当前帧号**读会话的**取值器**（会话**身份**跨帧不变 · 审计 BO6）
   // → 值照样每帧更新，但**不**让依赖 session 的 memo 每帧失效。
   const currentFrame = session?.frame ?? 0;
