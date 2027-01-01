@@ -151,6 +151,16 @@ class CandidateOut(BaseModel):
     decided_at: str | None = None
     elapsed_ms: int | None = None
     written: bool | None = None
+    # ⚠️ **留痕的四个字段**（审计 **CE1 · P2** / **CD5 · P2**）：
+    #   · `edits` = **人工改稿**（**人工备注**在里面）
+    #   · `original_start` / `original_end` = **改前**的区间（秒）
+    #   · `note` = **说明**（写进了哪里 / **为什么没写**）
+    # ⚠️ **不许省**：FastAPI 的 `response_model` 会**丢掉模型里没有的字段**
+    #   → 只在 `candidates.py` 里多投影几个键 → **读接口照样没有**（静默失效）。
+    edits: dict[str, Any] | None = None
+    original_start: float | None = None
+    original_end: float | None = None
+    note: str | None = None
 
 
 class CandidateListOut(BaseModel):

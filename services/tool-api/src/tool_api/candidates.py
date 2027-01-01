@@ -243,8 +243,28 @@ def read_store(workspace_root: Path, material_id: str) -> dict[str, Any]:
     return store
 
 
+def _as_float(value: Any) -> float | None:
+    """把一个值收成 **float**（**不是**数字就当「没有」）。
+
+    ⚠️ **为什么单独抽一个函数**：读侧**不许**把「字段缺失」与「字段是 0」混成一样
+    → 布尔值也不算数（`bool` 是 `int` 的子类）。
+
+    :param value: 原值
+    :returns: 数值 / `None`
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
 def _record_view(record: Mapping[str, Any], *, decision: str | None = None) -> dict[str, Any]:
     """把一条候选记录**整成界面用的形状**（**id 派生** · 标签从取值机取）。
+
+    ⚠️ **留痕的字段不许在这里被丢掉**（审计 **CE1 · P2**）：原先这里**只投影十个字段**
+    → `edits`（**人工备注**在里面）· `original_start` · `original_end` **全被静默丢掉**
+    → 落盘里有 → **读接口里没有** → 界面上「已处理」那条**看不到人工备注**
+    → 「改了什么」**事后查不出来**（且**不报错**）。
+    → 现在**四个字段都带上**（**缺省不崩** · 老素材缺这些字段 → 读侧照常返回 `null`）。
 
     :param record: 候选记录
     :param decision: 决策（`accept` / `accept_edited` / `reject`；待处理 = `None`）
@@ -253,6 +273,8 @@ def _record_view(record: Mapping[str, Any], *, decision: str | None = None) -> d
     labels = dict(candidate_kinds())
     kind = str(record.get("kind", ""))
     detail = record.get("detail")
+    edits = record.get("edits")
+    note = record.get("note")
     return {
         "id": candidate_id(record),
         "kind": kind,
@@ -265,6 +287,11 @@ def _record_view(record: Mapping[str, Any], *, decision: str | None = None) -> d
         "decided_at": record.get("decided_at"),
         "elapsed_ms": record.get("elapsed_ms"),
         "written": record.get("written"),
+        # ⚠️ **下面四个字段 = 留痕的「改了什么 / 为什么」**（审计 **CE1 · P2** / **CD5 · P2**）
+        "edits": dict(edits) if isinstance(edits, Mapping) else None,
+        "original_start": _as_float(record.get("original_start")),
+        "original_end": _as_float(record.get("original_end")),
+        "note": note if isinstance(note, str) else None,
     }
 
 
@@ -773,12 +800,15 @@ def decide_candidate(
             _READ_BEFORE_WRITE_HOOK()
 
         if decision == DECISION_REJECT:
+            reject_note = "拒绝 → 记进 rejected 列表（**不许**下次又冒出来）"
             decided = {
                 **record,
                 "decision": DECISION_REJECT,
                 "decided_at": now,
                 "elapsed_ms": elapsed_ms,
                 "written": False,
+                # ⚠️ **说明也要落进留痕**（审计 **CD5 · P2**）：留痕里查得到「为什么」
+                "note": reject_note,
             }
             store["candidates"] = pending
             store["rejected"] = [*store["rejected"], decided]
@@ -792,7 +822,7 @@ def decide_candidate(
                 "package_updated": False,
                 "decided_at": now,
                 "elapsed_ms": elapsed_ms,
-                "note": "拒绝 → 记进 rejected 列表（**不许**下次又冒出来）",
+                "note": reject_note,
             }
 
         package = _package_bytes(workspace_root, material_id)
@@ -825,6 +855,12 @@ def decide_candidate(
             "original_start": record.get("start"),
             "original_end": record.get("end"),
             "edits": dict(payload_edits),
+            # ⚠️⚠️ **说明必须落进留痕**（审计 **CD5 · P2**）：
+            #   「接受但没写回」时后端**已经**给了 `note`（为什么没写进包）
+            #   → 但**留痕里没有** → 事后查这条决策**只看到「已处理」**
+            #   → 「为什么没写」**查不出来**（且**不报错**）。
+            #   → 现在留痕与响应**带同一句说明**（读侧照原样投影出去）。
+            "note": note,
         }
         store["candidates"] = pending
         store["accepted"] = [*store["accepted"], decided]

@@ -13,6 +13,9 @@
  *   （与 `timeline-edit.ts` / `motion-edit.ts` 同款口径）。
  */
 
+// ⚠️ **类型来源唯一**（前端来源类型去重）→ 留痕的「人工改稿」形状只在 `api/client.ts` 定义。
+import type { CandidateRecordEdits } from '../api/client';
+
 /** **候选**的一类（**编译期**联合类型 · **运行期**取值机从后端取）。 */
 export type CandidateKind =
   | 'eight_count'
@@ -68,6 +71,23 @@ export interface RawCandidate {
   readonly elapsed_ms?: number | null;
   /** 这次决策**有没有写包**（待处理 = `null`）。 */
   readonly written?: boolean | null;
+  /**
+   * **人工改稿**（后端留痕里的那一份 · 审计 **CE1 · P2**）。
+   *
+   * ⚠️ **缺省不崩**：老素材的留痕里**没有**它 → `null` → 界面上不显示。
+   */
+  readonly edits?: CandidateRecordEdits | null;
+  /** **改前**的起始（**秒** · 老素材没有 → `null`）。 */
+  readonly original_start?: number | null;
+  /** **改前**的结束（**秒** · 老素材没有 → `null`）。 */
+  readonly original_end?: number | null;
+  /**
+   * **说明**（写进了哪里 / **为什么没写** · 审计 **CD5 · P2**）。
+   *
+   * ⚠️ **`written === false` 时这一句是唯一的解释** → 界面**必须**显示它
+   *   （否则「接受却没写进包」→ 用户以为改好了 → **且不报错**）。
+   */
+  readonly note?: string | null;
 }
 
 /** 一条候选（**界面用的形状** · 类别**已收窄**）。 */
@@ -145,6 +165,24 @@ export interface DecidedCandidate extends Candidate {
   readonly elapsedMs: number | null;
   /** 这次决策**有没有写包**（`null` = 不知道）。 */
   readonly written: boolean | null;
+  /**
+   * **人工备注**（人在「改后接受」里填的那句 · 没有就 `null`）。
+   *
+   * ⚠️ **为什么要有它**（审计 **CE1 · P2**）：人工备注**只存在于后端留痕里**
+   *   → 读侧原先**把它丢了** → 界面上「已处理」那条**看不到人写了什么**
+   *   → 「改了什么」**事后查不出来**（且**不报错**）。
+   */
+  readonly humanNote: string | null;
+  /** **改前**的起始（**秒** · 没有就 `null`）。 */
+  readonly originalStart: number | null;
+  /** **改前**的结束（**秒** · 没有就 `null`）。 */
+  readonly originalEnd: number | null;
+  /**
+   * **说明**（写进了哪里 / **为什么没写** · 没有就 `null`）。
+   *
+   * ⚠️ **`written === false` 时这是唯一的解释**（审计 **CD5 · P2**）。
+   */
+  readonly writeNote: string | null;
 }
 
 /** {@link collectDecidedCandidates} 的结果（**已处理**的那两段）。 */
@@ -219,6 +257,56 @@ export function describeDecision(candidate: DecidedCandidate): string {
 }
 
 /**
+ * **说一句「这条改了些什么 / 为什么没写进包」**（**纯函数** · 界面上那一行明细）。
+ *
+ * ⚠️ **为什么要有它**（审计 **CE1 · P2** / **CD5 · P2**）：
+ *   · **人工备注**（「改后接受」里人填的那句）**只在后端留痕里**
+ *     → 读侧原先**把它丢了** → 界面上**看不见人写了什么**；
+ *   · **改前 / 改后的区间** → 「到底改了哪一段」**查不出来**；
+ *   · **说明**（写进了哪里 / **为什么没写**）→ 「接受却没写进包」时
+ *     **这是唯一的解释** → 不显示 → 用户以为改好了（**且不报错**）。
+ *
+ * ⚠️ **没有就不显示**（老素材的留痕里没有这些字段 → 这一行是空的）。
+ *
+ * @param candidate 一条已处理的候选
+ * @returns 一行明细（**空串** = 没有可说的）
+ */
+export function describeDecisionDetail(candidate: DecidedCandidate): string {
+  const parts: string[] = [];
+  if (candidate.humanNote !== null && candidate.humanNote !== '') {
+    parts.push(`人工备注：${candidate.humanNote}`);
+  }
+  const startChange = describeTimeChange('起始', candidate.originalStart, candidate.start);
+  if (startChange !== null) parts.push(startChange);
+  const endChange = describeTimeChange('结束', candidate.originalEnd, candidate.end);
+  if (endChange !== null) parts.push(endChange);
+  if (candidate.writeNote !== null && candidate.writeNote !== '') {
+    parts.push(
+      candidate.written === false
+        ? `⚠️ 没写进包 —— ${candidate.writeNote}`
+        : `说明：${candidate.writeNote}`,
+    );
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * **说一句「这个端点从哪儿改到哪儿」**（**纯函数** · 内部用）。
+ *
+ * ⚠️ **没改过就不说**（改前 = 改后 → 说了也是废话）。
+ *
+ * @param label 端点名（起始 / 结束）
+ * @param before 改前的值（**秒** · `null` = 留痕里没有）
+ * @param after 改后的值（**秒**）
+ * @returns 一句话（`null` = 没有可说的）
+ */
+function describeTimeChange(label: string, before: number | null, after: number): string | null {
+  if (before === null) return null;
+  if (before === after) return null;
+  return `${label}：改前 ${before.toFixed(2)}s → 改后 ${after.toFixed(2)}s`;
+}
+
+/**
  * **收窄一段「已处理」的候选**（**单段** · 内部用）。
  *
  * @param raw 后端给的那一段
@@ -235,6 +323,7 @@ function collectDecided(raw: readonly RawCandidate[]): {
       if (!unknownKinds.includes(item.kind)) unknownKinds.push(item.kind);
       continue;
     }
+    const edits = item.edits;
     items.push({
       id: item.id,
       kind: item.kind,
@@ -245,6 +334,12 @@ function collectDecided(raw: readonly RawCandidate[]): {
       decision: item.decision ?? 'unknown',
       elapsedMs: typeof item.elapsed_ms === 'number' ? item.elapsed_ms : null,
       written: typeof item.written === 'boolean' ? item.written : null,
+      // ⚠️ **留痕的四个字段**（审计 **CE1 · P2** / **CD5 · P2**）：
+      //   人工备注 · 改前区间 · 说明 —— **缺省就是 `null`**（老素材没有 → 不显示）。
+      humanNote: typeof edits?.note === 'string' ? edits.note : null,
+      originalStart: typeof item.original_start === 'number' ? item.original_start : null,
+      originalEnd: typeof item.original_end === 'number' ? item.original_end : null,
+      writeNote: typeof item.note === 'string' ? item.note : null,
     });
   }
   return { items, unknownKinds };

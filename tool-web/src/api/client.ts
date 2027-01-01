@@ -740,6 +740,20 @@ export interface CandidateKindOption {
 }
 
 /**
+ * **人工改稿**（后端留痕里的那一份 · 审计 **CE1 · P2**）。
+ *
+ * ⚠️ **唯一出处 = 本文件**（前端来源类型去重）→ `editor/candidates.ts` 只**引用**它。
+ */
+export interface CandidateRecordEdits {
+  /** 改后的起始（**秒**）。 */
+  readonly start?: number;
+  /** 改后的结束（**秒**）。 */
+  readonly end?: number;
+  /** **人工备注**（人在「改后接受」里填的那句）。 */
+  readonly note?: string;
+}
+
+/**
  * 后端给的**一条候选**（**未经信任** → 收窄在 `editor/candidates.ts` 里做）。
  */
 export interface MaterialCandidate {
@@ -765,6 +779,23 @@ export interface MaterialCandidate {
   readonly elapsed_ms: number | null;
   /** 这次决策**有没有写包**（待处理 = `null`）。 */
   readonly written: boolean | null;
+  /**
+   * **人工改稿**（后端留痕里的那一份 · 审计 **CE1 · P2**）。
+   *
+   * ⚠️ **缺省不崩**：老素材的留痕里**没有**它 → `null` → 界面上不显示。
+   */
+  readonly edits?: CandidateRecordEdits | null;
+  /** **改前**的起始（**秒** · 老素材没有 → `null`）。 */
+  readonly original_start?: number | null;
+  /** **改前**的结束（**秒** · 老素材没有 → `null`）。 */
+  readonly original_end?: number | null;
+  /**
+   * **说明**（写进了哪里 / **为什么没写** · 审计 **CD5 · P2**）。
+   *
+   * ⚠️ **`written === false` 时这一句是唯一的解释** → 界面**必须**显示它
+   *   （否则「接受却没写进包」→ 用户以为改好了 → **且不报错**）。
+   */
+  readonly note?: string | null;
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   collectDecidedCandidates,
   computeElapsedMs,
   describeDecision,
+  describeDecisionDetail,
   isCandidateKind,
   type Candidate,
   type RawCandidate,
@@ -181,6 +182,88 @@ describe('候选抽屉 · 已处理的那两段（审计 BZ8）', () => {
   });
 });
 
+describe('候选抽屉 · 留痕的读侧与明细（审计 CE1 · CD5）', () => {
+  /**
+   * 一条**已处理**的候选（**带留痕的四个字段**）。
+   *
+   * ⚠️ **`start` 是「写回值」**（后端留痕里就是它）→ `original_start` 才是**改前**的值
+   *   → 两者**不等** → 界面上才说得清「从哪儿改到哪儿」。
+   */
+  const decidedRaw = {
+    ...rawCandidate(),
+    start: 4.25,
+    decision: 'accept_edited',
+    decided_at: '2026-12-30T00:00:00+00:00',
+    elapsed_ms: 1200,
+    written: false,
+    edits: { start: 4.25, note: 'UI_NOTE_PROBE_2027' },
+    original_start: 1,
+    original_end: 1.5,
+    note: '低置信度段 = 「去修」的提示 → **没有写回落点**（接受 = 标记已处理）',
+  };
+
+  it('**人工备注 / 改前区间 / 说明**都从留痕里读出来', () => {
+    const [accepted] = collectDecidedCandidates({
+      accepted: [decidedRaw],
+      rejected: [],
+    }).accepted;
+    expect(accepted?.humanNote).toBe('UI_NOTE_PROBE_2027');
+    expect(accepted?.originalStart).toBe(1);
+    expect(accepted?.originalEnd).toBe(1.5);
+    expect(accepted?.writeNote).toContain('没有写回落点');
+  });
+
+  it('老素材**没有**那四个字段 → 缺省（`null`）· **不崩**', () => {
+    const [accepted] = collectDecidedCandidates({
+      accepted: [{ ...rawCandidate(), decision: 'accept', written: true }],
+      rejected: [],
+    }).accepted;
+    expect(accepted?.humanNote).toBeNull();
+    expect(accepted?.originalStart).toBeNull();
+    expect(accepted?.originalEnd).toBeNull();
+    expect(accepted?.writeNote).toBeNull();
+    expect(describeDecisionDetail(accepted!)).toBe('');
+  });
+
+  it('明细那一行：人工备注 + **改前 / 改后** + **没写进包的说明**', () => {
+    const [accepted] = collectDecidedCandidates({
+      accepted: [decidedRaw],
+      rejected: [],
+    }).accepted;
+    const detail = describeDecisionDetail(accepted!);
+    expect(detail).toContain('人工备注：UI_NOTE_PROBE_2027');
+    expect(detail).toContain('改前 1.00s → 改后 4.25s');
+    expect(detail).toContain('没写进包');
+    expect(detail).toContain('没有写回落点');
+  });
+
+  it('**没改过的区间不说**（没改过 = 说了也是废话）', () => {
+    const [accepted] = collectDecidedCandidates({
+      accepted: [
+        {
+          ...rawCandidate(),
+          decision: 'accept',
+          written: true,
+          original_start: 1,
+          original_end: 1.5,
+        },
+      ],
+      rejected: [],
+    }).accepted;
+    expect(describeDecisionDetail(accepted!)).not.toContain('改前');
+  });
+
+  it('**写进了包**时 → 说明照说（只是不喊「没写进包」）', () => {
+    const [accepted] = collectDecidedCandidates({
+      accepted: [{ ...rawCandidate(), decision: 'accept', written: true, note: '写进了 annotations.cues[]' }],
+      rejected: [],
+    }).accepted;
+    const detail = describeDecisionDetail(accepted!);
+    expect(detail).toContain('写进了 annotations.cues[]');
+    expect(detail).not.toContain('没写进包');
+  });
+});
+
 describe('候选抽屉 · 源码级守门（审计 BZ7 / BZ8 / BZ10）', () => {
   it('队形变化点的落点注释指向 **choreo**（不是非法的 annotations）', () => {
     const source = readFileSync(
@@ -252,5 +335,31 @@ describe('候选抽屉 · 源码级守门', () => {
     expect(source).toContain('listMaterialCandidates');
     expect(source).toContain('decideMaterialCandidate');
     expect(source).not.toContain('collectCandidates()');
+  });
+});
+
+describe('候选抽屉 · 「没写进包」与留痕的守门（审计 CD5 / CE1）', () => {
+  it('编辑台**消费**后端给的 `note`（没写进包时**必须**显示为什么）', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'views', 'EditorView.tsx'),
+      'utf8',
+    );
+    expect(source).toContain('result.written');
+    expect(source).toContain('result.note');
+  });
+
+  it('抽屉**画**留痕的明细（人工备注 / 改前改后 / 说明）', () => {
+    const source = readFileSync(
+      join(REPO_ROOT, 'tool-web', 'src', 'panes', 'CandidateDrawer.tsx'),
+      'utf8',
+    );
+    expect(source).toContain('describeDecisionDetail');
+  });
+
+  it('前端类型**带着**那三个留痕字段（读侧不许再丢）', () => {
+    const source = readFileSync(join(REPO_ROOT, 'tool-web', 'src', 'api', 'client.ts'), 'utf8');
+    expect(source).toContain('edits');
+    expect(source).toContain('original_start');
+    expect(source).toContain('original_end');
   });
 });

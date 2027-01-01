@@ -39,6 +39,18 @@ body {
   white-space: pre-wrap;
 }
 
+/* ⚠️ **「处理完了，但没写进包」**的提示（审计 **CD5 · P2**）：
+   这**不是错误**（请求 200 · 决策成立）→ 但**必须让人看见为什么没写**
+   → 否则「接受却什么都没写」→ 用户以为改好了（**且不报错**）。 */
+.app__notice {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #3a3320;
+  color: #ffe9b8;
+  white-space: pre-wrap;
+}
+
 .button {
   padding: 6px 10px;
   border-radius: 6px;

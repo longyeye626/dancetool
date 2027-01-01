@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   computeElapsedMs,
   describeDecision,
+  describeDecisionDetail,
   resolveEditFields,
   type Candidate,
   type CandidateEdits,
@@ -274,14 +275,21 @@ export function CandidateDrawer({
         <details className="candidates__decided">
           <summary>已处理 {decided.count} 条（展开看明细）</summary>
           <ul className="candidates">
-            {[...decided.accepted, ...decided.rejected].map((item) => (
-              <li key={item.id} className="candidates__item candidates__item--decided">
-                <span className="candidates__label">
-                  {item.label} · {item.start.toFixed(2)}s
-                </span>
-                <span className="candidates__reason">{describeDecision(item)}</span>
-              </li>
-            ))}
+            {[...decided.accepted, ...decided.rejected].map((item) => {
+              // ⚠️ **明细那一行**（审计 **CE1 · P2** / **CD5 · P2**）：
+              //   人工备注 · 改前 / 改后的区间 · 说明（**为什么没写进包**）
+              //   → 没有就**不显示**（老素材的留痕里没有这些字段）。
+              const detail = describeDecisionDetail(item);
+              return (
+                <li key={item.id} className="candidates__item candidates__item--decided">
+                  <span className="candidates__label">
+                    {item.label} · {item.start.toFixed(2)}s
+                  </span>
+                  <span className="candidates__reason">{describeDecision(item)}</span>
+                  {detail === '' ? null : <span className="candidates__reason">{detail}</span>}
+                </li>
+              );
+            })}
           </ul>
         </details>
       ) : null}

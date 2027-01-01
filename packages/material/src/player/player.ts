@@ -416,11 +416,17 @@ export function createPlayer(opts: PlayerOptions): Player {
       const element = doc.createElement('canvas');
       element.width = renderWidth;
       element.height = renderHeight;
-      container?.appendChild(element);
       try {
         // ⚠️ **懒创建渲染器**（T08 的口径）：拿不到 WebGL 上下文就**抛错**，不静默降级。
         renderer = new THREE.WebGLRenderer({ canvas: element });
       } catch (error) {
+        // ⚠️ **错误路径上不许留下孤儿画布**（审计 **CD1 · P2**）：
+        //   画布**先挂进容器、后建渲染器** → 建渲染器失败时画布**已经进了容器**
+        //   → 而宿主侧的画布引用**拿不到**（`getCanvas()` 抛错 → 引用仍是 `undefined`）
+        //   → 清理时 `playerCanvas?.remove()` 是**空操作**
+        //   → **每次会话重建多留一张孤儿画布**（DOM 里无界增长 · 且**不报错**）。
+        //   → 现在**建好渲染器才进容器** → 失败路径**不留画布**。
+        //   （three 的 `WebGLRenderer` **不要求** canvas 已在 DOM 里 → 挪动顺序不影响成功路径。）
         throw new PlayerError(
           'webgl-unavailable',
           `拿不到 WebGL 上下文（${String(error)}）—— 本环境不能出画；` +
@@ -428,6 +434,8 @@ export function createPlayer(opts: PlayerOptions): Player {
         );
       }
       canvas = element;
+      // ⚠️ **成功才进容器**（审计 **CD1 · P2**）：见上面 catch 块的说明。
+      container?.appendChild(element);
       attachDomListeners(doc, element);
       return element;
     },

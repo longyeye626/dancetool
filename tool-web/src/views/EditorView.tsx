@@ -106,6 +106,13 @@ function describeEditorError(cause: unknown): string {
 export function EditorView({ materialId, onClose }: Props) {
   const [material, setMaterial] = useState<Material | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * **「处理完了，但没写进包」**的提示（审计 **CD5 · P2**）。
+   *
+   * ⚠️ **这不是错误**：决策**成立**（HTTP 200 · 候选进了「已处理」）→ 但**包里什么都没写**
+   *   → 不提示 → 用户以为改好了（**且不报错**）→ 所以这里**必须显示后端给的那句说明**。
+   */
+  const [notice, setNotice] = useState<string | null>(null);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('both');
   // ⚠️ **选中的成员**（修正操作作用于它）—— 换素材时**重置**（旧成员的 id 不该带过来）。
@@ -382,6 +389,16 @@ export function EditorView({ materialId, onClose }: Props) {
       try {
         const payload = buildCandidateDecision(candidate, decision, elapsedMs, edits);
         const result = await decideMaterialCandidate(materialId, candidate.id, payload);
+        // ⚠️⚠️ **「没写进包」必须让人看见**（审计 **CD5 · P2**）：
+        //   后端**已经**给了 `note`（为什么没写）→ 原先**前端只读 `package_updated`**
+        //   → `note` **全仓无人消费** → 请求 200 · 候选进了「已处理」· **包里什么都没写**
+        //   → **界面零提示** → 用户以为改好了（**且不报错**）。
+        //   → 现在**如实显示后端给的那句说明**（不是「没写包」三个字）。
+        if (result.written) {
+          setNotice(null);
+        } else {
+          setNotice('这条候选**没有写进素材包** —— ' + result.note);
+        }
         if (result.package_updated) await reload();
         await reloadCandidates();
       } catch (cause) {
@@ -525,6 +542,7 @@ export function EditorView({ materialId, onClose }: Props) {
         motionRange={motionRange}
       />
       {error === null ? null : <div className="app__error">{error}</div>}
+      {notice === null ? null : <div className="app__notice">{notice}</div>}
       <div className={'editor__grid editor__grid--' + viewMode}>
         <div className="editor__slot editor__slot--source">
           <SourceVideoPane materialId={materialId} session={session} />
