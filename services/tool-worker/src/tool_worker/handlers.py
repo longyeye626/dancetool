@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -55,7 +55,7 @@ from pipeline.formation import (
     root_from_hips,
 )
 from pipeline.ingest import SourceSpec, download_file, ingest
-from pipeline.joints import JOINT_NAMES, JointFrame, JointReading
+from pipeline.joints import JOINT_NAMES, JointFrame, JointReading, hold_missing_frames
 from pipeline.pose import extract_pose, write_pose_job
 from pipeline.stage_rotation import apply_stage_rotation
 from pipeline.store import Workspace, atomic_write_bytes
@@ -335,7 +335,7 @@ def handle_candidates(context: JobContext) -> None:
     :param context: 阶段上下文
     :raises StageInputMissingError: 姿态 / 音频产物不在时
     """
-    frames, fps = load_joint_frames(context.job_dir / POSE_FILENAME)
+    frames, fps = load_frames_with_hold(context)
     audio = context.job_dir / AUDIO_FILENAME
     if not audio.is_file():
         raise StageInputMissingError(f"缺少音频：{audio}（节拍阶段没跑过？）")
@@ -423,7 +423,7 @@ def handle_assemble(context: JobContext) -> None:
     if material is None:
         raise StageInputMissingError(f"素材不存在：{material_id}")
 
-    frames, fps = load_joint_frames(context.job_dir / POSE_FILENAME)
+    frames, fps = load_frames_with_hold(context)
     grid = read_beat_job(workspace=context.workspace, job_id=context.job_id)
     metadata = _read_json(context.job_dir / INGEST_FILENAME)
     # ⚠️ **核对作业目录属于哪条素材**（导入元数据里记着素材 id · 方案 §5.4）
@@ -782,6 +782,53 @@ def handle_export(context: JobContext) -> None:
             f"（期望 {current_status!r}）→ 不许覆盖别人的状态（审计 CC3）"
             "→ 产物留在 staging 里（人工确认后再决定用哪一份）"
         )
+
+
+def _frame_ranges(frames: Sequence[int]) -> str:
+    """把帧号清单压成一行人话（**前 10 个** + 省略号）。
+
+    :param frames: 帧号清单
+    :returns: 文本
+    """
+    shown = "、".join(str(frame) for frame in frames[:10])
+    if len(frames) > 10:
+        shown += "…"
+    return shown
+
+
+def load_frames_with_hold(context: JobContext) -> tuple[tuple[JointFrame, ...], int]:
+    """**读回逐帧关节 + 缺帧沿用**（没检出人的帧沿用相邻有效帧 · 置信度写 0）。
+
+    ⚠️ **两个阶段必须用同一份输入**（候选阶段与组包阶段）→ 沿用逻辑**只在这里**做一次
+      （两处各写一遍 → 两边对不上 → 候选标注与包对不上，且**不报错**）。
+
+    ⚠️ **整段都没有有效帧 → 明确失败**（不编数据）：源视频里没有人 / 画面太糊 → 无从组包。
+
+    :param context: 阶段上下文
+    :returns: （逐帧关节 · 包内帧率）
+    :raises StageInputMissingError: 整段没有检出人时
+    """
+    frames, fps = load_joint_frames(context.job_dir / POSE_FILENAME)
+    if not any(reading.position is not None for frame in frames for reading in frame.joints):
+        raise StageInputMissingError(
+            "整段视频一帧都没检出人（MediaPipe 全部解不出来）→ 无从组包"
+            "（源视频里有人吗？画面是不是太糊 / 人太小 / 只有片头？）"
+        )
+    frames, held = hold_missing_frames(frames)
+    if held:
+        with db.session(context.db_path) as conn:
+            repository.write_job_log(
+                conn,
+                job_id=context.job_id,
+                stage=context.stage,
+                level="warn",
+                message=(
+                    f"缺帧 {len(held)} 帧（第 {_frame_ranges(held)} 帧）没检出人 → "
+                    "沿用相邻有效帧的姿态、置信度写 0（数据自身标记「非新鲜读数」）"
+                ),
+                now=context.now,
+            )
+    return frames, fps
 
 
 def load_joint_frames(pose_path: Path) -> tuple[tuple[JointFrame, ...], int]:

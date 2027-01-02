@@ -59,6 +59,7 @@ __all__ = [
     "MpLandmark",
     "Vec3",
     "facing_from_shoulders",
+    "hold_missing_frames",
     "map_frame",
 ]
 
@@ -571,3 +572,72 @@ def facing_from_shoulders(l_shoulder: Vec3, r_shoulder: Vec3) -> float:
             f"肩向量退化，无法解算朝向（left = {left_vec!r}）：左右肩重合或与上方向平行"
         )
     return math.atan2(forward[0] / norm, forward[2] / norm)
+
+
+def hold_missing_frames(
+    frames: Sequence[JointFrame],
+) -> tuple[tuple[JointFrame, ...], tuple[int, ...]]:
+    """**没检出人**的帧 → 沿用**相邻有效帧**的姿态，**置信度写 0**。
+
+    ⚠️ **为什么要有它**（真实素材实测 · 2027-01-02）：真实舞蹈视频**必然**有检测丢帧
+      （片头没有人、遮挡、运动模糊、手脚出画）→ 原先的口径是「缺 hips 的帧 → 整份素材作废」
+      → **任何真实视频都做不出包**（只在合成夹具上跑通过的典型）。
+
+    ⚠️ **沿用的是「坐标」，标记的是「不可信」**：坐标**照抄**相邻有效帧，
+      但**每个关节的置信度写 0.0** → 数据自身就标着「这一帧不是新鲜读数」
+      → 渲染端的低置信度降级（`omitLowConfidenceJoints`）照常生效
+      → **不许**把它当成「正常帧」。
+
+    ⚠️ **不许拿 0 冒充**：坐标**不是** 0（0 在本项目里表示「缺失」）→ 这里给的是
+      **上一帧的真实坐标**，只是**标记**为不可信。
+
+    ⚠️ **首尾的口径**：中间的缺帧沿用**上一**个有效帧；**开头**的缺帧（还没有上一帧）
+      沿用**下一个**有效帧；整段都没有有效帧 → **原样返回**（上层据此明确报错，**不编数据**）。
+
+    :param frames: 逐帧的关节读数
+    :returns: （沿用后的逐帧 · 被沿用的帧号清单）
+    """
+
+    def has_pose(frame: JointFrame) -> bool:
+        """本帧**有没有**任何关节的读数。"""
+        return any(reading.position is not None for reading in frame.joints)
+
+    def as_held(source: JointFrame) -> JointFrame:
+        """把一帧变成「沿用」：坐标照抄，**置信度写 0**。"""
+        return JointFrame(
+            joints=tuple(
+                JointReading(
+                    position=reading.position,
+                    confidence=0.0 if reading.position is not None else None,
+                    visibility=reading.visibility,
+                    presence=reading.presence,
+                )
+                for reading in source.joints
+            )
+        )
+
+    valid_indices = [index for index, frame in enumerate(frames) if has_pose(frame)]
+    if not valid_indices:
+        # ⚠️ **整段都没有有效帧** → **不编数据**（原样返回，由上层明确报错）。
+        return tuple(frames), ()
+
+    first_valid = valid_indices[0]
+    filled: list[JointFrame | None] = []
+    held: list[int] = []
+    previous: JointFrame | None = None
+    for index, frame in enumerate(frames):
+        if has_pose(frame):
+            filled.append(frame)
+            previous = frame
+            continue
+        held.append(index)
+        if previous is not None:
+            filled.append(as_held(previous))
+        else:
+            # ⚠️ **开头缺帧**：还没有「上一帧」→ 留给下面的**向后填**。
+            filled.append(None)
+    # ⚠️ **向后填**：开头的缺帧沿用**第一个**有效帧。
+    for index in range(first_valid):
+        filled[index] = as_held(frames[first_valid])
+    assert all(frame is not None for frame in filled)
+    return tuple(frame for frame in filled if frame is not None), tuple(held)
