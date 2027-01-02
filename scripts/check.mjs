@@ -4300,7 +4300,7 @@ const IMPORT_BOUNDARY_PROBE_FILE = 'packages/material/src/player/zz-import-probe
  */
 const PRODUCT_IMPORT_BOUNDARY_PROBES = [
   { label: '工具端子路径（裸包名）', specifier: '@material/material/tool', expectBlocked: true },
-  { label: '工具端相对路径', specifier: '../../../packages/material/src/tool/index.js', expectBlocked: true },
+  { label: '工具端相对路径', specifier: '../../packages/material/src/tool/index.js', expectBlocked: true },
   { label: '第三方包 gsap', specifier: 'gsap', expectBlocked: true },
   { label: '第三方包 zustand', specifier: 'zustand', expectBlocked: true },
   { label: '共享渲染器', specifier: '@material/material/player', expectBlocked: false },
