@@ -1,0 +1,233 @@
+/*
+ * 产品端的样式（**移动优先** —— `AGENTS.md` §7.3 优先级③「移动端体验 > 桌面端功能」）。
+ *
+ * ⚠️ **触控目标 ≥ 44 px**（窄屏 375 px 上按钮要按得中）。
+ * ⚠️ **配色取自共享层的调色板**（`@material/material/core/model` 的 `THEME_COLORS`）
+ *   —— 与渲染器同一份颜色，不另造一套。
+ */
+
+:root {
+  --bg: #14161a;
+  --surface: #1c1f26;
+  --line: #2b2f38;
+  --text: #e8eaed;
+  --muted: #9aa1ad;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 100dvh;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.app-parity {
+  padding: 0;
+  gap: 0;
+  /* ⚠️ **parity 模式不许有「壳」**：容器居中 / 限宽会让画布的位置与工具端渲染页不同
+     → 截图口径不一致（门禁 ② 比的是**画面**，不是位置）。 */
+  max-width: none;
+  margin: 0;
+}
+
+/* parity 模式：**只出画**（画布尺寸由 JS 定死，不缩放）。 */
+body.parity {
+  overflow: hidden;
+}
+
+body.parity .stage {
+  width: max-content;
+  height: max-content;
+  /* ⚠️ **边框 / 圆角 / 底色一律去掉**：
+     · 圆角 + overflow:hidden → 画布四角被裁 → 与工具端渲染页（直角）**对不上**；
+     · 底色 → 画布透明处会透出不同的颜色 → 整幅画面的背景色不同 → 门禁 ② 判红。
+     → parity 模式的画布必须是「**裸画布**」。 */
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.app-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+}
+
+.app-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.app-error {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #7f1d1d;
+  border-radius: 10px;
+  background: rgba(127, 29, 29, 0.35);
+  font-size: 13px;
+}
+
+.app-loading {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* 播放台：竖屏优先 —— 人偶占满宽度，高度按视口比例。 */
+.stage {
+  width: 100%;
+  height: 46dvh;
+  min-height: 220px;
+  background: #0b0d10;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.stage canvas {
+  display: block;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.panel-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.eight-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* 8 拍条：横向可滚动（窄屏放不下 8 个格子）。 */
+.eight-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.eight-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  flex: 0 0 auto;
+}
+
+.eight-group-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.eight-group-index {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.eight-beats {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eight-beat {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.eight-beat-current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+/* 时间轴 */
+.scrub {
+  width: 100%;
+  height: 32px;
+  accent-color: var(--accent);
+}
+
+.controls {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #23262e;
+  color: var(--text);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.time-readout {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

@@ -9,7 +9,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 
-import { FIXTURES_DIR, HARNESS_BUILD_DIR } from './paths.ts';
+import { FIXTURES_DIR, HARNESS_BUILD_DIR, WEB_BUILD_DIR } from './paths.ts';
 
 /** 一个跑着的静态服务。 */
 export interface HarnessServer {
@@ -103,3 +103,62 @@ export async function startHarnessServer(options?: {
 
 /** 解析出根路径（供外部复用）。 */
 export const SERVER_ROOT = resolve(HARNESS_BUILD_DIR);
+
+/**
+ * **产品端页面的静态服务**（只服务构建产物 + 真实 fixture；**只监听 127.0.0.1**）。
+ *
+ * ⚠️ **素材挂在 `/materials/`**（产品端的读包路径就是它 —— `web/src/material/load.ts` 的
+ *   `base` 参数默认 `/materials`）→ 与工具端的 `/fixtures/` **刻意不同**：
+ *   两端**读的是同一批字节**（同一个 fixture 目录），但**走各自的 URL 口径**。
+ *
+ * ⚠️ **只监听 127.0.0.1**（R16）。
+ *
+ * @returns 服务句柄
+ */
+export async function startProductServer(): Promise<HarnessServer> {
+  const buildDir = resolve(WEB_BUILD_DIR);
+  const materialsDir = resolve(FIXTURES_DIR);
+  const server: Server = createServer((req, res) => {
+    const url = (req.url ?? '/').split('?')[0] ?? '/';
+    let file: string | undefined;
+    if (url.startsWith('/materials/')) {
+      const relative = normalize(decodeURIComponent(url.slice('/materials'.length)));
+      const target = join(materialsDir, relative);
+      if (target.startsWith(materialsDir)) file = target;
+    } else {
+      const relative = normalize(decodeURIComponent(url === '/' ? '/index.html' : url));
+      const target = join(buildDir, relative);
+      if (target.startsWith(buildDir)) file = target;
+    }
+    if (file === undefined || !existsSync(file) || !statSync(file).isFile()) {
+      res.statusCode = 404;
+      res.end('not found');
+      return;
+    }
+    res.setHeader('Content-Type', mimeOf(file));
+    createReadStream(file).pipe(res);
+  });
+
+  await new Promise<void>((done) => {
+    server.listen(0, '127.0.0.1', () => {
+      done();
+    });
+  });
+
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('产品端静态服务没有拿到端口');
+  }
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  return {
+    baseUrl,
+    close: () =>
+      new Promise<void>((done, fail) => {
+        server.close((error) => {
+          if (error !== undefined && error !== null) fail(error);
+          else done();
+        });
+      }),
+  };
+}
+

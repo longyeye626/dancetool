@@ -10,9 +10,11 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -20,7 +22,7 @@ import { join, relative } from 'node:path';
 
 import { build } from 'vite';
 
-import { HARNESS_BUILD_DIR, REPO_ROOT, TOOL_WEB_DIR } from './paths.ts';
+import { HARNESS_BUILD_DIR, REPO_ROOT, TOOL_WEB_DIR, WEB_BUILD_DIR, WEB_DIR } from './paths.ts';
 
 /** 参与哈希的源码目录（**渲染页 + 共享渲染器**）。 */
 const HASH_ROOTS = [
@@ -131,3 +133,91 @@ export async function ensureHarnessBuild(): Promise<boolean> {
     '渲染页构建：源码在连续 3 次构建期间持续变化 → **判红**（键与产物必然错位 → 不许拿旧 bundle 冒充新构建）',
   );
 }
+
+/**
+ * **产品端构建产物**参与哈希的源码目录（产品端 + 共享渲染器）。
+ *
+ * ⚠️ **为什么要单独一份**：产品端与工具端渲染页是**两个不同的页面**（不同的入口 HTML），
+ *   但**共用同一份共享渲染器** → 共享渲染器一改，**两端都要重建**。
+ */
+const PRODUCT_HASH_ROOTS = [join(WEB_DIR, 'src'), join(REPO_ROOT, 'packages', 'material', 'src')];
+
+/** 产品端构建产物参与哈希的单个文件。 */
+const PRODUCT_HASH_FILES = [
+  join(WEB_DIR, 'index.html'),
+  join(WEB_DIR, 'package.json'),
+  join(REPO_ROOT, 'packages', 'material', 'package.json'),
+];
+
+/**
+ * 算产品端源码内容的哈希（**构建缓存的键**）。
+ *
+ * @returns 十六进制哈希
+ */
+function productSourceHash(): string {
+  const hash = createHash('sha256');
+  const files = [
+    ...PRODUCT_HASH_ROOTS.flatMap((dir) => listFiles(dir)),
+    ...PRODUCT_HASH_FILES.filter((file) => existsSync(file)),
+  ];
+  for (const file of files) {
+    hash.update(relative(REPO_ROOT, file));
+    hash.update(readFileSync(file));
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * 确保**产品端**已构建（**幂等**：命中缓存就不重建）。
+ *
+ * ⚠️ **与 {@link ensureHarnessBuild} 同口径**：键在**构建之后**算（构建期间源码变了 → 重建），
+ *   键用「先写临时文件、再 rename」原子落盘（崩溃不留半截键）。
+ *
+ * ⚠️ **构建目录在仓外**（`workspace/web-build`）→ vite **不会**自动清空它
+ *   （outDir 不在 root 内 → vite 只警告不删）→ **清空由我们自己做**
+ *   （否则旧产物会混进新构建 → 门禁比对到**过期页面** → 假绿）。
+ *
+ * @returns 是否真的重新构建了
+ */
+export async function ensureProductBuild(): Promise<boolean> {
+  const hashFile = join(WEB_BUILD_DIR, '.build-hash');
+  const indexFile = join(WEB_BUILD_DIR, 'index.html');
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const before = productSourceHash();
+    if (existsSync(hashFile) && existsSync(indexFile)) {
+      if (readFileSync(hashFile, 'utf8').trim() === before) return false;
+    }
+
+    rmSync(WEB_BUILD_DIR, { recursive: true, force: true });
+    mkdirSync(WEB_BUILD_DIR, { recursive: true });
+    await build({
+      configFile: join(WEB_DIR, 'vite.config.ts'),
+      root: WEB_DIR,
+      logLevel: 'warn',
+      build: {
+        outDir: WEB_BUILD_DIR,
+        emptyOutDir: true,
+        target: 'es2022',
+        minify: false,
+      },
+    });
+
+    const after = productSourceHash();
+    if (after !== before) {
+      console.warn(
+        '产品端构建：源码在构建期间发生了变化（第 ' +
+          (attempt + 1) +
+          ' 次）→ 重建（键与产物错位 = 假绿风险）',
+      );
+      continue;
+    }
+    const tempFile = hashFile + '.tmp';
+    writeFileSync(tempFile, `${after}\n`, 'utf8');
+    renameSync(tempFile, hashFile);
+    return true;
+  }
+  throw new Error(
+    '产品端构建：源码在连续 3 次构建期间持续变化 → **判红**（键与产物必然错位 → 不许拿旧 bundle 冒充新构建）',
+  );
+}
+

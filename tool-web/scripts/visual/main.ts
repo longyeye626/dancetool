@@ -15,6 +15,7 @@ import { ensureHarnessBuild } from './build.ts';
 import { runVisualRegression } from './compare.ts';
 import { runMirrorGuard } from './mirror-guard.ts';
 import { runMirrorGuardReal } from './mirror-guard-real.ts';
+import { runCrossHostParity } from './parity.ts';
 import { generateSnapshots } from './snapshot.ts';
 import { parseThresholds } from './thresholds.ts';
 
@@ -66,7 +67,7 @@ async function main(): Promise<void> {
   const command = args[0];
   if (command === undefined) {
     throw new Error(
-      '用法：main.ts <build|snapshot|compare|mirror-guard|mirror-guard-real> [--thresholds=<json>]',
+      '用法：main.ts <build|snapshot|compare|mirror-guard|mirror-guard-real|parity> [--thresholds=<json>]',
     );
   }
 
@@ -131,6 +132,15 @@ async function main(): Promise<void> {
       width: 640,
       height: 360,
     });
+    for (const line of outcome.lines) console.log(line);
+    console.log(outcome.ok ? 'RESULT: PASS' : 'RESULT: FAIL');
+    process.exitCode = outcome.ok ? 0 : 1;
+    return;
+  }
+
+  if (command === 'parity') {
+    const thresholds = readThresholds(args);
+    const outcome = await runCrossHostParity(thresholds.visual);
     for (const line of outcome.lines) console.log(line);
     console.log(outcome.ok ? 'RESULT: PASS' : 'RESULT: FAIL');
     process.exitCode = outcome.ok ? 0 : 1;

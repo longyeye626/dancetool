@@ -232,9 +232,12 @@ const GATE_REGISTRY = [
     no: '②',
     id: 'cross-host-parity',
     title: '跨宿主 parity（工具页 vs 产品页，同 fixture 截图比对）',
-    state: '条件启用',
+    state: '常开',
     steps: ['gate-parity'],
-    note: '需要产品端已上线（阶段 ⑨）→ 此前必须显式 skip 并打印原因（审计 H3 / H16）。',
+    note:
+      '阶段 ⑨ 产品端落地后**转常开**：工具端渲染页与产品端页面用**同一 fixture、同一帧、同一组参数**' +
+      '出的画**逐像素比对**（阈值读 `scripts/gate-thresholds.mjs` 唯一一份）+ **反例用例**' +
+      '（把一端镜像 → 必须明显不同 → 证明比对有牙）。',
   },
   {
     no: '③',
@@ -1895,8 +1898,78 @@ const CORE_INDEX_ENTRY = 'packages/material/src/core/index.ts';
  */
 const PLAYER_ALLOWED_CORE_SPECIFIERS = ['@material/material/core/model'];
 
+/**
+ * **产品端（\`web/\`）准许 import 的共享层子路径**（审计 **AG1 · P2** 的整改落点）。
+ *
+ * ⚠️ **为什么产品端要单列一份**（审计 **AG1** · P2 · 2026-12-26）：
+ *   \`AGENTS.md\` §4 的依赖白名单约束的是**共享层**（core / player / tool）；
+ *   而**产品端是应用** —— 按 **R10**（共享渲染器由工具与产品共用同一份代码）它**本来就该**
+ *   import \`@material/material/player\`。原先两侧共用同一份白名单 → 产品端**无法 import 共享渲染器**
+ *   （审计的实测探针：包名与相对路径两种写法**都红**）→ 阶段 ⑨ 落地第一天就撞红，
+ *   而两条合法的活路都被堵死（要么复制一份渲染器 → **R10 直接破**）。
+ * → 现在**按侧分白名单**（审计 AG1 的原话：「产品端准许 \`@material/material/player\` +
+ *   \`@material/material/core/model\`」）。
+ */
+const PRODUCT_ALLOWED_SHARED_SPECIFIERS = [
+  '@material/material/core/model',
+  '@material/material/player',
+];
+
+/**
+ * **产品端（应用）准许的第三方运行期依赖**。
+ *
+ * ⚠️ **产品端是「应用」不是「共享层」**：\`AGENTS.md\` §4 的「只允许依赖 three + @material/core」
+ *   约束的是**共享层**（core / player / tool）；产品端与工具端一样**可以有自己的 UI 框架**
+ *   （\`实施方案.md\` §6：产品端 = **Vite + React + three.js** · 移动优先）。
+ * → 这里**逐个登记**产品端**实际用到的**三个包（**不多一个**）→ 换个第三方库（gsap / zustand …）**照样判红**。
+ */
+const PRODUCT_ALLOWED_PACKAGES = ['three', 'react', 'react-dom'];
+
+/**
+ * **产品端的**运行期源码目录**（门禁 ⑭ ② 扫的就是这里）。
+ *
+ * ⚠️ **为什么不是整个 \`web/\`**：\`web/test/**\` 是**测试**（不进产品端 bundle · 依赖 vitest）、
+ *   \`web/vite.config.ts\` 是**构建期配置**（依赖 vite / 插件）—— 两者都**不是运行期依赖**
+ *   （工具端同理：\`tool-web/\` 整包都不在本门的扫描范围里）。
+ * → 扫 \`web/src/**\` = **产品端 bundle 里真会跑的那部分代码**。
+ */
+const PRODUCT_RUNTIME_DIRS = ['web/src'];
+
+/**
+ * 判断一个文件是不是**产品端自己的**运行期源码。
+ *
+ * @param file 相对仓库根的文件路径
+ * @returns 是不是产品端文件
+ */
+function isProductRuntimeFile(file) {
+  return PRODUCT_RUNTIME_DIRS.some((dir) => file.startsWith(dir.replace(/\/$/, '') + '/'));
+}
+
 /** 不得出现在无 ajv 子路径 / player 里的运行期依赖（ajv 那一族）。 */
 const AJV_PACKAGE_NAMES = ['ajv', 'ajv-formats'];
+
+/**
+ * **准许的静态资源**（**不是**运行期依赖 —— 只是一种「样式/资源」的引入）。
+ *
+ * ⚠️ **为什么要有这一条**：产品端的应用入口要 import 自己的样式表
+ *   （`web/src/main.tsx` → `./app/app.css`）→ 它既不是第三方包，也不是共享层代码
+ *   → 不放行的话门禁 ⑭ 会对**产品端自己的样式**判红（假红，且必然发生）。
+ * → 只放行**样式表**（不放行脚本 / JSON —— 那两个仍然是运行期依赖）。
+ */
+const ALLOWED_ASSET_EXTENSIONS = ['.css'];
+
+/**
+ * 判断一个相对依赖是不是「准许的静态资源」。
+ *
+ * @param resolved 解析后的仓库内路径
+ * @param roots 准许的目录前缀（**本侧自己的目录**）
+ * @returns 是否准许
+ */
+function isAllowedAsset(resolved, roots) {
+  if (!Array.isArray(roots) || roots.length === 0) return false;
+  if (!ALLOWED_ASSET_EXTENSIONS.some((ext) => resolved.endsWith(ext))) return false;
+  return roots.some((root) => resolved.startsWith(root));
+}
 
 /**
  * 共享层（player / 产品端）**准许的第三方运行期依赖**（审计 **AF1 · P2**）。
@@ -3048,12 +3121,30 @@ function stepCrossHostParity() {
         '各截一张**同一 fixture** 的图做像素级比对（`AGENTS.md` §10）。',
     };
   }
-  // ⚠️ **第二分支必须 fail**（审计 AF2 · P2）：产品端已存在却仍 skip → 门禁永远不会红。
+  // ⚠️ **缺依赖 = skip**（真·环境问题）；**浏览器不可用 = 判红**（AF2 的自相矛盾状态）。
+  const issue = visualDependencyIssue();
+  if (issue !== undefined) {
+    return { status: 'skip', detail: issue };
+  }
+  const browserIssue = visualBrowserIssue();
+  if (browserIssue !== undefined) {
+    return { status: 'fail', detail: browserIssue };
+  }
+  const result = runVisualTool('parity');
+  if (!result.ok) {
+    return {
+      status: 'fail',
+      detail:
+        '**跨宿主 parity 不通过**（见上方逐条差异）—— 工具端的渲染页与产品端的页面' +
+        '用**同一个 fixture、同一帧、同一组参数**出的画**必须一致**（`AGENTS.md` §4 / R10：' +
+        '工具所见 = 用户所见）；阈值：差异像素占比 < 0.5%、平均色差 < 0.1%（唯一出处 = `scripts/gate-thresholds.mjs`）。',
+    };
+  }
   return {
-    status: 'fail',
+    status: 'pass',
     detail:
-      '**自相矛盾状态**：产品端已存在（`web/package.json`），但 parity 比对尚未实现' +
-      '（需要两端的渲染页与截图流程）—— 门禁必须判红（审计 AF2 · P2），不得 skip。',
+      '跨宿主 parity 通过（工具端渲染页 vs 产品端页面 · 同一 fixture 同一帧 · 像素级比对；' +
+      '阈值：差异像素占比 < 0.5%、平均色差 < 0.1%）。',
   };
 }
 
@@ -4130,22 +4221,26 @@ function judgeRuntimeDependency(file, specifier, packageName, context) {
     const resolved = resolveRelativeModule(file, specifier);
     if (resolved === null) return null; // 解析不到（路径拼错）—— 由类型检查负责
     if (context.allowedFiles.has(resolved)) return null;
+    // ⚠️ **静态资源**（样式表）**不是**「运行期依赖」：产品端要 import 自己的 CSS
+    //   （`web/src/main.tsx` → `./app/app.css`）→ 它既不是第三方包，也不是共享层代码。
+    //   → 只放行**本侧目录内**的样式文件（共享层不许带样式）。
+    if (isAllowedAsset(resolved, context.assetRoots)) return null;
     return (
       `${file} 相对路径依赖 ${specifier} → ${resolved} —— 越界：` +
-      '不在「player / 产品端目录 ∪ 无 ajv 的 core 家」内（工具端专有代码不得进共享层，AGENTS.md §4）'
+      '不在「本侧目录 ∪ 共享层（player / 无 ajv 的 core 家）」内（工具端专有代码不得进共享层，AGENTS.md §4）'
     );
   }
   if (context.workspacePackageNames.has(packageName)) {
     if (context.allowedSpecifiers.includes(specifier)) return null;
     return (
-      `${file} import 了 ${specifier} —— 共享层只准 import ` +
+      `${file} import 了 ${specifier} —— 这一侧只准 import ` +
       `${context.allowedSpecifiers.join(' / ')}（AGENTS.md §4 / R10）`
     );
   }
   if (context.allowedPackages.includes(packageName)) return null;
   return (
-    `${file} import 了第三方包 ${packageName} —— 共享层的运行期依赖白名单 = ` +
-    `{${context.allowedPackages.join(', ')}}（AGENTS.md §4：只允许依赖 three + @material/core）`
+    `${file} import 了第三方包 ${packageName} —— 这一侧的运行期依赖白名单 = ` +
+    `{${context.allowedPackages.join(', ')}}（AGENTS.md §4：共享层只允许依赖 three + @material/core）`
   );
 }
 
@@ -4196,6 +4291,27 @@ const IMPORT_BOUNDARY_PROBES = [
 const IMPORT_BOUNDARY_PROBE_FILE = 'packages/material/src/player/zz-import-probe.ts';
 
 /**
+ * **产品端侧**的反例用例（审计 **AG1 · P2** 的整改配套）。
+ *
+ * ⚠️ **为什么产品端要单列一张表**：产品端的白名单与共享层**不同**（AG1）→
+ *   共享层那张表**不能**拿来判产品端（`react` 在共享层必须红、在产品端必须绿）。
+ * → 产品端这张表**自带反例**：换个第三方库（gsap）、伸手进工具端代码 → **必须判红**；
+ *   而共享渲染器 / 读包路径 / 自己的 UI 框架 → **必须放行**。
+ */
+const PRODUCT_IMPORT_BOUNDARY_PROBES = [
+  { label: '工具端子路径（裸包名）', specifier: '@material/material/tool', expectBlocked: true },
+  { label: '工具端相对路径', specifier: '../../../packages/material/src/tool/index.js', expectBlocked: true },
+  { label: '第三方包 gsap', specifier: 'gsap', expectBlocked: true },
+  { label: '第三方包 zustand', specifier: 'zustand', expectBlocked: true },
+  { label: '共享渲染器', specifier: '@material/material/player', expectBlocked: false },
+  { label: '读包路径', specifier: '@material/material/core/model', expectBlocked: false },
+  { label: '产品端自己的 UI 框架', specifier: 'react', expectBlocked: false },
+];
+
+/** 产品端侧反例用例的**虚拟文件**路径（在 `web/src/` 下 → 相对路径按**路径**解析）。 */
+const PRODUCT_IMPORT_BOUNDARY_PROBE_FILE = 'web/src/zz-import-probe.ts';
+
+/**
  * 门禁 ⑭ 共享层导入边界（审计 X6 / Y2 / **AF1 · P2**）。
  *
  * ⚠️ **三道子判据**：
@@ -4212,6 +4328,7 @@ function stepImportBoundary() {
   //   → 整表清空 → 门禁 ⑭ **仍然全绿** → 「共享层不得 import 第三方包」的守门被**无声拆掉**。
   const importProbeTableProblems = validateProbeTables([
     { name: 'IMPORT_BOUNDARY_PROBES（导入边界反例表）', probes: IMPORT_BOUNDARY_PROBES },
+    { name: 'PRODUCT_IMPORT_BOUNDARY_PROBES（产品端侧导入边界反例表）', probes: PRODUCT_IMPORT_BOUNDARY_PROBES },
   ]);
   if (importProbeTableProblems.length > 0) {
     return {
@@ -4269,28 +4386,56 @@ function stepImportBoundary() {
   const workspacePackageNames = new Set(workspacePackages.map((pkg) => pkg.name));
   const homeFiles = new Set(homeGraph.files);
   const playerFiles = collectTsFiles('packages/material/src/player');
-  const webFiles = existsSync(join(ROOT, 'web')) ? collectTsFiles('web') : [];
+  const webFiles = PRODUCT_RUNTIME_DIRS.filter((dir) => existsSync(join(ROOT, dir))).flatMap((dir) =>
+    collectTsFiles(dir),
+  );
   const scanned = [];
   const violations = [];
+  // ⚠️ **两侧的白名单不同**（审计 **AG1 · P2**）：共享层（player）只准 three + core/model；
+  //   产品端是**应用** → 准许共享渲染器（`@material/material/player`）+ 自己的 UI 框架。
   const sides = [
-    { label: 'player', files: playerFiles },
-    { label: '产品端', files: webFiles },
+    {
+      label: 'player',
+      files: playerFiles,
+    },
+    {
+      label: '产品端',
+      files: webFiles,
+    },
   ];
+  // ⚠️ **谁家的文件，按谁家的白名单判**（审计 **AG1 · P2** 的判定分支）。
+  //   · 共享层（player + core 的无 ajv 家）：只准 three + `@material/material/core/model`；
+  //   · 产品端（**应用**）：准许共享渲染器（`@material/material/player`）+ 自己的 UI 框架。
+  // ⚠️ **为什么必须按文件归属判**：产品端的可达图会**走进共享层源码**
+  //   （`@material/material/player` 的 exports 映射指向源码）→
+  //   若拿产品端的白名单去判共享层文件 → 共享层的 `./transport.js` 这类**内部相对路径**
+  //   会被判成越界（**假红**，且必然发生）；
+  //   反过来若拿共享层的白名单判产品端文件 → 产品端自己的 UI 框架（react）会被判红（**也假红**）。
+  const sharedContext = {
+    allowedFiles: new Set([...playerFiles, ...homeFiles]),
+    workspacePackageNames,
+    allowedPackages: SHARED_LAYER_ALLOWED_PACKAGES,
+    allowedSpecifiers: PLAYER_ALLOWED_CORE_SPECIFIERS,
+    assetRoots: [],
+  };
+  const productContext = {
+    // ⚠️ **含共享层源码**：产品端**本来就该**用共享渲染器（R10）→ 相对路径引它不算越界。
+    allowedFiles: new Set([...webFiles, ...playerFiles, ...homeFiles]),
+    workspacePackageNames,
+    allowedPackages: PRODUCT_ALLOWED_PACKAGES,
+    allowedSpecifiers: PRODUCT_ALLOWED_SHARED_SPECIFIERS,
+    assetRoots: PRODUCT_RUNTIME_DIRS.map((dir) => dir.replace(/\/$/, '') + '/'),
+  };
+  const judged = new Set();
   for (const side of sides) {
     if (side.files.length === 0) continue;
-    const context = {
-      allowedFiles: new Set([...side.files, ...homeFiles]),
-      workspacePackageNames,
-      allowedPackages: SHARED_LAYER_ALLOWED_PACKAGES,
-      allowedSpecifiers: PLAYER_ALLOWED_CORE_SPECIFIERS,
-    };
-    const judged = new Set();
     for (const entry of side.files) {
       const graph = collectReachableModules(entry, workspacePackages);
       for (const file of graph.files) {
         if (judged.has(file)) continue;
         judged.add(file);
         scanned.push(file);
+        const context = isProductRuntimeFile(file) ? productContext : sharedContext;
         for (const violation of judgeImports(file, context)) violations.push(violation);
       }
     }
@@ -4300,9 +4445,11 @@ function stepImportBoundary() {
       status: 'fail',
       detail:
         '共享层 / 产品端的**运行期依赖越过白名单**：' + violations.join('、') + ' —— ' +
-        '白名单 = {' + SHARED_LAYER_ALLOWED_PACKAGES.join(', ') + '} + ' +
+        '白名单：共享层 = {' + SHARED_LAYER_ALLOWED_PACKAGES.join(', ') + '} + ' +
         PLAYER_ALLOWED_CORE_SPECIFIERS.join(' / ') +
-        '（AGENTS.md §4：只允许依赖 three + @material/core；审计 AF1）。',
+        '；产品端 = {' + PRODUCT_ALLOWED_PACKAGES.join(', ') + '} + ' +
+        PRODUCT_ALLOWED_SHARED_SPECIFIERS.join(' / ') +
+        '（AGENTS.md §4；审计 AF1 / AG1）。',
     };
   }
 
@@ -4312,6 +4459,7 @@ function stepImportBoundary() {
     workspacePackageNames,
     allowedPackages: SHARED_LAYER_ALLOWED_PACKAGES,
     allowedSpecifiers: PLAYER_ALLOWED_CORE_SPECIFIERS,
+    assetRoots: [],
   };
   const probeFailures = [];
   for (const probe of IMPORT_BOUNDARY_PROBES) {
@@ -4329,6 +4477,36 @@ function stepImportBoundary() {
       detail:
         '**反例用例失败**（门禁 ⑭ 的白名单判据被改弱了）：' + probeFailures.join('；') + ' —— ' +
         '这些写法必须挡住（审计 AF1 · P2）：共享层不得 import 工具端代码，也不得 import 任意第三方包。',
+    };
+  }
+
+  // ②'' **产品端侧**的反例用例（审计 **AG1 · P2** 的整改配套）。
+  //   ⚠️ **产品端的白名单与共享层不同** → 共享层那张表**不能**拿来判产品端
+  //   （`react` 在共享层必须红、在产品端必须绿）→ 单列一张表，逐条跑。
+  const productProbeContext = {
+    allowedFiles: new Set([...webFiles, ...playerFiles, ...homeFiles]),
+    workspacePackageNames,
+    allowedPackages: PRODUCT_ALLOWED_PACKAGES,
+    allowedSpecifiers: PRODUCT_ALLOWED_SHARED_SPECIFIERS,
+    assetRoots: PRODUCT_RUNTIME_DIRS.map((dir) => dir.replace(/\/$/, '') + '/'),
+  };
+  const productProbeFailures = [];
+  for (const probe of PRODUCT_IMPORT_BOUNDARY_PROBES) {
+    const source = `import '${probe.specifier}';\n`;
+    const blocked = judgeImports(PRODUCT_IMPORT_BOUNDARY_PROBE_FILE, productProbeContext, source).length > 0;
+    if (blocked !== probe.expectBlocked) {
+      productProbeFailures.push(
+        `${probe.label}（${probe.specifier}）期望${probe.expectBlocked ? '判红' : '放行'}，实际${blocked ? '判红' : '放行'}`,
+      );
+    }
+  }
+  if (productProbeFailures.length > 0) {
+    return {
+      status: 'fail',
+      detail:
+        '**产品端侧的反例用例失败**（门禁 ⑭ 的产品端白名单判据被改弱了）：' +
+        productProbeFailures.join('；') + ' —— ' +
+        '产品端**必须**挡住：工具端专属代码与未登记的第三方包（审计 AG1 · P2）。',
     };
   }
 

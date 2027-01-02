@@ -19,6 +19,22 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 
 /** 工具前端目录。 */
 export const TOOL_WEB_DIR = join(REPO_ROOT, 'tool-web');
 
+/**
+ * **产品端目录**（消费端 · 阶段 ⑨）。
+ *
+ * ⚠️ **门禁 ②（跨宿主 parity）要同时出两端的画面**：
+ *   工具端 = 渲染页（`tool-web/harness.html`）；产品端 = `web/` 的应用页面。
+ *   → 两者的路径常量**都放在这里**（唯一一份），免得各写各的。
+ */
+export const WEB_DIR = join(REPO_ROOT, 'web');
+
+/**
+ * **产品端的构建产物目录**（**不入库**；在 `workspace/` 下）。
+ *
+ * ⚠️ 与 {@link HARNESS_BUILD_DIR} 一样**不入库** —— 它是构建产物，不是源码。
+ */
+export const WEB_BUILD_DIR = join(REPO_ROOT, 'workspace', 'web-build');
+
 /** fixture 目录。 */
 export const FIXTURES_DIR = join(REPO_ROOT, 'packages', 'material', 'fixtures');
 
